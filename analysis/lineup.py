@@ -1,7 +1,8 @@
 """Start/sit for one day of an H2H category matchup: which lineup gives the best chance to win the week.
 
-    python analysis/lineup.py --team 4                      # tomorrow
+    python analysis/lineup.py --team 4                      # next day you can still set (today until tip-off)
     python analysis/lineup.py --team 4 --date 2026-11-18
+    python analysis/lineup.py --team 4 --week               # a lineup for every remaining day of the week
     python analysis/lineup.py --team 4 --avail "Jalen Duren=0.5" --sims 20000
 
 Reads live from ESPN, not the database, because a lineup decision depends on today's rosters,
@@ -19,6 +20,8 @@ Method:
   4. The other days: on every simulated day except the target day, both teams start their best
      legal lineup (PG SG SF PF C UT UT) from the players who actually play, ranked by 9-cat
      z-score. The same goes for the opponent on the target day: managers can react to news.
+     Lineups lock per game (INDIVIDUAL_GAME), so today's games that haven't tipped off are still
+     simulated; games already started count only through the live score.
   5. The decision: every legal set of your players who have a game on the target day is scored
      on the same random draws. Your choice is made before you know who sits, so a starter who
      sits scores 0. The lineup with the highest P(win week) is recommended (exact ties go to more
@@ -100,9 +103,9 @@ def score_line(team_side):
 
 
 def period_days(req, target, mp, today, final):
-    """Scoring periods of matchup period mp, from the target day out to both ends."""
+    """Scoring periods of matchup period mp still to play (today onward), around the target day."""
     lo = target
-    while lo - 1 > today and matchup_period_for_day(req, lo - 1) == mp: lo -= 1
+    while lo - 1 >= today and matchup_period_for_day(req, lo - 1) == mp: lo -= 1
     hi = target
     while hi + 1 <= final and matchup_period_for_day(req, hi + 1) == mp: hi += 1
     return lo, hi
@@ -141,12 +144,14 @@ def best_starters(players, val, avail):
     return idx[r[M[r, c] < 1e5]]
 
 
-def sim_team(rng, players, val, days, games, sims):
-    """Totals [sims, LINE] over days, best lineup each day from who actually plays."""
+def sim_team(rng, players, val, days, has_game, sims):
+    """Totals [sims, LINE] over days, best lineup each day from who actually plays.
+    has_game(pro team, day): a game that day that hasn't started yet."""
     tot = np.zeros((sims, len(LINE)))
     pp = np.array([p['p_play'] for p in players]); lines = np.stack([p['line'] for p in players])
     for d in days:
-        plays = np.array([d in games.get(p['pro'], {}) for p in players])
+        plays = np.array([has_game(p['pro'], d) for p in players])
+        if not plays.any(): continue
         avail = (rng.random((sims, len(players))) < pp) & plays
         mask = np.zeros_like(avail); cache = {}
         for s in range(sims):
@@ -165,13 +170,24 @@ def results(me, opp):
 
 
 # ---------------------------------------------------------------- analysis
+class LineupError(Exception):
+    """No decision to make for that day (no games, day already past, nobody left to start)."""
+
+
 def analyze(team, target_date=None, overrides=None, sims=10000, seed=7):
-    """Everything the report and the notebook need, as a dict."""
+    """Everything the report and the notebook need, as a dict.
+    target_date None: today if any of your players' games are still to start, else the next such day."""
+    if target_date is None:
+        start = datetime.now(ET).date()
+        for k in range(8):
+            try: return analyze(team, start + timedelta(days=k), overrides, sims, seed)
+            except LineupError: continue
+        raise LineupError(f'no day in the next week where you have a player left to start')
     season = config.current_season()
-    target_date = target_date or datetime.now(ET).date() + timedelta(days=1)
     if isinstance(target_date, str): target_date = date.fromisoformat(target_date)
     overrides = overrides or {}
     req = client(season)
+    now = datetime.now(ET)
 
     # NBA schedule: {pro team id: {scoring period: (start time ET, opponent abbrev, home?)}}
     pro = req.get(params={'view': 'proTeamSchedules_wl'})['settings']['proTeams']
@@ -182,14 +198,22 @@ def analyze(team, target_date=None, overrides=None, sims=10000, seed=7):
             g = gs[0]; home = g['homeProTeamId'] == t['id']
             games.setdefault(t['id'], {})[int(sp)] = (datetime.fromtimestamp(g['date'] / 1000, ET),
                                                       abbrev.get(g['awayProTeamId' if home else 'homeProTeamId'], '?'), home)
-            official[g['id']] = (int(sp), g.get('statsOfficial', False))
-    sp_dates = {sp: v[0].date() for t in games.values() for sp, v in t.items()}
+            official[g['id']] = (int(sp), g.get('statsOfficial', False), datetime.fromtimestamp(g['date'] / 1000, ET))
+    # one scoring period per calendar day; fill in days with no NBA games (e.g. Thanksgiving)
+    game_dates = {sp: v[0].date() for t in games.values() for sp, v in t.items()}
+    sp0 = min(game_dates)
+    sp_dates = {sp: game_dates[sp0] + timedelta(days=sp - sp0) for sp in range(1, max(game_dates) + 1)}
     target = next((sp for sp, d in sp_dates.items() if d == target_date), None)
-    if target is None: sys.exit(f'no NBA games on {target_date}')
+    if target not in game_dates: raise LineupError(f'no NBA games on {target_date}')
 
     lg = req.league_get(params={'view': ['mStatus', 'mSettings', 'mTeam']})
     today, final = lg['scoringPeriodId'], lg['status']['finalScoringPeriod']
-    if target <= today: sys.exit(f'{target_date} is scoring period {target}; today is {today}: pick a future day')
+    if target < today: raise LineupError(f'{target_date} is scoring period {target}; today is {today}: pick today or later')
+
+    def has_game(pro_id, sp):
+        """A game on day sp that hasn't tipped off (lineups lock per game)."""
+        g = games.get(pro_id, {}).get(sp)
+        return g is not None and (sp > today or g[0] > now)
     names = {t['id']: t['name'].strip() for t in lg['teams']}
 
     d = req.league_get(params={'view': ['mMatchupScore', 'mScoreboard', 'mRoster'], 'scoringPeriodId': target})
@@ -216,12 +240,13 @@ def analyze(team, target_date=None, overrides=None, sims=10000, seed=7):
     val_me, val_opp = np.array([p['z']['z9'] for p in mine]), np.array([p['z']['z9'] for p in theirs])
 
     rng = np.random.default_rng(seed); S = sims
-    rest_me = sim_team(rng, mine, val_me, [x for x in sim_days if x != target], games, S)
-    tot_opp = base_opp + sim_team(rng, theirs, val_opp, sim_days, games, S)
+    rest_me = sim_team(rng, mine, val_me, [x for x in sim_days if x != target], has_game, S)
+    tot_opp = base_opp + sim_team(rng, theirs, val_opp, sim_days, has_game, S)
 
     # target day: my candidates' draws; availability is unknown when I set the lineup
-    C_ = [p for p in mine if target in games.get(p['pro'], {}) and p['p_play'] > 0]
-    if not C_: sys.exit(f'none of your players has a game on {target_date}')
+    C_ = [p for p in mine if has_game(p['pro'], target) and p['p_play'] > 0]
+    locked = [p for p in mine if target in games.get(p['pro'], {}) and not has_game(p['pro'], target)]
+    if not C_: raise LineupError(f'none of your players has a game left to start on {target_date}')
     plays = rng.random((S, len(C_))) < np.array([p['p_play'] for p in C_])
     tdraw = draw(rng, np.broadcast_to(np.stack([p['line'] for p in C_]), (S, len(C_), len(LINE)))) * plays[..., None]
     base = base_me + rest_me
@@ -268,7 +293,8 @@ def analyze(team, target_date=None, overrides=None, sims=10000, seed=7):
                          'if_out': [C_[k]['name'] for k in wo['set'] if k not in best['set']] if j in best['set'] else []})
 
     return dict(team=team, opp_id=opp_id, names=names, mp=mp, lo=lo, hi=hi, target=target, target_date=target_date,
-                today=today, live=live, sp_dates=sp_dates, games=games, official=official, sim_days=sim_days,
+                today=today, live=live, sp_dates=sp_dates, games=games, has_game=has_game, locked=locked,
+                official=official, now=now, sim_days=sim_days,
                 base_me=base_me, base_opp=base_opp, mine=mine, theirs=theirs, cands=C_, rest_me=rest_me,
                 tot_opp=tot_opp, tdraw=tdraw, plays=plays, evals=evals, best=best, compared=compared,
                 marginal=marginal, sims_for=sims_for, find=find, unknown=unknown, sims=S,
@@ -305,16 +331,17 @@ def report(R):
     if R['live']:
         r0 = compare(R['base_me'], R['base_opp'])
         print(f'score so far (live, through today): {(r0 > 0).sum()}-{(r0 < 0).sum()}-{(r0 == 0).sum()}')
-        unfinished = [g for g, (sp, ok) in R['official'].items() if sp == R['today'] and not ok]
-        if unfinished:
-            print(f"  note: {len(unfinished)} of today's NBA games are not final; their remaining minutes are not simulated")
-    left = lambda ps: sum(1 for p in ps for x in R['sim_days'] if x in R['games'].get(p['pro'], {}) and p['p_play'] > 0)
+        live_games = [g for g, (sp, ok, t) in R['official'].items() if sp == R['today'] and not ok and t <= R['now']]
+        if live_games:
+            print(f"  note: {len(live_games)} of today's NBA games are in progress; their remaining minutes are not simulated")
+    left = lambda ps: sum(1 for p in ps for x in R['sim_days'] if R['has_game'](p['pro'], x) and p['p_play'] > 0)
     print(f"player-games left (rostered, available): you {left(R['mine'])}, opponent {left(R['theirs'])}; {S} sims\n")
 
     print(f"=== {R['target_date']:%a %b %d} (scoring period {R['target']}): your players with a game")
     print(player_table(R).round(2).to_string(index=False))
-    out_ = [p['name'] for p in R['mine'] if R['target'] in R['games'].get(p['pro'], {}) and p['p_play'] == 0]
+    out_ = [p['name'] for p in R['mine'] if R['has_game'](p['pro'], R['target']) and p['p_play'] == 0]
     if out_: print('not counted (OUT / IR / suspended):', ', '.join(out_))
+    if R['locked']: print('locked (game already started):', ', '.join(p['name'] for p in R['locked']))
     print('no game:', ', '.join(p['name'] for p in R['mine'] if R['target'] not in R['games'].get(p['pro'], {})) or '-')
 
     print('\n=== Lineups compared (difference vs recommended: paired over the same sims, ± 1 standard error)')
@@ -346,16 +373,54 @@ def report(R):
     print('  toss-ups for the remaining spots: ' + (', '.join(C_[j]['name'] for j in sorted(R['tossups'])) or '-'))
 
 
+def plan_week(team, overrides=None, sims=10000, seed=7):
+    """analyze() for the next day you can set and every later day of the same matchup week.
+    Each day is optimized with the other days played by the best 9-cat lineup, from today's
+    injury tags, so the later days are a plan: rerun each morning."""
+    first = analyze(team, None, overrides, sims, seed)
+    days = [first]
+    for sp in range(first['target'] + 1, first['hi'] + 1):
+        try: days.append(analyze(team, first['sp_dates'][sp], overrides, sims, seed))
+        except LineupError: continue
+    return days
+
+
+def week_table(days):
+    """One row per day: recommended starters by slot, bench, P(win week)."""
+    rows = []
+    for R in days:
+        C_, best = R['cands'], R['best']
+        cols = ['PG', 'SG', 'SF', 'PF', 'C', 'UT', 'UT2']
+        slot_of = {}
+        for s, j in zip(best['slots'], best['set']):
+            slot_of['UT2' if s == 'UT' and 'UT' in slot_of else s] = C_[j]['name']
+        rows.append({'day': f"{R['target_date']:%a %b %d}", 'P(win week)': f"{100 * best['p_win']:.1f}%",
+                     'exp cats': round(best['cats'], 2), 'start': len(best['set']),
+                     **{c: slot_of.get(c, '-') for c in cols},
+                     'bench (has a game)': ', '.join(p['name'] for j, p in enumerate(C_) if j not in best['set']) or '-',
+                     'toss-ups': ', '.join(C_[j]['name'] for j in sorted(R['tossups'])) or '-'})
+    return pd.DataFrame(rows)
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--team', type=int, required=True, help='your ESPN team_id')
-    ap.add_argument('--date', help='YYYY-MM-DD, default tomorrow (US Eastern)')
+    ap.add_argument('--date', help='YYYY-MM-DD (US Eastern); default: today until your last tip-off, then tomorrow')
+    ap.add_argument('--week', action='store_true', help='also plan every later day of the matchup week')
     ap.add_argument('--avail', action='append', default=[], help='"Name=0.5": chance a player plays each game')
     ap.add_argument('--sims', type=int, default=10000)
     ap.add_argument('--seed', type=int, default=7)
     a = ap.parse_args(argv)
     overrides = {k.strip(): float(v) for k, v in (s.rsplit('=', 1) for s in a.avail)}
-    report(analyze(a.team, a.date, overrides, a.sims, a.seed))
+    try:
+        if not a.week: return report(analyze(a.team, a.date, overrides, a.sims, a.seed))
+        days = plan_week(a.team, overrides, a.sims, a.seed)
+    except LineupError as e:
+        sys.exit(str(e))
+    report(days[0])
+    print('\n=== Plan for the rest of the week (each day optimized with the others at the best 9-cat lineup;'
+          ' later days use today\'s injury tags, so rerun each morning)')
+    print(week_table(days).to_string(index=False))
 
 
 if __name__ == '__main__':
