@@ -10,6 +10,19 @@ import { Compared } from "./components/Compared";
 import { RecentForm } from "./components/RecentForm";
 import { ScheduleGrid } from "./components/ScheduleGrid";
 import { Waivers } from "./components/Waivers";
+import { TeamFit } from "./components/TeamFit";
+import { MY_BUILD, replacement, type ZScores } from "./zfit";
+import { CATS, type Cat } from "./types";
+
+const catsKey = (team: number) => `fbb.cats.${team}`;
+function storedCats(team: number): Cat[] | null {
+  try {
+    const v = JSON.parse(localStorage.getItem(catsKey(team)) ?? "null");
+    return Array.isArray(v) && v.length && v.every((c) => (CATS as string[]).includes(c)) ? (v as Cat[]) : null;
+  } catch {
+    return null;
+  }
+}
 
 const SIMS = { fast: 4000, accurate: 15000 } as const;
 const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
@@ -64,6 +77,28 @@ export default function App() {
   const [waivers, setWaivers] = useState<Record<string, WaiverResponse>>({});
   const [wLoading, setWLoading] = useState(false);
   const [wError, setWError] = useState<string | null>(null);
+
+  // team fit: the z-score model (loaded once) and the categories this team builds for
+  const [zscores, setZscores] = useState<ZScores | null>(null);
+  const [cats, setCats] = useState<Cat[]>(MY_BUILD);
+  const [focus, setFocus] = useState<{ name: string; seq: number } | undefined>(undefined);
+  useEffect(() => {
+    getJSON<ZScores>("/api/zscores").then(setZscores).catch(() => setZscores(null));
+  }, []);
+  useEffect(() => {
+    if (team == null || !teams) return;
+    setCats(storedCats(team) ?? (team === teams.default ? MY_BUILD : CATS));
+  }, [team, teams]);
+  const pickCats = (c: Cat[]) => {
+    setCats(c);
+    try {
+      if (team != null) localStorage.setItem(catsKey(team), JSON.stringify(c));
+    } catch {
+      /* not saved; still applies this session */
+    }
+  };
+  const repl = useMemo(() => (zscores ? replacement(zscores, cats) : NaN), [zscores, cats]);
+  const fitConfig = useMemo(() => (zscores ? { z: zscores, cats, repl } : undefined), [zscores, cats, repl]);
 
   // the league's teams; start on the team in the URL, else the last one picked here, else the default
   useEffect(() => {
@@ -262,7 +297,12 @@ export default function App() {
           </div>
         )}
 
-        {form && form.length > 0 && <RecentForm rows={form} />}
+        {form && form.length > 0 && zscores && teams && team != null && (
+          <TeamFit rows={form} z={zscores} cats={cats} onCats={pickCats} repl={repl} isMyTeam={team === teams.default}
+            onFocus={(name) => setFocus((f) => ({ name, seq: (f?.seq ?? 0) + 1 }))} />
+        )}
+
+        {form && form.length > 0 && <RecentForm rows={form} fit={fitConfig} focus={focus} />}
 
         {schedule && date && (
           <div className="span-2">

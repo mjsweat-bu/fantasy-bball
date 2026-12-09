@@ -232,6 +232,36 @@ button { font: inherit; color: inherit; }
 .key-bar { height: 8px; border-radius: 2px; background: var(--series-1); }
 .key-line { height: 2px; background: var(--series-2); }
 
+/* team fit */
+.ink { color: var(--ink); }
+.fit-controls { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 8px; }
+.chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.chip { border: 1px solid var(--border); background: var(--surface); border-radius: 999px; padding: 4px 11px; cursor: pointer; font-size: 13px; }
+.chip:hover { background: var(--surface-2); }
+.chip.on { background: var(--accent-wash); border-color: var(--series-1); font-weight: 600; }
+.fit-presets { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+.small-btn { padding: 4px 10px; font-size: 12px; }
+.btn.on { background: var(--accent-wash); border-color: var(--series-1); font-weight: 600; }
+.fit-summary { margin: 4px 0 10px; }
+.fit-table td.zc, .fit-table th.zc { min-width: 52px; }
+.fit-table td.zc { font-size: 12px; border-left: 2px solid var(--surface); }
+.fit-row.v-hurt th, .fit-row.v-hurt td { opacity: 0.6; }
+.linkish { border: 0; background: none; padding: 0; font: inherit; font-weight: 600; color: var(--ink); cursor: pointer; text-align: left; }
+.linkish:hover { text-decoration: underline; text-underline-offset: 3px; }
+.verdict-cell { white-space: nowrap; font-size: 12px; }
+.vk-fits { color: var(--good-text); }
+.vk-watch { color: var(--ink); font-weight: 600; }
+.vk-drop { color: var(--bad-text); font-weight: 700; }
+.vk-hurt, .vk-few { color: var(--muted); }
+.spark-ref { stroke: var(--bad-text); stroke-opacity: 0.6; }
+.sw-repl { height: 0; border-top: 2px solid var(--bad-text); vertical-align: 3px; }
+.ref-repl line, line.ref-repl { stroke: var(--bad-text); }
+.axis-zero line, line.axis-zero { stroke: var(--axis); }
+.bar-pos path, path.bar-pos, .bar-pos { fill: var(--series-1); }
+.bar-neg path, path.bar-neg, .bar-neg { fill: var(--neg); }
+.tip-wrap { flex-wrap: wrap; max-width: 260px; }
+.fit-note { margin: 8px 0 0; }
+
 /* schedule grid */
 .sched td, .sched th { padding: 5px 6px; }
 .sched .day-col { text-align: center; padding: 2px; }
@@ -244,3 +274,4 @@ button { font: inherit; color: inherit; }
 .sched tr.is-out th, .sched tr.is-out td { opacity: 0.45; }
 .sched tfoot th, .sched tfoot td { border-bottom: 0; text-align: center; }
 .sched tfoot th { text-align: left; font-weight: 600; }
+.bar-series-neg path, .bar-series-neg .recharts-rectangle { fill: var(--neg); }
