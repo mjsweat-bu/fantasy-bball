@@ -251,6 +251,30 @@ def get_form(team: int = TEAM_ID):
     return clean(df.astype(object).where(df.notna(), None).to_dict("records"))
 
 
+@app.get("/api/zscores")
+def get_zscores():
+    """The 9-cat z-score model of analysis/trade_eval.py for this season: per-game z = (stat − pool mean)
+    / pool sd vs the top-156 pool (TO negative; FG%/FT% as makes above the pool rate on the player's
+    attempts). Returns the pool parameters, so the page can score any game or window of games
+    (z-scores are linear, so a window's z is the mean of its games' z), and every player's season z by
+    category, so it can find replacement level (players ranked 157-180) for any set of categories."""
+    from trade_eval import POOL, zscore_season
+    UI = {"PTS": "PTS", "REB": "REB", "AST": "AST", "FG3M": "3PM", "STL": "STL", "BLK": "BLK",
+          "TOV": "TO", "FG": "FG%", "FT": "FT%"}
+
+    def build():
+        d = read_query("dashboard_player_seasons.sql", season=SEASON)
+        rows, p = zscore_season(d, 5, list(UI))
+        params = {UI[c]: {"mean": p[c][0], "sd": p[c][1]} for c in UI}
+        z = rows[["PLAYER_NAME", "espn_player_id", "GP"] + ["z_" + c for c in UI]]
+        pool = [{"name": n, "espn_player_id": None if e != e else int(e), "gp": int(g),     # e != e: NaN (no ESPN match)
+                 "z": {UI[c]: round(float(v), 4) for c, v in zip(UI, vals)}}
+                for n, e, g, *vals in z.itertuples(index=False)]
+        return clean({"season": SEASON, "pool_size": POOL, "fg_rate": p["fg"], "ft_rate": p["ft"],
+                      "params": params, "players": pool})
+    return cached(("zscores",), build)
+
+
 @app.post("/api/refresh-cache")
 def refresh_cache():
     """Forget cached results so the next request reads ESPN and the database again."""

@@ -12,7 +12,8 @@ It puts the project's two lineup models behind a small API and a React front end
 | Players with a game | Projected line per player, and a **what-if**: set a player's chance of playing (late injury news), re-run | same simulation |
 | What each start is worth | P(win week) with each player starting minus without him | same simulation |
 | Lineups compared | Recommended vs. best-on-paper vs. as set on ESPN vs. nobody, paired on the same simulated weeks | same simulation |
-| Recent form | Game-by-game chart (last 10 / 15 / season) with a 5-game average and the season line; roster ranked by last 5 vs season | `core.player_games` |
+| Team fit | How well each player has fit your build lately: the sum of per-game z-scores in the categories you pick (preset: PTS, AST, 3PM, STL, FT%), over the last 5 / 10 / 15 games vs the season, by category, and against **replacement level** (players ranked 157-180). Flags drop candidates | `analysis/trade_eval.py` z-score model on `core.player_games` |
+| Recent form | Game-by-game chart (last 10 / 15 / season) with a 5-game average and the season line; roster ranked by last 5 vs season. The **FIT** tab charts team fit game by game | `core.player_games` |
 | Week schedule | Roster × game days: opponents, back-to-backs, open slots. Click a day to simulate it | `core.team_schedule` |
 | Waiver wire | Free agents whose add/drop raises P(win week) most, and on which day | `analysis/daily_lineup.py` |
 
@@ -46,13 +47,31 @@ Open <http://127.0.0.1:8000>. The API serves the built page too, so that's the o
 - Rosters in the schedule grid and the game logs come from the database, so run `python -m fbb.refresh`
   first for today's numbers. The simulation and the waiver wire read ESPN live.
 
+## Team fit, in detail
+
+The same value model as the trade evaluator (`trade_eval.zscore_season`), applied to single games:
+
+- **Per-game z** in each category = (stat − pool mean) / pool sd, where the pool is this season's top 156
+  players by 9-cat value. TO counts negative. FG% and FT% are scored as makes above the league rate on the
+  player's attempts, so a 1-for-1 night barely registers and a 10-for-25 night costs you.
+- **Fit** = the sum over the categories you build for (`zT`). z-scores are linear, so a window's fit
+  (mean of its games) equals the fit of that window's average line, the same number trade_eval would give.
+- **Replacement level** = the average season fit of the players ranked 157-180 by that fit, roughly the
+  best free agents. The verdict: *below replacement* (a free agent likely fits better: drop candidate),
+  *watch* (within 1.5 of it, or recent fit 2+ below his season fit), *fits*. Injured players are labeled,
+  never flagged: their fit is from before the injury.
+- The category choice is saved per team in the browser. Fit says nothing about position: a center who
+  fits badly may still be your only C, so check the lineup panel before dropping him.
+
 ## Layout
 
 ```
 dashboard/
-  api/app.py          FastAPI: /api/teams, /api/lineup, /api/waivers, /api/schedule, /api/form (each takes ?team=)
+  api/app.py          FastAPI: /api/teams, /api/lineup, /api/waivers, /api/schedule, /api/form (each takes ?team=),
+                      /api/zscores (the z-score pool for team fit)
+    src/zfit.ts       per-game z, fit, replacement level
   web/                Vite + React + TypeScript + Recharts
     src/App.tsx       state, data loading, layout
     src/components/   one file per panel
-sql/analysis/dashboard_schedule.sql, dashboard_form.sql   the two database queries
+sql/analysis/dashboard_schedule.sql, dashboard_form.sql, dashboard_player_seasons.sql   the database queries
 ```
