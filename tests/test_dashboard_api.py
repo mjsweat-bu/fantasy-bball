@@ -37,3 +37,11 @@ def test_cached_runs_once_per_key():
     assert app.cached(("t", 1), lambda: calls.append(1) or "y") == "x"
     assert len(calls) == 1
     app._cache.clear()
+
+
+def test_check_team_accepts_league_teams_only():
+    teams = [{"team_id": 1}, {"team_id": 4}]
+    assert app.check_team(4, teams) == 4
+    with pytest.raises(app.HTTPException) as e:
+        app.check_team(99, teams)
+    assert e.value.status_code == 404

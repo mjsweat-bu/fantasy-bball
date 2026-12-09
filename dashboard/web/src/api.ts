@@ -25,14 +25,28 @@ export async function getJSON<T>(url: string, signal?: AbortSignal): Promise<T> 
   return r.json() as Promise<T>;
 }
 
-export function lineupUrl(date: string, sims: number, avail: Record<string, number>) {
-  const q = new URLSearchParams({ date, sims: String(sims) });
+function withAvail(q: URLSearchParams, avail: Record<string, number>) {
   for (const [name, p] of Object.entries(avail)) q.append("avail", `${name}=${p}`);
-  return `/api/lineup?${q}`;
+  return q;
 }
 
-export function waiversUrl(week: number, avail: Record<string, number>) {
-  const q = new URLSearchParams({ week: String(week) });
-  for (const [name, p] of Object.entries(avail)) q.append("avail", `${name}=${p}`);
-  return `/api/waivers?${q}`;
+export const lineupUrl = (team: number, date: string, sims: number, avail: Record<string, number>) =>
+  `/api/lineup?${withAvail(new URLSearchParams({ team: String(team), date, sims: String(sims) }), avail)}`;
+
+export const waiversUrl = (team: number, week: number, avail: Record<string, number>) =>
+  `/api/waivers?${withAvail(new URLSearchParams({ team: String(team), week: String(week) }), avail)}`;
+
+export const scheduleUrl = (team: number) => `/api/schedule?team=${team}`;
+export const formUrl = (team: number) => `/api/form?team=${team}`;
+
+/** The team in the page URL (?team=7), so each manager can bookmark their own view. */
+export function teamFromUrl(): number | null {
+  const v = Number(new URLSearchParams(window.location.search).get("team"));
+  return Number.isInteger(v) && v > 0 ? v : null;
+}
+
+export function setTeamInUrl(team: number) {
+  const url = new URL(window.location.href);
+  url.searchParams.set("team", String(team));
+  window.history.replaceState(null, "", url);
 }

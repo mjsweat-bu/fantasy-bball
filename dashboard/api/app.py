@@ -3,7 +3,8 @@ roster schedules and game logs from the database.
 
     .venv/bin/python -m uvicorn app:app --app-dir dashboard/api --port 8000     (from the repo root)
 
-Endpoints (all GET, JSON):
+Endpoints (all GET, JSON). Every one but /api/teams takes &team=<team_id> (default TEAM_ID):
+    /api/teams                                             the league's teams this season
     /api/lineup?date=YYYY-MM-DD&sims=4000&avail=Name=0.5   analysis/lineup.py analyze() for one day
     /api/waivers?week=9&avail=...&keep=Name                analysis/daily_lineup.py build(): pickups
     /api/schedule                                          sql/analysis/dashboard_schedule.sql
@@ -31,10 +32,10 @@ sys.path[:0] = [str(ROOT / "src"), str(ROOT / "analysis")]   # fbb package + ana
 
 import lineup  # noqa: E402  (analysis/lineup.py)
 from fbb import config  # noqa: E402
-from fbb.db import read_query  # noqa: E402
+from fbb.db import read_query, read_sql  # noqa: E402
 from trade_eval import SIM_CATS, compare  # noqa: E402
 
-TEAM_ID = 4                       # Ligma Sugma
+TEAM_ID = 4                       # Ligma Sugma: the default team
 SEASON = config.current_season()
 CACHE_SECONDS = 300               # ESPN data changes during the day; 5 minutes is fresh enough
 CATS = ["PTS", "REB", "AST", "3PM", "STL", "BLK", "TO", "FG%", "FT%"]     # display order
@@ -92,6 +93,28 @@ def parse_avail(avail):
         except ValueError:
             raise HTTPException(400, f"avail must look like 'Name=0.5', got {item!r}")
     return out
+
+
+_teams = {"at": 0.0, "rows": None}
+
+
+def league_teams():
+    """This season's teams (id, name, abbrev, record). Cached for an hour on its own, outside the
+    simulation lock, so the team picker never waits behind a running simulation."""
+    if _teams["rows"] is None or time.time() - _teams["at"] > 3600:
+        df = read_sql(f"""
+            SELECT team_id, team_name, abbrev, wins, losses, ties, playoff_seed
+            FROM core.teams WHERE season = {int(SEASON)} ORDER BY team_id""")
+        _teams.update(at=time.time(), rows=clean(df.astype(object).where(df.notna(), None).to_dict("records")))
+    return _teams["rows"]
+
+
+def check_team(team, teams=None):
+    """team if it's in the league this season, else a 404."""
+    ids = {t["team_id"] for t in (teams if teams is not None else league_teams())}
+    if team not in ids:
+        raise HTTPException(404, f"no team {team} in the {SEASON} league (teams: {sorted(ids)})")
+    return team
 
 
 def cats9(v):
@@ -173,15 +196,21 @@ def lineup_payload(R):
     })
 
 
+@app.get("/api/teams")
+def get_teams():
+    return {"default": TEAM_ID, "season": SEASON, "teams": league_teams()}
+
+
 @app.get("/api/lineup")
 def get_lineup(date: str | None = None, sims: Annotated[int, Query(ge=500, le=20000)] = 4000,
-               avail: Annotated[list[str] | None, Query()] = None):
+               avail: Annotated[list[str] | None, Query()] = None, team: int = TEAM_ID):
+    check_team(team)
     overrides = parse_avail(avail)
-    key = ("lineup", date, sims, tuple(sorted(overrides.items())))
+    key = ("lineup", team, date, sims, tuple(sorted(overrides.items())))
 
     def run():
         try:
-            return lineup_payload(lineup.analyze(TEAM_ID, date, overrides, sims=sims))
+            return lineup_payload(lineup.analyze(team, date, overrides, sims=sims))
         except lineup.LineupError as e:
             raise HTTPException(409, str(e))
     return cached(key, run)
@@ -190,14 +219,15 @@ def get_lineup(date: str | None = None, sims: Annotated[int, Query(ge=500, le=20
 # ---------------------------------------------------------------- waiver wire
 @app.get("/api/waivers")
 def get_waivers(week: int | None = None, avail: Annotated[list[str] | None, Query()] = None,
-                keep: Annotated[list[str] | None, Query()] = None):
+                keep: Annotated[list[str] | None, Query()] = None, team: int = TEAM_ID):
     import daily_lineup                                   # analysis/daily_lineup.py
     from fbb.espn_live import LiveLeague
+    check_team(team)
     overrides = parse_avail(avail)
-    key = ("waivers", week, tuple(sorted(overrides.items())), tuple(sorted(keep or [])))
+    key = ("waivers", team, week, tuple(sorted(overrides.items())), tuple(sorted(keep or [])))
 
     def run():
-        md, summary = daily_lineup.build(LiveLeague(season=SEASON), TEAM_ID, week_no=week,
+        md, summary = daily_lineup.build(LiveLeague(season=SEASON), team, week_no=week,
                                          avail=overrides, keep=keep or [])
         if md is None:
             return {"reason": summary, "pickups": []}
@@ -207,15 +237,17 @@ def get_waivers(week: int | None = None, avail: Annotated[list[str] | None, Quer
 
 # ---------------------------------------------------------------- database
 @app.get("/api/schedule")
-def get_schedule(days: Annotated[int, Query(ge=1, le=30)] = 14):
-    df = cached(("schedule", days), lambda: read_query("dashboard_schedule.sql", season=SEASON,
-                                                       team_id=TEAM_ID, days_ahead=days))
+def get_schedule(days: Annotated[int, Query(ge=1, le=30)] = 14, team: int = TEAM_ID):
+    check_team(team)
+    df = cached(("schedule", team, days), lambda: read_query("dashboard_schedule.sql", season=SEASON,
+                                                             team_id=team, days_ahead=days))
     return clean(df.astype(object).where(df.notna(), None).to_dict("records"))
 
 
 @app.get("/api/form")
-def get_form():
-    df = cached(("form",), lambda: read_query("dashboard_form.sql", season=SEASON, team_id=TEAM_ID))
+def get_form(team: int = TEAM_ID):
+    check_team(team)
+    df = cached(("form", team), lambda: read_query("dashboard_form.sql", season=SEASON, team_id=team))
     return clean(df.astype(object).where(df.notna(), None).to_dict("records"))
 
 
@@ -224,6 +256,7 @@ def refresh_cache():
     """Forget cached results so the next request reads ESPN and the database again."""
     with _cache_lock:
         _cache.clear()
+    _teams["rows"] = None
     return {"ok": True}
 
 
