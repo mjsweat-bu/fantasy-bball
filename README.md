@@ -94,6 +94,12 @@ Use `read_sql` rather than `pd.read_sql(sql, engine)` so the code also runs over
 
 ## Analysis
 
+### Dashboard: `dashboard/`
+
+An interactive start/sit page (FastAPI + React) on top of the models below: the day's recommended
+lineup and moves, category odds, what-if injury toggles, each player's recent form, the week's
+schedule grid and waiver pickups. Setup and run instructions: [dashboard/README.md](dashboard/README.md).
+
 ### Start/sit: `analysis/lineup.py`
 
 Picks the lineup for one day that gives the best chance to win the current week's matchup.

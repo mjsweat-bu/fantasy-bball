@@ -1,0 +1,238 @@
+"""Start/sit dashboard API: the lineup simulator and the waiver planner over HTTP, plus
+roster schedules and game logs from the database.
+
+    .venv/bin/python -m uvicorn app:app --app-dir dashboard/api --port 8000     (from the repo root)
+
+Endpoints (all GET, JSON):
+    /api/lineup?date=YYYY-MM-DD&sims=4000&avail=Name=0.5   analysis/lineup.py analyze() for one day
+    /api/waivers?week=9&avail=...&keep=Name                analysis/daily_lineup.py build(): pickups
+    /api/schedule                                          sql/analysis/dashboard_schedule.sql
+    /api/form                                              sql/analysis/dashboard_form.sql
+
+Reads only: ESPN live (lineups, injury tags, scores) and the database (read_query). Nothing is
+written to ESPN or the database. Binds to localhost; it uses the credentials in .env / .api.env,
+so don't expose it to a network. If dashboard/web/dist exists (npm run build), it's served at /.
+"""
+import math
+import sys
+import threading
+import time
+from datetime import date, datetime
+from pathlib import Path
+from typing import Annotated
+
+import numpy as np
+from fastapi import FastAPI, HTTPException, Query
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path[:0] = [str(ROOT / "src"), str(ROOT / "analysis")]   # fbb package + analysis scripts
+
+import lineup  # noqa: E402  (analysis/lineup.py)
+from fbb import config  # noqa: E402
+from fbb.db import read_query  # noqa: E402
+from trade_eval import SIM_CATS, compare  # noqa: E402
+
+TEAM_ID = 4                       # Ligma Sugma
+SEASON = config.current_season()
+CACHE_SECONDS = 300               # ESPN data changes during the day; 5 minutes is fresh enough
+CATS = ["PTS", "REB", "AST", "3PM", "STL", "BLK", "TO", "FG%", "FT%"]     # display order
+SIM_TO_CAT = dict(zip(SIM_CATS, ["PTS", "REB", "AST", "STL", "BLK", "3PM", "TO", "FG%", "FT%"]))
+
+app = FastAPI(title="fantasy-bball start/sit")
+
+_cache, _cache_lock, _sim_lock = {}, threading.Lock(), threading.Lock()
+
+
+def cached(key, fn):
+    """fn() once per key per CACHE_SECONDS. One simulation runs at a time (they're CPU-bound)."""
+    with _cache_lock:
+        hit = _cache.get(key)
+        if hit and time.time() - hit[0] < CACHE_SECONDS:
+            return hit[1]
+    with _sim_lock:
+        with _cache_lock:                       # another request may have filled it meanwhile
+            hit = _cache.get(key)
+            if hit and time.time() - hit[0] < CACHE_SECONDS:
+                return hit[1]
+        value = fn()
+        with _cache_lock:
+            _cache[key] = (time.time(), value)
+        return value
+
+
+def clean(x):
+    """JSON-safe: numpy scalars/arrays to Python, NaN/inf to None, dates to ISO strings."""
+    if isinstance(x, dict):
+        return {str(k): clean(v) for k, v in x.items()}
+    if isinstance(x, (list, tuple, set)):
+        return [clean(v) for v in x]
+    if isinstance(x, np.ndarray):
+        return clean(x.tolist())
+    if isinstance(x, (np.floating, float)):
+        x = float(x)
+        return None if math.isnan(x) or math.isinf(x) else x
+    if isinstance(x, (np.integer,)):
+        return int(x)
+    if isinstance(x, np.bool_):
+        return bool(x)
+    if isinstance(x, (datetime, date)):
+        return x.isoformat()
+    return x
+
+
+def parse_avail(avail):
+    """["Name=0.5", ...] -> {"Name": 0.5}"""
+    out = {}
+    for item in avail or []:
+        name, _, p = item.rpartition("=")
+        try:
+            out[name.strip()] = min(max(float(p), 0.0), 1.0)
+        except ValueError:
+            raise HTTPException(400, f"avail must look like 'Name=0.5', got {item!r}")
+    return out
+
+
+def cats9(v):
+    """A LINE-ordered total as {category: value} (FG% and FT% as ratios)."""
+    return {SIM_TO_CAT[c]: x for c, x in zip(SIM_CATS, lineup.fmt9(v))}
+
+
+# ---------------------------------------------------------------- start/sit
+def lineup_payload(R):
+    C, best = R["cands"], R["best"]
+    target = R["target"]
+    slot_of = {j: s for j, s in zip(best["set"], best["slots"])}
+    marginal = {m["player"]: m for m in R["marginal"]}
+    I = lineup.I
+
+    players = []
+    for j, p in enumerate(C):
+        tip, opp, home = R["games"][p["pro"]][target]
+        l = p["line"]
+        m = marginal[p["name"]]
+        now = lineup.SLOT_OF_ID.get(p["slot"], "IR" if p["slot"] == lineup.IR_SLOT else "BE")
+        players.append({
+            "name": p["name"], "pos": [s for s in lineup.SLOTS[:5] if s in p["elig"]],
+            "status": p["status"], "p_play": p["p_play"], "now": now,
+            "start": slot_of.get(j), "lock": j in R["locks"], "tossup": j in R["tossups"],
+            "game": {"tip": tip, "opp": opp, "home": home},
+            "line": {"PTS": l[I["PTS"]], "REB": l[I["REB"]], "AST": l[I["AST"]], "3PM": l[I["FG3M"]],
+                     "STL": l[I["STL"]], "BLK": l[I["BLK"]], "TO": l[I["TOV"]],
+                     "FG%": l[I["FGM"]] / max(l[I["FGA"]], 1e-9), "FGA": l[I["FGA"]],
+                     "FT%": l[I["FTM"]] / max(l[I["FTA"]], 1e-9), "FTA": l[I["FTA"]]},
+            "z9": p["z"]["z9"],
+            "p_win_with": m["with"]["p_win"], "p_win_without": m["without"]["p_win"],
+            "if_out": m["if_out"],
+        })
+
+    # lineups compared, as paired differences vs the recommended one (same random draws)
+    bw = R["sims_for"](best["set"])["win"]
+    compared = []
+    for label, e in R["compared"].items():
+        d = R["sims_for"](e["set"])["win"] - bw
+        compared.append({"label": label, "starters": len(e["set"]), "p_win": e["p_win"], "exp_cats": e["cats"],
+                         "diff": float(d.mean()), "se": float(d.std() / math.sqrt(R["sims"])),
+                         "names": [C[j]["name"] for j in e["set"]],
+                         "per_cat": {SIM_TO_CAT[c]: v for c, v in zip(SIM_CATS, e["per_cat"])}})
+
+    names, mine = R["names"], R["mine"]
+    has_game_today = lambda p: target in R["games"].get(p["pro"], {})
+    out = [p["name"] for p in mine if R["has_game"](p["pro"], target) and p["p_play"] == 0]
+    no_game = [p["name"] for p in mine if not has_game_today(p)]
+    # players sitting in an active slot on ESPN who can't help that day: bench them
+    wasted = [p["name"] for p in mine if p["slot"] not in (lineup.BENCH_SLOT, lineup.IR_SLOT)
+              and (not R["has_game"](p["pro"], target) or p["p_play"] == 0)]
+    score = None
+    if R["live"]:
+        r0 = compare(R["base_me"], R["base_opp"])
+        score = {"me": cats9(R["base_me"]), "opp": cats9(R["base_opp"]),
+                 "w": int((r0 > 0).sum()), "l": int((r0 < 0).sum()), "t": int((r0 == 0).sum())}
+    current = next((c for c in compared if c["label"] == "as currently set on ESPN"), None)
+
+    return clean({
+        "generated_at": R["now"], "sims": R["sims"],
+        "date": R["target_date"], "scoring_period": target,
+        "matchup": {"period": R["mp"], "me": names[R["team"]], "opp": names[R["opp_id"]],
+                    "first_day": R["sp_dates"][R["lo"]], "last_day": R["sp_dates"][R["hi"]],
+                    "live": R["live"], "score": score},
+        "recommended": {"p_win": best["p_win"], "exp_cats": best["cats"],
+                        "lineup": sorted(({"slot": s, "name": C[j]["name"]} for j, s in zip(best["set"], best["slots"])),
+                                         key=lambda x: lineup.SLOTS.index(x["slot"]))},
+        "current_p_win": current["p_win"] if current else None,
+        "moves": {"start": [p["name"] for p in players if p["start"] and p["now"] in ("BE", "IR")],
+                  "bench": [p["name"] for p in players if not p["start"] and p["now"] not in ("BE", "IR")] + wasted},
+        "players": players,
+        "not_counted": out, "locked": [p["name"] for p in R["locked"]], "no_game": no_game,
+        "compared": compared,
+        "categories": [{"cat": SIM_TO_CAT[c], "me": cats9(best["my_mean"])[SIM_TO_CAT[c]],
+                        "opp": cats9(R["tot_opp"].mean(0))[SIM_TO_CAT[c]], "p_win": p}
+                       for c, p in zip(SIM_CATS, best["per_cat"])],
+        "unknown_avail": R["unknown"],
+    })
+
+
+@app.get("/api/lineup")
+def get_lineup(date: str | None = None, sims: Annotated[int, Query(ge=500, le=20000)] = 4000,
+               avail: Annotated[list[str] | None, Query()] = None):
+    overrides = parse_avail(avail)
+    key = ("lineup", date, sims, tuple(sorted(overrides.items())))
+
+    def run():
+        try:
+            return lineup_payload(lineup.analyze(TEAM_ID, date, overrides, sims=sims))
+        except lineup.LineupError as e:
+            raise HTTPException(409, str(e))
+    return cached(key, run)
+
+
+# ---------------------------------------------------------------- waiver wire
+@app.get("/api/waivers")
+def get_waivers(week: int | None = None, avail: Annotated[list[str] | None, Query()] = None,
+                keep: Annotated[list[str] | None, Query()] = None):
+    import daily_lineup                                   # analysis/daily_lineup.py
+    from fbb.espn_live import LiveLeague
+    overrides = parse_avail(avail)
+    key = ("waivers", week, tuple(sorted(overrides.items())), tuple(sorted(keep or [])))
+
+    def run():
+        md, summary = daily_lineup.build(LiveLeague(season=SEASON), TEAM_ID, week_no=week,
+                                         avail=overrides, keep=keep or [])
+        if md is None:
+            return {"reason": summary, "pickups": []}
+        return clean({**summary, "markdown": md})
+    return cached(key, run)
+
+
+# ---------------------------------------------------------------- database
+@app.get("/api/schedule")
+def get_schedule(days: Annotated[int, Query(ge=1, le=30)] = 14):
+    df = cached(("schedule", days), lambda: read_query("dashboard_schedule.sql", season=SEASON,
+                                                       team_id=TEAM_ID, days_ahead=days))
+    return clean(df.astype(object).where(df.notna(), None).to_dict("records"))
+
+
+@app.get("/api/form")
+def get_form():
+    df = cached(("form",), lambda: read_query("dashboard_form.sql", season=SEASON, team_id=TEAM_ID))
+    return clean(df.astype(object).where(df.notna(), None).to_dict("records"))
+
+
+@app.post("/api/refresh-cache")
+def refresh_cache():
+    """Forget cached results so the next request reads ESPN and the database again."""
+    with _cache_lock:
+        _cache.clear()
+    return {"ok": True}
+
+
+# ---------------------------------------------------------------- built frontend (optional)
+DIST = ROOT / "dashboard" / "web" / "dist"
+if DIST.exists():
+    app.mount("/assets", StaticFiles(directory=DIST / "assets"), name="assets")
+
+    @app.get("/{path:path}", include_in_schema=False)
+    def spa(path: str):
+        f = DIST / path
+        return FileResponse(f if path and f.is_file() else DIST / "index.html")

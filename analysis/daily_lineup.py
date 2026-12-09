@@ -797,6 +797,17 @@ def build(live, team_id, today_date=None, week_no=None, avail=None, keep=(), now
                    pickup=(f"add {pickups[0].add.name} / drop {pickups[0].drop.name}"
                            + ("" if pickups[0].add_day == days[0] and not preview
                               else f" on {week.label(pickups[0].add_day)}") if pickups else None))
+    # the same waiver table as structured data (dashboard/api)
+    summary.update(
+        matchup_period=mp, preview=preview, acq_note=acq_note.strip(),
+        roster_win=base.win if roster_win is None else roster_win,
+        pickups=[dict(add=x.add.name, add_tag=x.add.tag, add_team=abbrevs.get(x.add.pro_team, ""),
+                      drop=x.drop.name, drop_games_lost=x.drop_games_lost,
+                      when="today" if x.add_day == days[0] and not preview else week.label(x.add_day),
+                      by=None if x.add_by == x.add_day else week.label(x.add_by),
+                      win=x.win, d_win=x.d_win, d_cats=x.d_cats, games_left=x.games_left,
+                      starts_today=x.starts_today, helps=x.helps)
+                 for x in pickups])
     return md, summary
 
 
