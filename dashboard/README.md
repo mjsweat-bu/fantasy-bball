@@ -5,6 +5,7 @@ It puts the project's two lineup models behind a small API and a React front end
 
 | Panel | What it shows | Source |
 |---|---|---|
+| Team picker | Any team in the league, against its own opponent. The choice is kept in the link (`?team=7`), so each manager can bookmark their own view | `core.teams` |
 | Day picker | Every NBA game day of this week and the next two, with how many of your healthy players play | database |
 | Start on … | Chance to win the week, the recommended lineup by slot, the moves to make on ESPN, locks and toss-ups | `analysis/lineup.py` (simulation, live ESPN) |
 | Category odds | Projected week totals for you and the opponent, P(win) per category, which ones swing | same simulation |
@@ -49,7 +50,7 @@ Open <http://127.0.0.1:8000>. The API serves the built page too, so that's the o
 
 ```
 dashboard/
-  api/app.py          FastAPI: /api/lineup, /api/waivers, /api/schedule, /api/form
+  api/app.py          FastAPI: /api/teams, /api/lineup, /api/waivers, /api/schedule, /api/form (each takes ?team=)
   web/                Vite + React + TypeScript + Recharts
     src/App.tsx       state, data loading, layout
     src/components/   one file per panel

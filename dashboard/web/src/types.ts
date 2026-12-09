@@ -113,6 +113,22 @@ export interface WaiverResponse {
   pickups: Pickup[];
 }
 
+export interface Team {
+  team_id: number;
+  team_name: string;
+  abbrev: string;
+  wins: number;
+  losses: number;
+  ties: number;
+  playoff_seed: number | null;
+}
+
+export interface TeamsResponse {
+  default: number;
+  season: number;
+  teams: Team[];
+}
+
 export interface Day {
   date: string;
   sp: number;

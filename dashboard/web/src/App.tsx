@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ApiError, getJSON, lineupUrl, waiversUrl } from "./api";
-import type { Day, FormRow, LineupResponse, ScheduleRow, WaiverResponse } from "./types";
+import { ApiError, formUrl, getJSON, lineupUrl, scheduleUrl, setTeamInUrl, teamFromUrl, waiversUrl } from "./api";
+import type { Day, FormRow, LineupResponse, ScheduleRow, TeamsResponse, WaiverResponse } from "./types";
 import { dayLabel, monthDay, weekday } from "./format";
 import { LineupCard } from "./components/LineupCard";
 import { CategoryOdds } from "./components/CategoryOdds";
@@ -15,6 +15,23 @@ const SIMS = { fast: 4000, accurate: 15000 } as const;
 const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 const isAbort = (e: unknown) => e instanceof Error && e.name === "AbortError";
 
+const TEAM_KEY = "fbb.team";
+const storedTeam = () => {
+  try {
+    const v = Number(localStorage.getItem(TEAM_KEY));
+    return Number.isInteger(v) && v > 0 ? v : null;
+  } catch {
+    return null;
+  }
+};
+const storeTeam = (t: number) => {
+  try {
+    localStorage.setItem(TEAM_KEY, String(t));
+  } catch {
+    /* private window: the URL still carries it */
+  }
+};
+
 function daysFrom(rows: ScheduleRow[]): Day[] {
   const m = new Map<string, Day>();
   for (const r of rows) {
@@ -27,6 +44,8 @@ function daysFrom(rows: ScheduleRow[]): Day[] {
 }
 
 export default function App() {
+  const [teams, setTeams] = useState<TeamsResponse | null>(null);
+  const [team, setTeam] = useState<number | null>(null);
   const [schedule, setSchedule] = useState<ScheduleRow[] | null>(null);
   const [form, setForm] = useState<FormRow[] | null>(null);
   const [bootError, setBootError] = useState<string | null>(null);
@@ -42,20 +61,49 @@ export default function App() {
   const [elapsed, setElapsed] = useState(0);
   const abortRef = useRef<AbortController | null>(null);
 
-  const [waivers, setWaivers] = useState<Record<number, WaiverResponse>>({});
+  const [waivers, setWaivers] = useState<Record<string, WaiverResponse>>({});
   const [wLoading, setWLoading] = useState(false);
   const [wError, setWError] = useState<string | null>(null);
 
-  const loadBase = useCallback(() => {
-    setBootError(null);
-    Promise.all([getJSON<ScheduleRow[]>("/api/schedule"), getJSON<FormRow[]>("/api/form")])
-      .then(([s, f]) => {
-        setSchedule(s);
-        setForm(f);
-        setDate((d) => d ?? s[0]?.game_date ?? null);
+  // the league's teams; start on the team in the URL, else the last one picked here, else the default
+  useEffect(() => {
+    getJSON<TeamsResponse>("/api/teams")
+      .then((t) => {
+        setTeams(t);
+        const ids = new Set(t.teams.map((x) => x.team_id));
+        const first = [teamFromUrl(), storedTeam(), t.default].find((x): x is number => x != null && ids.has(x));
+        setTeam(first ?? t.default);
       })
       .catch((e) => setBootError(errText(e)));
   }, []);
+
+  const pickTeam = (t: number) => {
+    if (t === team) return;
+    setTeam(t);
+    setLineup(null);          // never show one team's lineup under another team's name
+    setPending({});
+    setApplied({});
+    setWError(null);
+  };
+  useEffect(() => {
+    if (team == null) return;
+    setTeamInUrl(team);
+    storeTeam(team);
+  }, [team]);
+
+  const loadBase = useCallback(() => {
+    if (team == null) return;
+    setBootError(null);
+    setSchedule(null);
+    setForm(null);
+    Promise.all([getJSON<ScheduleRow[]>(scheduleUrl(team)), getJSON<FormRow[]>(formUrl(team))])
+      .then(([s, f]) => {
+        setSchedule(s);
+        setForm(f);
+        setDate((d) => (d && s.some((r) => r.game_date === d) ? d : s[0]?.game_date ?? null));
+      })
+      .catch((e) => setBootError(errText(e)));
+  }, [team]);
   useEffect(loadBase, [loadBase]);
 
   const days = useMemo(() => (schedule ? daysFrom(schedule) : []), [schedule]);
@@ -64,7 +112,7 @@ export default function App() {
 
   // simulate the selected day; a new selection cancels the request in flight
   useEffect(() => {
-    if (!date) return;
+    if (!date || team == null) return;
     abortRef.current?.abort();
     const ctl = new AbortController();
     abortRef.current = ctl;
@@ -73,7 +121,7 @@ export default function App() {
     const t0 = Date.now();
     setElapsed(0);
     const timer = setInterval(() => setElapsed(Math.round((Date.now() - t0) / 1000)), 1000);
-    getJSON<LineupResponse>(lineupUrl(date, SIMS[mode], applied), ctl.signal)
+    getJSON<LineupResponse>(lineupUrl(team, date, SIMS[mode], applied), ctl.signal)
       .then((d) => {
         setLineup(d);
         setLoading(false);
@@ -89,13 +137,16 @@ export default function App() {
       clearInterval(timer);
       ctl.abort();
     };
-  }, [date, mode, applied]);
+  }, [team, date, mode, applied]);
 
+  const wKey = `${team}:${week}`;
   const loadWaivers = () => {
+    if (team == null) return;
+    const key = wKey;
     setWLoading(true);
     setWError(null);
-    getJSON<WaiverResponse>(waiversUrl(week, applied))
-      .then((w) => setWaivers((all) => ({ ...all, [week]: w })))
+    getJSON<WaiverResponse>(waiversUrl(team, week, applied))
+      .then((w) => setWaivers((all) => ({ ...all, [key]: w })))
       .catch((e) => setWError(errText(e)))
       .finally(() => setWLoading(false));
   };
@@ -123,6 +174,18 @@ export default function App() {
       <header className="top">
         <div>
           <h1>Start / Sit</h1>
+          {teams && team != null && (
+            <label className="team-pick">
+              <span className="muted small">Team</span>
+              <select value={team} onChange={(e) => pickTeam(Number(e.target.value))} aria-label="Fantasy team to plan for">
+                {teams.teams.map((t) => (
+                  <option key={t.team_id} value={t.team_id}>
+                    {t.team_name} ({t.wins}-{t.losses}{t.ties ? `-${t.ties}` : ""})
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
           <p className="muted">
             {m ? (
               <>
@@ -209,7 +272,7 @@ export default function App() {
 
         {week > 0 && (
           <div className="span-2">
-            <Waivers week={week} data={waivers[week] ?? null} loading={wLoading} error={wError} onLoad={loadWaivers} />
+            <Waivers week={week} data={waivers[wKey] ?? null} loading={wLoading} error={wError} onLoad={loadWaivers} />
           </div>
         )}
       </main>

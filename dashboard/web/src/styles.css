@@ -77,6 +77,9 @@ button { font: inherit; color: inherit; }
 .page { max-width: 1280px; margin: 0 auto; padding: 20px 16px 40px; }
 .top { display: flex; justify-content: space-between; align-items: flex-end; gap: 16px; flex-wrap: wrap; margin-bottom: 14px; }
 .top-actions { display: flex; gap: 8px; align-items: center; }
+.team-pick { display: inline-flex; align-items: center; gap: 8px; margin: 8px 0 4px; }
+.team-pick select { font: inherit; font-size: 16px; font-weight: 600; padding: 5px 8px; border-radius: 8px;
+  border: 1px solid var(--border); background: var(--surface); color: var(--ink); max-width: 100%; }
 .foot { margin-top: 20px; max-width: 80ch; }
 
 .grid, .grid-inner { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 14px; }
