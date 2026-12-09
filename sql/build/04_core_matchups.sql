@@ -6,8 +6,12 @@ SELECT
     l.season,
     (m ->> 'id')::int                              AS matchup_id,
     (m ->> 'matchupPeriodId')::int                 AS matchup_period,
-    m ->> 'playoffTierType'                        AS playoff_tier,   -- NONE = regular season
-    (m ->> 'playoffTierType') <> 'NONE'            AS is_playoff,
+    -- The stored schedule has no playoffTierType (none of the seasons), so the tier is null
+    -- unless ESPN sends it; is_playoff comes from the week number instead.
+    coalesce(m ->> 'playoffTierType',
+             CASE WHEN (m ->> 'matchupPeriodId')::int <= s.regular_season_matchups THEN 'NONE' END)
+                                                   AS playoff_tier,   -- NONE = regular season
+    (m ->> 'matchupPeriodId')::int > s.regular_season_matchups AS is_playoff,
     (m #>> '{home,teamId}')::int                   AS home_team_id,
     (m #>> '{away,teamId}')::int                   AS away_team_id,   -- null on a bye
     (m #>> '{home,totalPoints}')::numeric          AS home_points,
@@ -17,6 +21,7 @@ SELECT
     (m #>> '{home,cumulativeScore,ties}')::int     AS cat_ties,
     m ->> 'winner'                                 AS winner          -- HOME, AWAY, TIE, UNDECIDED
 FROM raw.espn_league l
+JOIN core.seasons s ON s.season = l.season              -- built by 03_core_league.sql
 CROSS JOIN LATERAL jsonb_array_elements(l.payload -> 'schedule') m
 WHERE l.kind = 'league';
 ALTER TABLE core.matchups ADD PRIMARY KEY (season, matchup_id);

@@ -86,6 +86,113 @@ CHECKS = [
         FROM core.team_schedule t JOIN span USING (season)
         WHERE t.matchup_period IS NULL AND t.game_date BETWEEN span.first_day AND span.last_day""",
         severity="warn"),
+
+    # ---- core.matchups / core.team_matchups: one row per matchup / per team per matchup ----
+    Check("core.matchups", "is_playoff is filled in (filters on it silently drop null rows)", """
+        SELECT season, matchup_id FROM core.matchups WHERE is_playoff IS NULL"""),
+
+    Check("core.matchups", "every team plays exactly once in each regular-season week", """
+        SELECT tm.season, tm.matchup_period, count(*) AS rows, count(DISTINCT tm.team_id) AS teams
+        FROM core.team_matchups tm JOIN core.seasons s USING (season)
+        WHERE NOT tm.is_playoff
+        GROUP BY tm.season, tm.matchup_period, s.num_teams
+        HAVING count(*) <> s.num_teams OR count(DISTINCT tm.team_id) <> s.num_teams"""),
+
+    Check("core.matchups", "category leagues: a decided matchup splits every category", """
+        SELECT m.season, m.matchup_id, m.home_cat_wins, m.away_cat_wins, m.cat_ties
+        FROM core.matchups m
+        JOIN core.seasons s USING (season)
+        JOIN (SELECT season, count(*) AS n FROM core.scoring_items GROUP BY season) c USING (season)
+        WHERE s.scoring_type = 'H2H_MOST_CATEGORIES' AND m.winner IN ('HOME', 'AWAY', 'TIE')
+          AND m.home_cat_wins + m.away_cat_wins + m.cat_ties <> c.n"""),
+
+    # Playoffs are excluded: ESPN breaks ties for the higher seed (2022 week 22, 4-4-1) and
+    # awarded the 0-0 weeks of 2020 (NBA shut down for COVID) the same way.
+    Check("core.matchups", "regular-season winner matches the score", """
+        SELECT m.season, m.matchup_id, m.winner, m.home_points, m.away_points,
+               m.home_cat_wins, m.away_cat_wins
+        FROM core.matchups m JOIN core.seasons s USING (season)
+        WHERE NOT m.is_playoff AND m.winner IN ('HOME', 'AWAY', 'TIE')
+          AND m.winner <> CASE
+                WHEN s.scoring_type = 'H2H_POINTS' THEN
+                    CASE WHEN m.home_points > m.away_points THEN 'HOME'
+                         WHEN m.home_points < m.away_points THEN 'AWAY' ELSE 'TIE' END
+                ELSE
+                    CASE WHEN m.home_cat_wins > m.away_cat_wins THEN 'HOME'
+                         WHEN m.home_cat_wins < m.away_cat_wins THEN 'AWAY' ELSE 'TIE' END
+              END"""),
+
+    Check("core.matchups", "team records in core.teams match regular-season results", """
+        SELECT t.season, t.team_id, t.wins, t.losses, t.ties, r.w, r.l, r.t
+        FROM core.teams t
+        JOIN (SELECT season, team_id,
+                     count(*) FILTER (WHERE result = 'W') AS w,
+                     count(*) FILTER (WHERE result = 'L') AS l,
+                     count(*) FILTER (WHERE result = 'T') AS t
+              FROM core.team_matchups WHERE NOT is_playoff GROUP BY season, team_id) r
+          USING (season, team_id)
+        WHERE (t.wins, t.losses, t.ties) <> (r.w, r.l, r.t)"""),
+
+    # ---- core.player_days: one row per fantasy team per player per day ----
+    Check("core.player_days", "one row per season, day, team and player", """
+        SELECT season, scoring_period, team_id, player_id, count(*)
+        FROM core.player_days GROUP BY season, scoring_period, team_id, player_id
+        HAVING count(*) > 1"""),
+
+    Check("core.player_days", "every day from the first to the last loaded has every team", """
+        WITH span AS (SELECT season, min(scoring_period) AS lo, max(scoring_period) AS hi
+                      FROM core.player_days GROUP BY season),
+        days AS (SELECT span.season, d AS scoring_period
+                 FROM span CROSS JOIN LATERAL generate_series(span.lo, span.hi) d)
+        SELECT days.season, days.scoring_period, count(DISTINCT pd.team_id) AS teams, s.num_teams
+        FROM days
+        JOIN core.seasons s USING (season)
+        LEFT JOIN core.player_days pd USING (season, scoring_period)
+        GROUP BY days.season, days.scoring_period, s.num_teams
+        HAVING count(DISTINCT pd.team_id) <> s.num_teams"""),
+
+    # Category seasons only: the 2020-21 points leagues had more starting slots.
+    Check("core.player_days", "category leagues: at most 7 starters per team per day", """
+        SELECT pd.season, pd.scoring_period, pd.team_id, count(*) AS starters
+        FROM core.player_days pd JOIN core.seasons s USING (season)
+        WHERE pd.is_starter AND s.scoring_type = 'H2H_MOST_CATEGORIES'
+        GROUP BY pd.season, pd.scoring_period, pd.team_id
+        HAVING count(*) > 7"""),
+
+    # ---- core.player_games: one row per NBA player per game (stats.nba.com) ----
+    Check("core.player_games", "one row per game and player", """
+        SELECT game_id, nba_player_id, count(*)
+        FROM core.player_games GROUP BY game_id, nba_player_id HAVING count(*) > 1"""),
+
+    Check("core.player_games", "box scores add up (makes <= attempts, PTS = 2*FGM + 3PM + FTM, ...)", """
+        SELECT season, game_id, player_name, pts, fgm, fga, fg3m, fg3a, ftm, fta, oreb, dreb, reb
+        FROM core.player_games
+        WHERE fgm > fga OR ftm > fta OR fg3m > fg3a OR fg3m > fgm
+           OR pts <> 2 * fgm + fg3m + ftm OR oreb + dreb <> reb
+           OR least(pts, reb, ast, stl, blk, tov, fgm, fga, ftm, fta, fg3m, fg3a) < 0"""),
+
+    Check("core.player_games", "regular-season games map to a fantasy day", """
+        SELECT season, game_id, game_date, player_name
+        FROM core.player_games
+        WHERE season_type = 'Regular Season' AND scoring_period IS NULL"""),
+
+    # Latest season only (core.seasons.is_active is true for every season, so it can't be used).
+    # Past seasons keep known gaps: COVID postponements (Dec 2021), the LA fires (Jan 2025)
+    # and NBA Cup knockout games.
+    Check("core.player_games", "latest season: NBA logs have every game ESPN scheduled, by date", """
+        WITH active AS (SELECT max(season) AS season FROM core.seasons),
+        sched AS (SELECT season, game_date, count(*) / 2 AS games
+                  FROM core.team_schedule
+                  WHERE season IN (SELECT season FROM active) AND game_date < current_date
+                  GROUP BY season, game_date),
+        logs AS (SELECT season, game_date, count(DISTINCT game_id) AS games
+                 FROM core.player_games
+                 WHERE season IN (SELECT season FROM active) AND season_type = 'Regular Season'
+                 GROUP BY season, game_date)
+        SELECT season, game_date, sched.games AS scheduled, logs.games AS logged
+        FROM sched FULL JOIN logs USING (season, game_date)
+        WHERE sched.games IS DISTINCT FROM logs.games""",
+        severity="warn"),
 ]
 
 SHOW_ROWS = 5
