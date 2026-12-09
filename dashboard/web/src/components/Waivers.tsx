@@ -1,0 +1,80 @@
+import type { WaiverResponse } from "../types";
+import { pct, pts } from "../format";
+
+interface Props {
+  week: number;
+  data: WaiverResponse | null;
+  loading: boolean;
+  error: string | null;
+  onLoad: () => void;
+}
+
+export function Waivers({ week, data, loading, error, onLoad }: Props) {
+  return (
+    <section className="card" aria-labelledby="waivers-h">
+      <div className="card-head">
+        <h2 id="waivers-h">Waiver wire · week {week}</h2>
+        <button className="btn" onClick={onLoad} disabled={loading}>
+          {loading ? "Searching free agents…" : data ? "Search again" : "Find pickups"}
+        </button>
+      </div>
+      {!data && !loading && !error && (
+        <p className="muted small">
+          Tries the most promising free agents in place of your weakest players on every day an add could happen,
+          and ranks the swaps by how much they raise P(win week). Takes about 20 seconds.
+        </p>
+      )}
+      {error && <p className="error">{error}</p>}
+      {data?.reason && <p className="muted">{data.reason}</p>}
+      {data && !data.reason && data.pickups.length === 0 && (
+        <p className="muted">No free agent raises your chances this week by more than a rounding error.</p>
+      )}
+      {data && data.pickups.length > 0 && (
+        <>
+          <div className="table-scroll">
+            <table className="table">
+              <thead>
+                <tr>
+                  <th scope="col">Add</th>
+                  <th scope="col">Drop</th>
+                  <th scope="col">When</th>
+                  <th scope="col" className="num">P(win week)</th>
+                  <th scope="col" className="num">Games</th>
+                  <th scope="col">Helps</th>
+                </tr>
+              </thead>
+              <tbody>
+                {data.pickups.map((x) => (
+                  <tr key={`${x.add}|${x.drop}`}>
+                    <th scope="row">
+                      {x.add} <span className="muted small">{x.add_team}{x.add_tag ? ` · ${x.add_tag}` : ""}</span>
+                    </th>
+                    <td>
+                      {x.drop}
+                      {x.drop_games_lost > 0 && (
+                        <div className="muted small">loses {x.drop_games_lost} game{x.drop_games_lost === 1 ? "" : "s"}</div>
+                      )}
+                    </td>
+                    <td className="nowrap">
+                      {x.when}
+                      {x.by && <div className="muted small">or by {x.by}</div>}
+                    </td>
+                    <td className="num nowrap">
+                      {pct(x.win)} <span className="delta-up">({pts(x.d_win, 0)})</span>
+                    </td>
+                    <td className="num">{x.games_left}</td>
+                    <td className="small">{x.helps.join(", ") || "–"}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          <p className="muted small">
+            As the roster stands: {pct(data.roster_win)}. {data.acq_note} Keeper league: think twice before dropping a
+            young player for a one-week stream.
+          </p>
+        </>
+      )}
+    </section>
+  );
+}

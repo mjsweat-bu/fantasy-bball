@@ -1,0 +1,223 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { ApiError, getJSON, lineupUrl, waiversUrl } from "./api";
+import type { Day, FormRow, LineupResponse, ScheduleRow, WaiverResponse } from "./types";
+import { dayLabel, monthDay, weekday } from "./format";
+import { LineupCard } from "./components/LineupCard";
+import { CategoryOdds } from "./components/CategoryOdds";
+import { PlayersTable } from "./components/PlayersTable";
+import { ImpactChart } from "./components/ImpactChart";
+import { Compared } from "./components/Compared";
+import { RecentForm } from "./components/RecentForm";
+import { ScheduleGrid } from "./components/ScheduleGrid";
+import { Waivers } from "./components/Waivers";
+
+const SIMS = { fast: 4000, accurate: 15000 } as const;
+const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
+const isAbort = (e: unknown) => e instanceof Error && e.name === "AbortError";
+
+function daysFrom(rows: ScheduleRow[]): Day[] {
+  const m = new Map<string, Day>();
+  for (const r of rows) {
+    const d = m.get(r.game_date) ?? { date: r.game_date, sp: r.scoring_period, mp: r.matchup_period, nbaGames: r.nba_games, mine: 0 };
+    const out = r.injury_status === "OUT" || r.lineup_slot === "IR" || r.injury_status === "SUSPENSION";
+    if (r.opponent && !out) d.mine += 1;
+    m.set(r.game_date, d);
+  }
+  return [...m.values()].sort((a, b) => a.date.localeCompare(b.date));
+}
+
+export default function App() {
+  const [schedule, setSchedule] = useState<ScheduleRow[] | null>(null);
+  const [form, setForm] = useState<FormRow[] | null>(null);
+  const [bootError, setBootError] = useState<string | null>(null);
+
+  const [date, setDate] = useState<string | null>(null);
+  const [mode, setMode] = useState<keyof typeof SIMS>("fast");
+  const [pending, setPending] = useState<Record<string, number>>({});
+  const [applied, setApplied] = useState<Record<string, number>>({});
+
+  const [lineup, setLineup] = useState<LineupResponse | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [elapsed, setElapsed] = useState(0);
+  const abortRef = useRef<AbortController | null>(null);
+
+  const [waivers, setWaivers] = useState<Record<number, WaiverResponse>>({});
+  const [wLoading, setWLoading] = useState(false);
+  const [wError, setWError] = useState<string | null>(null);
+
+  const loadBase = useCallback(() => {
+    setBootError(null);
+    Promise.all([getJSON<ScheduleRow[]>("/api/schedule"), getJSON<FormRow[]>("/api/form")])
+      .then(([s, f]) => {
+        setSchedule(s);
+        setForm(f);
+        setDate((d) => d ?? s[0]?.game_date ?? null);
+      })
+      .catch((e) => setBootError(errText(e)));
+  }, []);
+  useEffect(loadBase, [loadBase]);
+
+  const days = useMemo(() => (schedule ? daysFrom(schedule) : []), [schedule]);
+  const day = days.find((d) => d.date === date);
+  const week = day?.mp ?? days[0]?.mp ?? 0;
+
+  // simulate the selected day; a new selection cancels the request in flight
+  useEffect(() => {
+    if (!date) return;
+    abortRef.current?.abort();
+    const ctl = new AbortController();
+    abortRef.current = ctl;
+    setLoading(true);
+    setError(null);
+    const t0 = Date.now();
+    setElapsed(0);
+    const timer = setInterval(() => setElapsed(Math.round((Date.now() - t0) / 1000)), 1000);
+    getJSON<LineupResponse>(lineupUrl(date, SIMS[mode], applied), ctl.signal)
+      .then((d) => {
+        setLineup(d);
+        setLoading(false);
+      })
+      .catch((e) => {
+        if (isAbort(e)) return;
+        setLineup(null);
+        setError(e instanceof ApiError && e.status === 409 ? `Nothing to decide: ${e.message}.` : errText(e));
+        setLoading(false);
+      })
+      .finally(() => clearInterval(timer));
+    return () => {
+      clearInterval(timer);
+      ctl.abort();
+    };
+  }, [date, mode, applied]);
+
+  const loadWaivers = () => {
+    setWLoading(true);
+    setWError(null);
+    getJSON<WaiverResponse>(waiversUrl(week, applied))
+      .then((w) => setWaivers((all) => ({ ...all, [week]: w })))
+      .catch((e) => setWError(errText(e)))
+      .finally(() => setWLoading(false));
+  };
+
+  const refresh = async () => {
+    await fetch("/api/refresh-cache", { method: "POST" }).catch(() => undefined);
+    setWaivers({});
+    loadBase();
+    setApplied((a) => ({ ...a }));          // re-runs the simulation
+  };
+
+  const onAvail = (name: string, p: number | null) =>
+    setPending((cur) => {
+      const next = { ...cur };
+      if (p == null) delete next[name];
+      else next[name] = p;
+      return next;
+    });
+
+  const weeks = [...new Set(days.map((d) => d.mp))];
+  const m = lineup?.matchup;
+
+  return (
+    <div className="page">
+      <header className="top">
+        <div>
+          <h1>Start / Sit</h1>
+          <p className="muted">
+            {m ? (
+              <>
+                {m.me} vs <strong>{m.opp}</strong> · week {m.period}, {dayLabel(m.first_day)} – {dayLabel(m.last_day)}
+                {m.score && ` · ${m.score.w}-${m.score.l}-${m.score.t} so far`}
+              </>
+            ) : (
+              "9-category head-to-head: who to start to win the week"
+            )}
+          </p>
+        </div>
+        <div className="top-actions">
+          <div className="seg" aria-label="Simulation size">
+            {(Object.keys(SIMS) as (keyof typeof SIMS)[]).map((k) => (
+              <button key={k} className={k === mode ? "on" : ""} onClick={() => setMode(k)} disabled={loading}
+                title={`${SIMS[k].toLocaleString()} simulated weeks`}>
+                {k === "fast" ? "Fast" : "Accurate"}
+              </button>
+            ))}
+          </div>
+          <button className="btn" onClick={refresh} disabled={loading} title="Forget cached results and read ESPN again">
+            ↻ Refresh
+          </button>
+        </div>
+      </header>
+
+      {bootError && <div className="card error">{bootError}</div>}
+
+      {days.length > 0 && (
+        <nav className="days" aria-label="Game days">
+          {weeks.map((w) => (
+            <div key={w} className="days-week">
+              <div className="days-week-label">Week {w}</div>
+              <div className="days-row">
+                {days.filter((d) => d.mp === w).map((d) => (
+                  <button key={d.date} className={`day-chip ${d.date === date ? "on" : ""}`} onClick={() => setDate(d.date)}
+                    aria-pressed={d.date === date}>
+                    <span className="day-chip-top">{weekday(d.date)} <span className="muted">{monthDay(d.date)}</span></span>
+                    <span className="day-chip-n"><strong>{d.mine}</strong> yours</span>
+                    <span className="day-chip-g muted">{d.nbaGames} NBA games</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          ))}
+        </nav>
+      )}
+
+      <main className="grid">
+        {loading && (
+          <section className="card span-2 loading" aria-live="polite">
+            <div className="spinner" aria-hidden />
+            <div>
+              <strong>Simulating {date && dayLabel(date)}…</strong>
+              <div className="muted small">
+                {SIMS[mode].toLocaleString()} weeks, every legal lineup · {elapsed}s
+                {mode === "accurate" ? " (about a minute)" : " (about 30 seconds)"}
+              </div>
+            </div>
+          </section>
+        )}
+        {error && !loading && <section className="card span-2 error">{error}</section>}
+
+        {lineup && (
+          <div className={`span-2 grid-inner ${loading ? "stale" : ""}`}>
+            <LineupCard data={lineup} />
+            <CategoryOdds data={lineup} />
+            <div className="span-2">
+              <PlayersTable data={lineup} pending={pending} applied={applied} onChange={onAvail}
+                onApply={() => setApplied({ ...pending })} onReset={() => { setPending({}); setApplied({}); }} busy={loading} />
+            </div>
+            <ImpactChart data={lineup} />
+            <Compared data={lineup} />
+          </div>
+        )}
+
+        {form && form.length > 0 && <RecentForm rows={form} />}
+
+        {schedule && date && (
+          <div className="span-2">
+            <ScheduleGrid rows={schedule} days={days} week={week} selected={date} onSelect={setDate} />
+          </div>
+        )}
+
+        {week > 0 && (
+          <div className="span-2">
+            <Waivers week={week} data={waivers[week] ?? null} loading={wLoading} error={wError} onLoad={loadWaivers} />
+          </div>
+        )}
+      </main>
+
+      <footer className="muted small foot">
+        Reads ESPN live and the league database; changes nothing. Model: each player's line blends this season, the last
+        15 days and ESPN's projection; both teams' weeks are simulated with the opponent starting their best lineup daily.
+      </footer>
+    </div>
+  );
+}

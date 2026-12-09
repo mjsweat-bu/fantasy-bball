@@ -158,6 +158,12 @@ def test_report_end_to_end():
     assert "No Games" not in waiver
     assert "1 add per day" in waiver
     assert 0 <= summary["win"] <= 1
+    # the same waiver table as data (dashboard/api)
+    adds = [p["add"] for p in summary["pickups"]]
+    assert "Big Man" in adds and "Waiver Guy" not in adds
+    top = summary["pickups"][0]
+    assert top["d_win"] > 0 and abs(top["win"] - summary["roster_win"] - top["d_win"]) < 1e-9
+    assert top["when"] and isinstance(top["helps"], list)
 
 
 def test_no_games_today_is_quiet():
