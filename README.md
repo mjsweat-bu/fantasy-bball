@@ -99,9 +99,14 @@ Use `read_sql` rather than `pd.read_sql(sql, engine)` so the code also runs over
 Picks the lineup for one day that gives the best chance to win the current week's matchup.
 
 ```bash
-python analysis/lineup.py --team 4                          # tomorrow
+python analysis/lineup.py --team 4                          # today until your last tip-off, then tomorrow
+python analysis/lineup.py --team 4 --week                   # plus a lineup for every remaining day of the week
 python analysis/lineup.py --team 4 --date 2026-11-18 --avail "Andrew Nembhard=0.3"
 ```
+
+Lineups lock per game, so today's games that haven't tipped off are still simulated and can be chosen.
+In `--week` mode, each later day is optimized with the other days at the best 9-cat lineup, using
+today's injury tags. Rerun it each morning.
 
 It reads live from ESPN (rosters, injury tags, the matchup score including today's games), so it needs
 only `.api.env` and works before the database is loaded. Each player's per-game line blends this season,
