@@ -45,3 +45,38 @@ def test_check_team_accepts_league_teams_only():
     with pytest.raises(app.HTTPException) as e:
         app.check_team(99, teams)
     assert e.value.status_code == 404
+
+
+def _call(path, token=None):
+    """Run the password middleware for one request; returns the status code."""
+    import asyncio
+    from starlette.requests import Request
+    from starlette.responses import JSONResponse
+    headers = [(b"authorization", f"Bearer {token}".encode())] if token else []
+    req = Request({"type": "http", "method": "GET", "path": path, "headers": headers, "query_string": b""})
+
+    async def call_next(_):
+        return JSONResponse({"ok": True})
+    return asyncio.run(app.require_password(req, call_next)).status_code
+
+
+def test_password_gate(monkeypatch):
+    import asyncio
+    monkeypatch.setattr(app, "PASSWORD", "hoops")
+    token = asyncio.run(app.login(app.Login(password="hoops")))["token"]
+    assert token == app.auth_token("hoops") and token != "hoops"
+    real_sleep = asyncio.sleep
+    monkeypatch.setattr(app.asyncio, "sleep", lambda s: real_sleep(0))     # skip the 1.5 s penalty
+    with pytest.raises(app.HTTPException) as e:
+        asyncio.run(app.login(app.Login(password="nope")))
+    assert e.value.status_code == 401
+    assert _call("/api/teams") == 401                      # no token
+    assert _call("/api/teams", "wrong") == 401
+    assert _call("/api/teams", token) == 200
+    assert _call("/api/health") == 200 and _call("/api/login") == 200
+    assert _call("/assets/index.js") == 200                # the page's code isn't gated, its data is
+
+
+def test_no_password_means_no_gate(monkeypatch):
+    monkeypatch.setattr(app, "PASSWORD", None)
+    assert _call("/api/teams") == 200

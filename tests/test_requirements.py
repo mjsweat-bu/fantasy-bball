@@ -28,3 +28,12 @@ def test_analysis_covers_read_path():
     slim = pins("requirements-analysis.txt")
     for pkg in ("pandas", "numpy", "scipy", "sqlalchemy", "psycopg2-binary", "requests", "python-dotenv", "pytest"):
         assert pkg in slim, pkg
+
+
+def test_dashboard_image_pins_match_full_requirements():
+    full, image = pins("requirements.txt"), pins("dashboard/requirements.txt")
+    assert set(image) <= set(full), f"add these to requirements.txt: {set(image) - set(full)}"
+    mismatched = {k: (v, full[k]) for k, v in image.items() if v != full[k]}
+    assert not mismatched, f"versions differ (dashboard, full): {mismatched}"
+    for pkg in ("fastapi", "uvicorn", "espn-api", "numpy", "pandas", "scipy", "sqlalchemy", "psycopg2-binary"):
+        assert pkg in image, pkg
