@@ -1,0 +1,11 @@
+# Allow-list for docker build contexts (dashboard/Dockerfile): only the code the image needs.
+# Everything else, above all .env / .api.env (credentials) and .venv, never enters a build.
+*
+!src/
+!analysis/
+!sql/
+!dashboard/
+dashboard/web/node_modules/
+dashboard/web/dist/
+**/__pycache__/
+**/*.egg-info/

@@ -275,3 +275,12 @@ button { font: inherit; color: inherit; }
 .sched tfoot th, .sched tfoot td { border-bottom: 0; text-align: center; }
 .sched tfoot th { text-align: left; font-weight: 600; }
 .bar-series-neg path, .bar-series-neg .recharts-rectangle { fill: var(--neg); }
+
+/* password screen (hosted) */
+.login-wrap { min-height: 100vh; display: grid; place-items: center; padding: 16px; }
+.login { width: min(380px, 100%); display: grid; gap: 12px; padding: 24px; }
+.login h1 { margin-bottom: 0; }
+.login-field { display: grid; gap: 4px; }
+.login-field input { font: inherit; font-size: 16px; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--border);
+  background: var(--surface); color: var(--ink); }
+.login-field input:focus { outline: 2px solid var(--series-1); outline-offset: 1px; }

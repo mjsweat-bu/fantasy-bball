@@ -65,6 +65,7 @@ nbformat==5.11.1
 nest-asyncio2==1.7.3
 notebook_shim==0.2.4
 numpy==2.5.3
+opentelemetry-api==1.45.2
 packaging==26.3
 pandas==3.0.6
 pandocfilters==1.5.1

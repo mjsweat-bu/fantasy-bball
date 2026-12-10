@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ApiError, formUrl, getJSON, lineupUrl, scheduleUrl, setTeamInUrl, teamFromUrl, waiversUrl } from "./api";
+import { ApiError, formUrl, getJSON, lineupUrl, postAuthed, scheduleUrl, setTeamInUrl, teamFromUrl, waiversUrl } from "./api";
+import { Login } from "./components/Login";
 import type { Day, FormRow, LineupResponse, ScheduleRow, TeamsResponse, WaiverResponse } from "./types";
 import { dayLabel, monthDay, weekday } from "./format";
 import { LineupCard } from "./components/LineupCard";
@@ -100,7 +101,9 @@ export default function App() {
   const repl = useMemo(() => (zscores ? replacement(zscores, cats) : NaN), [zscores, cats]);
   const fitConfig = useMemo(() => (zscores ? { z: zscores, cats, repl } : undefined), [zscores, cats, repl]);
 
-  // the league's teams; start on the team in the URL, else the last one picked here, else the default
+  // the league's teams; start on the team in the URL, else the last one picked here, else the default.
+  // A 401 here means the hosted API wants the shared password.
+  const [needLogin, setNeedLogin] = useState(false);
   useEffect(() => {
     getJSON<TeamsResponse>("/api/teams")
       .then((t) => {
@@ -109,7 +112,7 @@ export default function App() {
         const first = [teamFromUrl(), storedTeam(), t.default].find((x): x is number => x != null && ids.has(x));
         setTeam(first ?? t.default);
       })
-      .catch((e) => setBootError(errText(e)));
+      .catch((e) => (e instanceof ApiError && e.status === 401 ? setNeedLogin(true) : setBootError(errText(e))));
   }, []);
 
   const pickTeam = (t: number) => {
@@ -187,7 +190,7 @@ export default function App() {
   };
 
   const refresh = async () => {
-    await fetch("/api/refresh-cache", { method: "POST" }).catch(() => undefined);
+    await postAuthed("/api/refresh-cache").catch(() => undefined);
     setWaivers({});
     loadBase();
     setApplied((a) => ({ ...a }));          // re-runs the simulation
@@ -203,6 +206,8 @@ export default function App() {
 
   const weeks = [...new Set(days.map((d) => d.mp))];
   const m = lineup?.matchup;
+
+  if (needLogin) return <Login onDone={() => window.location.reload()} />;
 
   return (
     <div className="page">

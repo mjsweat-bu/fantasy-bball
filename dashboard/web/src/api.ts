@@ -4,10 +4,49 @@ export class ApiError extends Error {
   }
 }
 
+// ---- shared password (hosted only): the token from /api/login rides on every request
+const TOKEN_KEY = "fbb.token";
+let memToken: string | null = null;
+
+export function getToken(): string | null {
+  try {
+    return localStorage.getItem(TOKEN_KEY) ?? memToken;
+  } catch {
+    return memToken;
+  }
+}
+
+function setToken(t: string) {
+  memToken = t;
+  try {
+    localStorage.setItem(TOKEN_KEY, t);
+  } catch {
+    /* private window: kept for this tab only */
+  }
+}
+
+const authHeaders = (): Record<string, string> => {
+  const t = getToken();
+  return t ? { Authorization: `Bearer ${t}` } : {};
+};
+
+/** Exchange the shared password for a token. Throws ApiError(401) when it's wrong. */
+export async function login(password: string) {
+  const r = await fetch("/api/login", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ password }),
+  });
+  if (!r.ok) throw new ApiError(r.status, r.status === 401 ? "Wrong password." : `HTTP ${r.status}`);
+  setToken((await r.json()).token);
+}
+
+export const postAuthed = (url: string) => fetch(url, { method: "POST", headers: authHeaders() });
+
 export async function getJSON<T>(url: string, signal?: AbortSignal): Promise<T> {
   let r: Response;
   try {
-    r = await fetch(url, { signal });
+    r = await fetch(url, { signal, headers: authHeaders() });
   } catch (e) {
     if ((e as Error).name === "AbortError") throw e;
     throw new ApiError(0, "Can't reach the API. Is it running? (see dashboard/README.md)");
