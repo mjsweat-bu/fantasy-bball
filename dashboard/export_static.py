@@ -4,7 +4,7 @@ game days, waivers, schedule, game logs and the team-fit pool, as plain JSON fil
     .venv/bin/python dashboard/export_static.py --out /tmp/fbb-plain [--days 8] [--sims 4000] [--workers 4]
 
 The files are the same JSON the API returns, named after the request:
-    teams.json, zscores.json, player_map.json (league-wide), schedule_<team>.json, form_<team>.json,
+    teams.json, zscores.json, player_map.json, trade_values.json (league-wide), schedule_<team>.json, form_<team>.json,
     lineup_<team>_<YYYY-MM-DD>.json, waivers_<team>_<week>.json, meta.json
 A day with nothing to decide (no games left, all tipped off) is written as {"__error": "..."}.
 
@@ -111,6 +111,7 @@ def main(argv=None):
     write("teams.json", teams_resp)
     write("zscores.json", app.get_zscores())
     write("player_map.json", app.get_player_map(team=teams_resp["default"]))   # the same for every team
+    write("trade_values.json", app.get_trade_values(team=teams_resp["default"]))   # likewise; no simulation
     schedule = None
     for t in teams:
         rows = app.get_schedule(days=14, team=t)

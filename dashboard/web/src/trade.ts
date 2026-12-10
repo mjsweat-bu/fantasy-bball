@@ -1,0 +1,85 @@
+// Trade analyzer math: analysis/trade_eval.py's value model, done in the browser on /api/trade-values
+// (the static site can't run the Python model for an arbitrary trade).
+//
+// - now / talent: per-category z (this season; trade_eval Model.talent). A side's value = the sum over
+//   its players; a category set's value = the sum over those categories.
+// - dynasty: VAR for year k = max(fit of the projected line − replacement, 0) × projected share of games,
+//   where replacement = average fit of the players ranked 157-180 by that fit this season (trade_eval's
+//   repl9 / replT). Horizon h sums years 0..h−1, each discounted by d^k (trade_eval prints d = 1 and 0.85).
+// - partner's view: notebooks/trade_market.ipynb's acceptance model.
+// Keep equivalent to trade_eval (Model.dynasty, zscore_season) and analysis/trade_values.py.
+import type { Cat, TradePlayer, TradeValuesResponse } from "./types";
+import { CATS } from "./types";
+import { replacementLevel } from "./zfit";
+
+export const fitVec = (z: number[] | null | undefined, cats: Cat[]) =>
+  z ? cats.reduce((t, c) => t + z[CATS.indexOf(c)], 0) : 0;
+
+/** Replacement level for a category set: average fit of the players ranked 157-180 (as trade_eval). */
+export const replacementFor = (tv: TradeValuesResponse, cats: Cat[]) =>
+  replacementLevel(tv.pool.map((z) => fitVec(z, cats)), tv.pool_size);
+
+/** Value above replacement per projected season (trade_eval Model.dynasty VAR9 / VART). */
+export const varByYear = (p: TradePlayer, cats: Cat[], repl: number) =>
+  (p.dynasty ?? []).map((y) => Math.max(fitVec(y.z, cats) - repl, 0) * y.g);
+
+/** Sum of the first `years` seasons of VAR, season k discounted by disc^k. */
+export const varTotal = (p: TradePlayer, cats: Cat[], repl: number, years: number, disc = 1) =>
+  varByYear(p, cats, repl).slice(0, years).reduce((t, v, k) => t + v * disc ** k, 0);
+
+/** Per-category sum of a vector over players (missing vectors count as 0). */
+export function sumVec(ps: TradePlayer[], key: "now" | "talent"): number[] {
+  const out = CATS.map(() => 0);
+  for (const p of ps) for (let i = 0; i < out.length; i++) out[i] += p[key]?.[i] ?? 0;
+  return out;
+}
+
+export const sumRating = (ps: TradePlayer[]) => ps.reduce((t, p) => t + (p.espn_rating ?? 0), 0);
+
+/** Lowest build value first (talent fit; players with no projection last): drop suggestions. */
+export const byBuildValue = (ps: TradePlayer[], cats: Cat[]) =>
+  [...ps].sort((a, b) => (a.talent ? fitVec(a.talent, cats) : Infinity) - (b.talent ? fitVec(b.talent, cats) : Infinity));
+
+/** Free agents who have played this season, best 9-cat talent first (trade_eval fills open spots this way). */
+export const bestFreeAgents = (tv: TradeValuesResponse) =>
+  tv.players.filter((p) => p.fantasy_team_id == null && p.talent && p.gp > 0)
+    .sort((a, b) => fitVec(b.talent, CATS) - fitVec(a.talent, CATS));
+
+// ---------------------------------------------------------------- partner's acceptance (trade_market.ipynb)
+export interface Acceptance {
+  role: "seller" | "buyer";
+  roleKnown: boolean;                 // false: no simulation, buyer/bubble rule assumed
+  now: number;                        // their 9-cat talent value gained (rest of season)
+  dyn: number;                        // their 5-year 9-cat VAR gained, 0.85 discount
+  espn: number;                       // their ESPN rater gained
+  playoffDrop: number | null;         // simulated change in their playoff odds (null = not simulated)
+  likely: boolean;
+  reasons: { ok: boolean; text: string }[];
+}
+
+export function acceptance(
+  received: TradePlayer[], sent: TradePlayer[], tv: TradeValuesResponse,
+  sim?: { asIs: number[]; change: number[] } | null,      // partner P(playoffs) as is and change, per simulated mode
+): Acceptance {
+  const r9 = replacementFor(tv, CATS);
+  const now = fitVec(sumVec(received, "talent"), CATS) - fitVec(sumVec(sent, "talent"), CATS);
+  const dyn = received.reduce((t, p) => t + varTotal(p, CATS, r9, 5, 0.85), 0)
+    - sent.reduce((t, p) => t + varTotal(p, CATS, r9, 5, 0.85), 0);
+  const espn = sumRating(received) - sumRating(sent);
+  const roleKnown = !!sim && sim.asIs.length > 0;
+  const role = roleKnown && Math.max(...sim!.asIs) < 0.1 ? "seller" : "buyer";
+  const playoffDrop = roleKnown ? Math.min(...sim!.change) : null;
+  const f = (v: number) => `${v >= 0 ? "+" : "−"}${Math.abs(v).toFixed(2)}`;
+  const reasons: { ok: boolean; text: string }[] = [];
+  if (role === "seller") {
+    reasons.push({ ok: dyn >= 0, text: `5-year value ${f(dyn)} (a seller wants ≥ 0)` });
+  } else {
+    reasons.push({ ok: now >= 0, text: `rest-of-season 9-cat value ${f(now)} (wants ≥ 0)` });
+    reasons.push({ ok: dyn >= -1, text: `5-year value ${f(dyn)} (accepts a loss of up to 1.0)` });
+  }
+  reasons.push({ ok: espn >= -0.5, text: `ESPN player rater ${f(espn)} (won't look worse than −0.5 on ESPN)` });
+  if (role === "buyer" && playoffDrop != null) {
+    reasons.push({ ok: playoffDrop >= -0.02, text: `simulated playoff odds ${playoffDrop >= 0 ? "+" : "−"}${Math.abs(100 * playoffDrop).toFixed(1)} pts (a contender won't lose more than 2)` });
+  }
+  return { role, roleKnown, now, dyn, espn, playoffDrop, likely: reasons.every((x) => x.ok), reasons };
+}

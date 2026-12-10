@@ -17,6 +17,7 @@ It puts the project's two lineup models behind a small API and a React front end
 | Week schedule | Roster × game days: opponents, back-to-backs, open slots. Click a day to simulate it | `core.team_schedule` |
 | Waiver wire | Free agents whose add/drop raises P(win week) most, and on which day | `analysis/daily_lineup.py` |
 | Player map (second tab, `?view=map`) | Every player with 5+ games this season as a dot: 9-cat value (x) against value in your build (y, the Team fit categories), coloured by owner (your team orange, free agents blue, other teams grey). The dashed line is your 10th-best player by build value: anyone above it would crack your top 10. Filter by ESPN position (PG SG SF PF C, G = PG/SG, F = SF/PF) and owner (yours, other teams, free agents, one team). Hover a dot for his NBA team, positions, owner and per-game lines since 2021-22 / this season / last 15 / 5 / 3. Headshots are hotlinked in the browser for the hovered player only (NBA.com CDN by NBA id; ESPN's by ESPN id if that fails to load; else initials. NBA.com shows a grey silhouette for a player it has no photo of); nothing is downloaded or stored | `sql/analysis/dashboard_player_map.sql`, the Team fit z-scores, `core.rosters` |
+| Trade (third tab, `?view=trade&partner=7&give=..&get=..&drop=..`, ESPN ids, so a trade can be shared) | Pick a partner and players to give and get (searchable lists of the two rosters, with headshots); if you take back more players than you send, pick the drop (your lowest build value is offered); if fewer, the best free agent fills the spot, as in trade_eval. Instantly: **category impact** on your team (per-category z change this season and on talent, totals for 9-cat and your build categories, the Team fit chips); **dynasty** value above replacement given vs received over 1 / 3 / 5 years, with or without the 0.85 discount, and per player by season; the **partner's view** from the trade-market notebook's acceptance model (their 9-cat change on talent and this season, 5-year value change, ESPN player rater change) with a "likely to accept?" read and its reasons. Seller vs buyer needs simulated playoff odds, so until the simulation runs (never on the static site) the buyer/bubble rule is used. **Simulate rest of season** (live app only, on click): the whole-league simulation as is vs the trade, projected talent or talent + this season's form, 300 seasons: P(playoffs), P(title), final wins and category wins for you and the partner. About 30 s per projection the first time for a team and build, ~10 s for the next trade | `analysis/trade_values.py` on `trade_eval.Model` (`sql/analysis/dashboard_trade_players.sql`: owners, positions, injury tags, ESPN rater from `raw.espn_players`); math in `web/src/trade.ts`; simulation `trade_eval.League` |
 
 Everything is read-only: it never changes your ESPN lineup or the database.
 
@@ -68,7 +69,7 @@ remembers the key. Use a long password (a few random words): anyone can download
 offline, and the iterations only slow that down. Changing the password locks everyone out until they
 enter the new one.
 
-What the static site can't do: what-if re-runs and the Fast/Accurate switch (no server). Days past
+What the static site can't do: what-if re-runs, the Fast/Accurate switch and the trade simulation (no server). Days past
 the 8 simulated are dimmed. Everything else is the same page.
 
 One-time setup:
@@ -111,6 +112,25 @@ The same value model as the trade evaluator (`trade_eval.zscore_season`), applie
 - The category choice is saved per team in the browser. Fit says nothing about position: a center who
   fits badly may still be your only C, so check the lineup panel before dropping him.
 
+## Trade, in detail
+
+The page does trade_eval's arithmetic in the browser on `/api/trade-values` (one league-wide file, ~450 KB,
+~160 KB encrypted), so it works on the static site:
+
+- **Values.** `trade_eval.Model` on fresh season lines (`trade_eval.load_player_seasons`: earlier seasons and ages
+  from `data/nba_player_seasons.csv`, this season from `core.player_games`, DNPs excluded; a handful of new players
+  with no age anywhere are left out). Per player: this season's z by category (5+ games), talent z
+  (`Model.talent`), and five projected seasons of z by category with the expected share of games
+  (`Model.projection`, what `Model.dynasty` sums). The file also carries this season's whole z pool, so the page finds
+  replacement level (players ranked 157-180) for any set of categories, as trade_eval does.
+- **Check.** For Boozer + J. Brown for T. Young + Harden + D. Brooks, the page's 1/3/5-year totals (both discounts,
+  9-cat and build) equal `python analysis/trade_eval.py ... --targets PTS AST STL FG3M FT` to every printed decimal.
+- The Team fit pool (`/api/zscores`) counts DNP rows as games and the Trade values don't, so a player's season z can
+  differ between the two pages by a hair.
+- **Acceptance** (notebooks/trade_market.ipynb): a seller (simulated playoff odds under 10%) accepts if his 5-year
+  9-cat value (0.85 discount) doesn't fall and ESPN's rater doesn't drop more than 0.5; a buyer/bubble team also needs
+  rest-of-season 9-cat talent value ≥ 0, at most 1.0 of 5-year loss, and no more than 2 points of simulated playoff odds lost.
+
 ## Layout
 
 ```
@@ -119,15 +139,18 @@ dashboard/
   export_static.py    pre-computes the static site's data
   api/app.py          FastAPI: /api/teams, /api/lineup, /api/waivers, /api/schedule, /api/form (each takes ?team=),
                       /api/zscores (the z-score pool for team fit),
-                      /api/player-map (league-wide; ?team= is checked but doesn't change it, so the static site has one file)
+                      /api/player-map, /api/trade-values (league-wide; ?team= is checked but doesn't change them, so the static site has one file each),
+                      POST /api/trade-sim (rest-of-season simulation of one trade; live app only)
   web/                Vite + React + TypeScript + Recharts
     src/App.tsx       state, data loading, layout
     src/zfit.ts       per-game z, fit, replacement level
+    src/trade.ts      the Trade page's math: trade_eval's values, VAR for any categories, the acceptance model
     src/staticData.ts static mode: API URL -> encrypted file, decryption
     scripts/encrypt-data.mjs   encrypts the exported data for the site
     src/components/   one file per panel
 .github/workflows/tests.yml            tests + page builds on every PR and push
 .github/workflows/dashboard-site.yml   the static site: pre-compute, encrypt, publish to Pages
 sql/analysis/dashboard_schedule.sql, dashboard_form.sql, dashboard_player_seasons.sql,
-  dashboard_player_map.sql                                                      the database queries
+  dashboard_player_map.sql, dashboard_trade_players.sql                         the database queries
+analysis/trade_values.py   the Trade page's per-player values (trade_eval.Model) and its rest-of-season simulation
 ```

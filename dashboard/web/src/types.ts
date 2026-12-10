@@ -165,3 +165,67 @@ export interface PlayerMapResponse {
   windows: { key: MapWindowKey; label: string }[];
   players: MapPlayer[];
 }
+
+/** /api/trade-values: every rostered player and every free agent who has played this season (league-wide). */
+export interface DynastyYear { age: number; g: number; z: number[] }
+
+export interface TradePlayer {
+  espn_player_id: number;
+  nba_player_id: number | null;
+  player_name: string;
+  nba_team: string | null;
+  positions: string[];
+  fantasy_team_id: number | null;     // null = free agent
+  injury_status: string | null;
+  espn_rating: number | null;         // ESPN player rater, season so far
+  gp: number;                         // games this season
+  age: number | null;
+  games_share: number | null;         // Model.durability: expected share of games
+  gp_rate_3y: number | null;          // own games/82 over the last 3 full seasons
+  now: number[] | null;               // this season's z by category (5+ games), in `cats` order
+  talent: number[] | null;            // Model.talent as z by category
+  dynasty: DynastyYear[] | null;      // this season + 4
+}
+
+export interface TradeValuesResponse {
+  season: number;
+  years: number[];
+  cats: Cat[];                         // order of every z vector
+  pool_size: number;
+  roster_as_of: string | null;
+  games_through: string | null;
+  ages_missing: number;
+  pool: number[][];                    // every player with 5+ games this season: z by category
+  players: TradePlayer[];
+}
+
+export interface TradeSimTeam {
+  p_playoffs: number;
+  p_title: number;
+  final_wins: number;
+  exp_cats_won: number;               // per remaining regular-season week
+  cats: Record<Cat, number>;          // P(win the category) per week
+}
+
+export interface TradeSimMode {
+  as_is: { me: TradeSimTeam; partner: TradeSimTeam };
+  trade: { me: TradeSimTeam; partner: TradeSimTeam };
+  dropped: { me: string[]; partner: string[] };
+  added: { me: string[]; partner: string[] };
+  left_out: string[];
+}
+
+/** POST /api/trade-sim: rest-of-season league simulation, as is vs the trade. */
+export interface TradeSimResponse {
+  team: number;
+  partner: number;
+  sims: number;
+  targets: Cat[];
+  seconds: number;
+  weeks: [number, number];
+  note: string;
+  give: string[];
+  get: string[];
+  drop: string[];
+  modes: Partial<Record<"talent" | "form", TradeSimMode>>;
+}

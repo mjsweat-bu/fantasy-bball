@@ -97,3 +97,25 @@ def test_player_map_payload_nests_windows_per_player():
     assert a["stats"]["last3"]["pts"] == 20.12 and a["stats"]["last3"]["fg_pct"] == 0.5123
     assert a["stats"]["last3"]["ft_pct"] is None                        # no free throws: no FT%
     assert b["positions"] == [] and b["fantasy_team_id"] is None and b["espn_player_id"] is None   # free agent
+
+
+def test_trade_players_sql_has_params():
+    sql = (ROOT / "sql" / "analysis" / "dashboard_trade_players.sql").read_text()
+    assert "params AS (\n    SELECT 2027 AS season\n)" in sql
+    assert "'ratings' -> '0' ->> 'totalRating'" in sql and "season_type = 'Regular Season'" in sql
+
+
+def test_trade_names_and_sim_request_validation():
+    import pandas as pd
+    rosters = pd.DataFrame({"team_id": [4, 4, 1], "player_id": [11, 12, 21], "player_name": ["A", "B", "C"]})
+    assert app.trade_names(rosters, [12, 11], 4, "give") == ["B", "A"]
+    with pytest.raises(app.HTTPException) as e:
+        app.trade_names(rosters, [21], 4, "give")                       # on team 1, not 4
+    assert e.value.status_code == 400
+    req = app.TradeSim(partner=1, give=[11], get=[21])
+    assert req.team == app.TEAM_ID and req.sims == 300 and req.modes == ["talent"] and req.drop == []
+    assert req.cats == ["PTS", "REB", "AST", "3PM", "STL", "BLK", "TO", "FG%", "FT%"]
+    with pytest.raises(Exception):
+        app.TradeSim(partner=1, give=[], get=[21])                      # each side needs a player
+    with pytest.raises(Exception):
+        app.TradeSim(partner=1, give=[11], get=[21], sims=10_000)
