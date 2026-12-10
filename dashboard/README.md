@@ -16,6 +16,7 @@ It puts the project's two lineup models behind a small API and a React front end
 | Recent form | Game-by-game chart (last 10 / 15 / season) with a 5-game average and the season line; roster ranked by last 5 vs season. The **FIT** tab charts team fit game by game | `core.player_games` |
 | Week schedule | Roster × game days: opponents, back-to-backs, open slots. Click a day to simulate it | `core.team_schedule` |
 | Waiver wire | Free agents whose add/drop raises P(win week) most, and on which day | `analysis/daily_lineup.py` |
+| Player map (second tab, `?view=map`) | Every player with 5+ games this season as a dot: 9-cat value (x) against value in your build (y, the Team fit categories), coloured by owner (your team orange, free agents blue, other teams grey). The dashed line is your 10th-best player by build value: anyone above it would crack your top 10. Filter by ESPN position (PG SG SF PF C, G = PG/SG, F = SF/PF) and owner (yours, other teams, free agents, one team). Hover a dot for his NBA team, positions, owner and per-game lines since 2021-22 / this season / last 15 / 5 / 3. Headshots are hotlinked in the browser for the hovered player only (NBA.com CDN by NBA id, else ESPN's by ESPN id, else initials); nothing is downloaded or stored | `sql/analysis/dashboard_player_map.sql`, the Team fit z-scores, `core.rosters` |
 
 Everything is read-only: it never changes your ESPN lineup or the database.
 
@@ -117,7 +118,8 @@ dashboard/
   requirements.txt    the dashboard's pinned Python packages (used by the GitHub Actions)
   export_static.py    pre-computes the static site's data
   api/app.py          FastAPI: /api/teams, /api/lineup, /api/waivers, /api/schedule, /api/form (each takes ?team=),
-                      /api/zscores (the z-score pool for team fit)
+                      /api/zscores (the z-score pool for team fit),
+                      /api/player-map (league-wide; ?team= is checked but doesn't change it, so the static site has one file)
   web/                Vite + React + TypeScript + Recharts
     src/App.tsx       state, data loading, layout
     src/zfit.ts       per-game z, fit, replacement level
@@ -126,5 +128,6 @@ dashboard/
     src/components/   one file per panel
 .github/workflows/tests.yml            tests + page builds on every PR and push
 .github/workflows/dashboard-site.yml   the static site: pre-compute, encrypt, publish to Pages
-sql/analysis/dashboard_schedule.sql, dashboard_form.sql, dashboard_player_seasons.sql   the database queries
+sql/analysis/dashboard_schedule.sql, dashboard_form.sql, dashboard_player_seasons.sql,
+  dashboard_player_map.sql                                                      the database queries
 ```

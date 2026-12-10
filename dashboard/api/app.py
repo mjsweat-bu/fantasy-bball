@@ -9,6 +9,10 @@ Endpoints (all GET, JSON). Every one but /api/teams takes &team=<team_id> (defau
     /api/waivers?week=9&avail=...&keep=Name                analysis/daily_lineup.py build(): pickups
     /api/schedule                                          sql/analysis/dashboard_schedule.sql
     /api/form                                              sql/analysis/dashboard_form.sql
+    /api/zscores                                           the z-score pool for team fit (league-wide)
+    /api/player-map                                        sql/analysis/dashboard_player_map.sql: every player
+                                                           this season, owner, positions, windowed per-game lines
+                                                           (league-wide; ?team= is checked but doesn't change it)
 
 Reads only: ESPN live (lineups, injury tags, scores) and the database (read_query). Nothing is
 written to ESPN or the database. Binds to localhost; it uses the credentials in .env / .api.env, so
@@ -267,13 +271,56 @@ def get_zscores():
         d = read_query("dashboard_player_seasons.sql", season=SEASON)
         rows, p = zscore_season(d, 5, list(UI))
         params = {UI[c]: {"mean": p[c][0], "sd": p[c][1]} for c in UI}
-        z = rows[["PLAYER_NAME", "espn_player_id", "GP"] + ["z_" + c for c in UI]]
-        pool = [{"name": n, "espn_player_id": None if e != e else int(e), "gp": int(g),     # e != e: NaN (no ESPN match)
-                 "z": {UI[c]: round(float(v), 4) for c, v in zip(UI, vals)}}
-                for n, e, g, *vals in z.itertuples(index=False)]
+        z = rows[["PLAYER_NAME", "PLAYER_ID", "espn_player_id", "GP"] + ["z_" + c for c in UI]]
+        pool = [{"name": n, "nba_player_id": int(i), "espn_player_id": None if e != e else int(e),   # e != e: NaN (no ESPN match)
+                 "gp": int(g), "z": {UI[c]: round(float(v), 4) for c, v in zip(UI, vals)}}
+                for n, i, e, g, *vals in z.itertuples(index=False)]
         return clean({"season": SEASON, "pool_size": POOL, "fg_rate": p["fg"], "ft_rate": p["ft"],
                       "params": params, "players": pool})
     return cached(("zscores",), build)
+
+
+MAP_WINDOWS = [("career", "Since 2021-22"), ("season", "This season"), ("last15", "Last 15"),
+               ("last5", "Last 5"), ("last3", "Last 3")]
+MAP_STATS = ["gp", "min", "pts", "reb", "ast", "fg3m", "stl", "blk", "tov", "fg_pct", "ft_pct"]
+
+
+def player_map_payload(df, season=SEASON):
+    """dashboard_player_map.sql's rows (player x window) -> one entry per player with his windows nested.
+    positions "PG,SG" -> ["PG", "SG"]; a missing fantasy_team_id (or 0) is a free agent (None)."""
+    def num(v, digits):
+        return None if v is None or v != v else round(float(v), digits)     # v != v: NaN
+
+    players, as_of = {}, None
+    for r in df.to_dict("records"):
+        pid = int(r["nba_player_id"])
+        if pid not in players:
+            owner, espn = r.get("fantasy_team_id"), r.get("espn_player_id")
+            players[pid] = {
+                "nba_player_id": pid,
+                "espn_player_id": None if espn is None or espn != espn else int(espn),
+                "player_name": r["player_name"], "nba_team": r["nba_team"],
+                "positions": [p for p in (r.get("positions") or "").split(",") if p],
+                "fantasy_team_id": None if owner is None or owner != owner or int(owner) == 0 else int(owner),
+                "stats": {},
+            }
+        players[pid]["stats"][r["win"]] = {
+            k: (int(r[k]) if k == "gp" else num(r[k], 4 if k.endswith("_pct") else 2)) for k in MAP_STATS}
+        if r.get("roster_as_of") is not None and r["roster_as_of"] == r["roster_as_of"]:
+            as_of = r["roster_as_of"]
+    return clean({"season": season, "roster_as_of": as_of,
+                  "windows": [{"key": k, "label": label} for k, label in MAP_WINDOWS],
+                  "players": list(players.values())})
+
+
+@app.get("/api/player-map")
+def get_player_map(team: int = TEAM_ID):
+    """Every player who has played this regular season: ids (NBA and ESPN, for headshots later), name,
+    NBA team, ESPN position eligibility, current fantasy owner and per-game lines for the windows in
+    MAP_WINDOWS. League-wide: the page marks the selected team's players itself, so ?team= is only
+    checked (like every endpoint) and the static site needs one file."""
+    check_team(team)
+    return cached(("player-map",), lambda: player_map_payload(read_query("dashboard_player_map.sql", season=SEASON)))
 
 
 @app.post("/api/refresh-cache")

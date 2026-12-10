@@ -1,12 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ApiError, formUrl, getJSON, lineupUrl, postApi, scheduleUrl, setTeamInUrl, teamFromUrl, waiversUrl } from "./api";
+import { ApiError, formUrl, getJSON, lineupUrl, playerMapUrl, postApi, scheduleUrl, setTeamInUrl, setViewInUrl, teamFromUrl, viewFromUrl, waiversUrl, type View } from "./api";
 import { Login } from "./components/Login";
 import { STATIC } from "./staticData";
 
 interface StaticMeta { generated_at: string; sims: number; days: string[]; weeks: number[] }
 const fmtUpdated = (iso: string) =>
   new Date(iso).toLocaleString(undefined, { weekday: "short", month: "numeric", day: "numeric", hour: "numeric", minute: "2-digit" });
-import type { Day, FormRow, LineupResponse, ScheduleRow, TeamsResponse, WaiverResponse } from "./types";
+import type { Day, FormRow, LineupResponse, PlayerMapResponse, ScheduleRow, TeamsResponse, WaiverResponse } from "./types";
 import { dayLabel, monthDay, weekday } from "./format";
 import { LineupCard } from "./components/LineupCard";
 import { CategoryOdds } from "./components/CategoryOdds";
@@ -17,6 +17,7 @@ import { RecentForm } from "./components/RecentForm";
 import { ScheduleGrid } from "./components/ScheduleGrid";
 import { Waivers } from "./components/Waivers";
 import { TeamFit } from "./components/TeamFit";
+import { PlayerMap } from "./components/PlayerMap";
 import { MY_BUILD, replacement, type ZScores } from "./zfit";
 import { CATS, type Cat } from "./types";
 
@@ -63,6 +64,12 @@ function daysFrom(rows: ScheduleRow[]): Day[] {
 }
 
 export default function App() {
+  // which page: start/sit (default) or the player map (?view=map)
+  const [view, setView] = useState<View>(viewFromUrl);
+  useEffect(() => setViewInUrl(view), [view]);
+  const [mapData, setMapData] = useState<PlayerMapResponse | null>(null);
+  const [mapError, setMapError] = useState<string | null>(null);
+
   const [teams, setTeams] = useState<TeamsResponse | null>(null);
   const [team, setTeam] = useState<number | null>(null);
   const [schedule, setSchedule] = useState<ScheduleRow[] | null>(null);
@@ -157,6 +164,10 @@ export default function App() {
 
   // simulate the selected day; a new selection cancels the request in flight
   useEffect(() => {
+    if (view !== "start") {       // no simulating behind the player map; switching back re-asks (API-cached)
+      setLoading(false);
+      return;
+    }
     if (!date || team == null) return;
     abortRef.current?.abort();
     const ctl = new AbortController();
@@ -182,7 +193,17 @@ export default function App() {
       clearInterval(timer);
       ctl.abort();
     };
-  }, [team, date, mode, applied]);
+  }, [team, date, mode, applied, view]);
+
+  // the player map: league-wide, loaded the first time the tab opens
+  const loadMap = useCallback(() => {
+    if (team == null) return;
+    setMapError(null);
+    getJSON<PlayerMapResponse>(playerMapUrl(team)).then(setMapData).catch((e) => setMapError(errText(e)));
+  }, [team]);
+  useEffect(() => {
+    if (view === "map" && !mapData && !mapError) loadMap();
+  }, [view, mapData, mapError, loadMap]);
 
   const wKey = `${team}:${week}`;
   const loadWaivers = () => {
@@ -200,6 +221,8 @@ export default function App() {
     await postApi("/api/refresh-cache").catch(() => undefined);
     setWaivers({});
     loadBase();
+    setMapData(null);
+    setMapError(null);
     setApplied((a) => ({ ...a }));          // re-runs the simulation
   };
 
@@ -218,9 +241,16 @@ export default function App() {
 
   return (
     <div className="page">
+      <nav className="tabs" aria-label="Pages">
+        {([["start", "Start/sit"], ["map", "Player map"]] as const).map(([k, label]) => (
+          <button key={k} className={k === view ? "on" : ""} aria-current={k === view ? "page" : undefined} onClick={() => setView(k)}>
+            {label}
+          </button>
+        ))}
+      </nav>
       <header className="top">
         <div>
-          <h1>Start / Sit</h1>
+          <h1>{view === "map" ? "Player map" : "Start / Sit"}</h1>
           {teams && team != null && (
             <label className="team-pick">
               <span className="muted small">Team</span>
@@ -234,7 +264,9 @@ export default function App() {
             </label>
           )}
           <p className="muted">
-            {m ? (
+            {view === "map" ? (
+              "Every player this season: 9-cat value against value in your build"
+            ) : m ? (
               <>
                 {m.me} vs <strong>{m.opp}</strong> · week {m.period}, {dayLabel(m.first_day)} – {dayLabel(m.last_day)}
                 {m.score && ` · ${m.score.w}-${m.score.l}-${m.score.t} so far`}
@@ -245,7 +277,7 @@ export default function App() {
           </p>
         </div>
         <div className="top-actions">
-          {STATIC ? (
+          {view === "map" ? null : STATIC ? (
             <span className="muted small" title="The site is re-computed a few times a day">
               {staticMeta ? <>Updated {fmtUpdated(staticMeta.generated_at)}</> : null}
             </span>
@@ -268,7 +300,22 @@ export default function App() {
 
       {bootError && <div className="card error">{bootError}</div>}
 
-      {days.length > 0 && (
+      {view === "map" && (
+        <main className="grid">
+          {mapError && <section className="card span-2 error">{mapError}</section>}
+          {!mapError && (!mapData || !zscores || !teams || team == null) && (
+            <section className="card span-2 loading" aria-live="polite">
+              <div className="spinner" aria-hidden />
+              <strong>Loading every player's season…</strong>
+            </section>
+          )}
+          {mapData && zscores && teams && team != null && (
+            <PlayerMap data={mapData} z={zscores} cats={cats} onCats={pickCats} team={team} teams={teams.teams} />
+          )}
+        </main>
+      )}
+
+      {view === "start" && days.length > 0 && (
         <nav className="days" aria-label="Game days">
           {weeks.map((w) => (
             <div key={w} className="days-week">
@@ -289,7 +336,7 @@ export default function App() {
         </nav>
       )}
 
-      <main className="grid">
+      {view === "start" && <main className="grid">
         {loading && (
           <section className="card span-2 loading" aria-live="polite">
             <div className="spinner" aria-hidden />
@@ -338,13 +385,14 @@ export default function App() {
               precomputed={STATIC} />
           </div>
         )}
-      </main>
+      </main>}
 
       <footer className="muted small foot">
         {STATIC
           ? `Pre-computed a few times a day from ESPN and the league database${staticMeta ? ` (${staticMeta.sims.toLocaleString()} simulated weeks per day)` : ""}; changes nothing.`
-          : "Reads ESPN live and the league database; changes nothing."} Model: each player's line blends this season, the last
-        15 days and ESPN's projection; both teams' weeks are simulated with the opponent starting their best lineup daily.
+          : "Reads ESPN live and the league database; changes nothing."}
+        {view === "start" && <> Model: each player's line blends this season, the last
+        15 days and ESPN's projection; both teams' weeks are simulated with the opponent starting their best lineup daily.</>}
       </footer>
     </div>
   );

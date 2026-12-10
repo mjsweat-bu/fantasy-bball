@@ -13,7 +13,7 @@ export interface ZScores {
   fg_rate: number;
   ft_rate: number;
   params: Record<Cat, { mean: number; sd: number }>;
-  players: { name: string; espn_player_id: number | null; gp: number; z: Record<Cat, number> }[];
+  players: { name: string; nba_player_id: number; espn_player_id: number | null; gp: number; z: Record<Cat, number> }[];
 }
 
 /** Your build (docs/trade_2026-11-16_boozer_brown.md): punt REB, BLK, FG%, TO. */
@@ -36,6 +36,12 @@ export function gameZ(g: FormRow, z: ZScores): Record<Cat, number> {
 }
 
 export const fitOf = (zs: Record<Cat, number>, cats: Cat[]) => cats.reduce((t, c) => t + zs[c], 0);
+
+/** Add or remove one category, keeping CATS order and at least one category. */
+export function toggleCat(cats: Cat[], c: Cat): Cat[] {
+  const next = cats.includes(c) ? cats.filter((x) => x !== c) : CATS.filter((x) => x === c || cats.includes(x));
+  return next.length ? next : cats;
+}
 
 /** Mean per-category z over games (null when there are none). */
 export function meanZ(games: Record<Cat, number>[]): Record<Cat, number> | null {
