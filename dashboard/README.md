@@ -43,9 +43,8 @@ Open <http://127.0.0.1:8000>. The API serves the built page too, so that's the o
   Results are cached for 5 minutes; **Refresh** clears the cache and reads ESPN again.
 - Lineups within two standard errors of the best are statistically tied: their shared players are
   **locks**, the rest **toss-ups**. On Fast, toss-ups can swap between runs; use Accurate for close calls.
-- Run locally, the API binds to localhost and uses the credentials in `.env` / `.api.env`, with no
-  password. Anything reachable from a network must set `DASHBOARD_PASSWORD` (the Docker image refuses
-  to start without it).
+- The API binds to localhost and uses the credentials in `.env` / `.api.env`, with no password, so
+  don't expose it to a network. To share the dashboard, use the static site below.
 - Rosters in the schedule grid and the game logs come from the database, so run `python -m fbb.refresh`
   first for today's numbers. The simulation and the waiver wire read ESPN live.
 
@@ -95,14 +94,6 @@ DASHBOARD_PASSWORD=some-long-test-password node scripts/encrypt-data.mjs /tmp/fb
 python3 -m http.server 8090 --directory dist      # open http://127.0.0.1:8090
 ```
 
-`dashboard/Dockerfile` still builds the live app (API + page, password-gated) for any host that runs
-containers (e.g. Google Cloud Run):
-
-```bash
-docker build -f dashboard/Dockerfile -t fbb-dashboard .
-docker run --rm -p 7860:7860 --env-file .env --env-file .api.env -e DASHBOARD_PASSWORD=test fbb-dashboard
-```
-
 ## Team fit, in detail
 
 The same value model as the trade evaluator (`trade_eval.zscore_season`), applied to single games:
@@ -123,11 +114,10 @@ The same value model as the trade evaluator (`trade_eval.zscore_season`), applie
 
 ```
 dashboard/
-  Dockerfile          the live app as one container (API + built page, port 7860)
-  requirements.txt    the image's pinned Python packages
+  requirements.txt    the dashboard's pinned Python packages (used by the GitHub Actions)
   export_static.py    pre-computes the static site's data
   api/app.py          FastAPI: /api/teams, /api/lineup, /api/waivers, /api/schedule, /api/form (each takes ?team=),
-                      /api/zscores (the z-score pool for team fit), /api/login + /api/health (password)
+                      /api/zscores (the z-score pool for team fit)
   web/                Vite + React + TypeScript + Recharts
     src/App.tsx       state, data loading, layout
     src/zfit.ts       per-game z, fit, replacement level

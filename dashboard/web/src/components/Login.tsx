@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { login } from "../api";
 
-/** Shown when the hosted API asks for the shared password. */
+/** The static site's password screen: shown until the shared password opens the encrypted data. */
 export function Login({ onDone }: { onDone: () => void }) {
   const [pw, setPw] = useState("");
   const [busy, setBusy] = useState(false);

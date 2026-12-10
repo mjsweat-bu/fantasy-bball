@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ApiError, formUrl, getJSON, lineupUrl, postAuthed, scheduleUrl, setTeamInUrl, teamFromUrl, waiversUrl } from "./api";
+import { ApiError, formUrl, getJSON, lineupUrl, postApi, scheduleUrl, setTeamInUrl, teamFromUrl, waiversUrl } from "./api";
 import { Login } from "./components/Login";
 import { STATIC } from "./staticData";
 
@@ -107,7 +107,7 @@ export default function App() {
   const fitConfig = useMemo(() => (zscores ? { z: zscores, cats, repl } : undefined), [zscores, cats, repl]);
 
   // the league's teams; start on the team in the URL, else the last one picked here, else the default.
-  // A 401 here means the hosted API wants the shared password.
+  // A 401 here means the static site needs the shared password (no saved key, or it changed).
   const [needLogin, setNeedLogin] = useState(false);
   const [staticMeta, setStaticMeta] = useState<StaticMeta | null>(null);
   useEffect(() => {
@@ -197,7 +197,7 @@ export default function App() {
   };
 
   const refresh = async () => {
-    await postAuthed("/api/refresh-cache").catch(() => undefined);
+    await postApi("/api/refresh-cache").catch(() => undefined);
     setWaivers({});
     loadBase();
     setApplied((a) => ({ ...a }));          // re-runs the simulation
