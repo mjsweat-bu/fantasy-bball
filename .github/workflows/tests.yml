@@ -1,0 +1,35 @@
+# Tests on every PR and push to main: the Python tests (offline) and a type-check + build of the
+# dashboard page, live and static versions. The static site itself is published by dashboard-site.yml.
+name: tests
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install (slim analysis set + dashboard server)
+        run: pip install -r requirements-analysis.txt -r dashboard/requirements.txt
+      - name: Tests (offline)
+        run: python -m pytest -q
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Type-check and build the page
+        working-directory: dashboard/web
+        run: npm ci --no-audit --no-fund && npm run build && npm run build:static

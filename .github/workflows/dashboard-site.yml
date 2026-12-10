@@ -1,0 +1,83 @@
+# The static dashboard on GitHub Pages: pre-compute every team's start/sit, waivers, schedule and
+# game logs, encrypt them with the shared password, and publish. Free on a public repo.
+#
+# Setup (once): repo Settings → Pages → Source: GitHub Actions. Then Settings → Secrets and
+# variables → Actions → Secrets: DASHBOARD_PASSWORD, DATABASE_URL (read-only Neon role),
+# ESPN_LEAGUE_ID, ESPN_S2, ESPN_SWID. Without them the run stops at "Check setup".
+name: dashboard-site
+
+on:
+  schedule:
+    # ~8:30 AM, 3:00 PM and 6:15 PM US Eastern in winter (an hour earlier in ET during daylight time)
+    - cron: "30 13 * * *"
+    - cron: "0 20 * * *"
+    - cron: "15 23 * * *"
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ["dashboard/**", "analysis/**", "src/**", "sql/analysis/**", ".github/workflows/dashboard-site.yml"]
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      DASHBOARD_PASSWORD: ${{ secrets.DASHBOARD_PASSWORD }}
+      DATABASE_URL: ${{ secrets.DATABASE_URL }}
+      ESPN_LEAGUE_ID: ${{ secrets.ESPN_LEAGUE_ID }}
+      ESPN_S2: ${{ secrets.ESPN_S2 }}
+      ESPN_SWID: ${{ secrets.ESPN_SWID }}
+    steps:
+      - name: Check setup
+        run: |
+          missing=""
+          for v in DASHBOARD_PASSWORD DATABASE_URL ESPN_LEAGUE_ID ESPN_S2 ESPN_SWID; do
+            [ -n "${!v}" ] || missing="$missing $v"
+          done
+          if [ -n "$missing" ]; then echo "::error::Add these repository secrets:$missing"; exit 1; fi
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install
+        run: pip install -r dashboard/requirements.txt
+      - name: Pre-compute (plain JSON stays in the runner's temp folder, never published)
+        run: python dashboard/export_static.py --out "$RUNNER_TEMP/plain" --days 8 --sims 4000
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Build the page
+        working-directory: dashboard/web
+        run: npm ci --no-audit --no-fund && npm run build:static
+      - name: Encrypt the data into the site
+        working-directory: dashboard/web
+        run: node scripts/encrypt-data.mjs "$RUNNER_TEMP/plain" dist/data
+      - name: Make sure nothing readable leaks
+        run: |
+          # every data file but the manifest must be ciphertext: no player names, no JSON keys from the export
+          if grep -l -E '"player_name"|"team_name"|"pickups"' dashboard/web/dist/data/*.json; then
+            echo "::error::unencrypted data in the site"; exit 1
+          fi
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: dashboard/web/dist
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

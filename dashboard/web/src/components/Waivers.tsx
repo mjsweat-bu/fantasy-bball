@@ -7,21 +7,25 @@ interface Props {
   loading: boolean;
   error: string | null;
   onLoad: () => void;
+  precomputed?: boolean;                     // static site: the search already ran at the last update
 }
 
-export function Waivers({ week, data, loading, error, onLoad }: Props) {
+export function Waivers({ week, data, loading, error, onLoad, precomputed = false }: Props) {
   return (
     <section className="card" aria-labelledby="waivers-h">
       <div className="card-head">
         <h2 id="waivers-h">Waiver wire · week {week}</h2>
-        <button className="btn" onClick={onLoad} disabled={loading}>
-          {loading ? "Searching free agents…" : data ? "Search again" : "Find pickups"}
-        </button>
+        {!(precomputed && data) && (
+          <button className="btn" onClick={onLoad} disabled={loading}>
+            {loading ? (precomputed ? "Loading…" : "Searching free agents…") : data ? "Search again" : precomputed ? "Show pickups" : "Find pickups"}
+          </button>
+        )}
       </div>
       {!data && !loading && !error && (
         <p className="muted small">
           Tries the most promising free agents in place of your weakest players on every day an add could happen,
-          and ranks the swaps by how much they raise P(win week). Takes about 20 seconds.
+          and ranks the swaps by how much they raise P(win week).{" "}
+          {precomputed ? "Searched at the last update; free agents may have been claimed since." : "Takes about 20 seconds."}
         </p>
       )}
       {error && <p className="error">{error}</p>}

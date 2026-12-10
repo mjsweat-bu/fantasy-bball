@@ -284,3 +284,6 @@ button { font: inherit; color: inherit; }
 .login-field input { font: inherit; font-size: 16px; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--border);
   background: var(--surface); color: var(--ink); }
 .login-field input:focus { outline: 2px solid var(--series-1); outline-offset: 1px; }
+
+/* static site: days without a pre-computed start/sit */
+.day-chip.no-sim { opacity: 0.55; }

@@ -1,6 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ApiError, formUrl, getJSON, lineupUrl, postAuthed, scheduleUrl, setTeamInUrl, teamFromUrl, waiversUrl } from "./api";
 import { Login } from "./components/Login";
+import { STATIC } from "./staticData";
+
+interface StaticMeta { generated_at: string; sims: number; days: string[]; weeks: number[] }
+const fmtUpdated = (iso: string) =>
+  new Date(iso).toLocaleString(undefined, { weekday: "short", month: "numeric", day: "numeric", hour: "numeric", minute: "2-digit" });
 import type { Day, FormRow, LineupResponse, ScheduleRow, TeamsResponse, WaiverResponse } from "./types";
 import { dayLabel, monthDay, weekday } from "./format";
 import { LineupCard } from "./components/LineupCard";
@@ -104,9 +109,11 @@ export default function App() {
   // the league's teams; start on the team in the URL, else the last one picked here, else the default.
   // A 401 here means the hosted API wants the shared password.
   const [needLogin, setNeedLogin] = useState(false);
+  const [staticMeta, setStaticMeta] = useState<StaticMeta | null>(null);
   useEffect(() => {
     getJSON<TeamsResponse>("/api/teams")
       .then((t) => {
+        if (STATIC) getJSON<StaticMeta>("/api/meta").then(setStaticMeta).catch(() => undefined);
         setTeams(t);
         const ids = new Set(t.teams.map((x) => x.team_id));
         const first = [teamFromUrl(), storedTeam(), t.default].find((x): x is number => x != null && ids.has(x));
@@ -238,15 +245,22 @@ export default function App() {
           </p>
         </div>
         <div className="top-actions">
-          <div className="seg" aria-label="Simulation size">
-            {(Object.keys(SIMS) as (keyof typeof SIMS)[]).map((k) => (
-              <button key={k} className={k === mode ? "on" : ""} onClick={() => setMode(k)} disabled={loading}
-                title={`${SIMS[k].toLocaleString()} simulated weeks`}>
-                {k === "fast" ? "Fast" : "Accurate"}
-              </button>
-            ))}
-          </div>
-          <button className="btn" onClick={refresh} disabled={loading} title="Forget cached results and read ESPN again">
+          {STATIC ? (
+            <span className="muted small" title="The site is re-computed a few times a day">
+              {staticMeta ? <>Updated {fmtUpdated(staticMeta.generated_at)}</> : null}
+            </span>
+          ) : (
+            <div className="seg" aria-label="Simulation size">
+              {(Object.keys(SIMS) as (keyof typeof SIMS)[]).map((k) => (
+                <button key={k} className={k === mode ? "on" : ""} onClick={() => setMode(k)} disabled={loading}
+                  title={`${SIMS[k].toLocaleString()} simulated weeks`}>
+                  {k === "fast" ? "Fast" : "Accurate"}
+                </button>
+              ))}
+            </div>
+          )}
+          <button className="btn" onClick={STATIC ? () => window.location.reload() : refresh} disabled={loading}
+            title={STATIC ? "Load the latest published update" : "Forget cached results and read ESPN again"}>
             ↻ Refresh
           </button>
         </div>
@@ -261,8 +275,9 @@ export default function App() {
               <div className="days-week-label">Week {w}</div>
               <div className="days-row">
                 {days.filter((d) => d.mp === w).map((d) => (
-                  <button key={d.date} className={`day-chip ${d.date === date ? "on" : ""}`} onClick={() => setDate(d.date)}
-                    aria-pressed={d.date === date}>
+                  <button key={d.date} onClick={() => setDate(d.date)} aria-pressed={d.date === date}
+                    className={`day-chip ${d.date === date ? "on" : ""} ${staticMeta && !staticMeta.days.includes(d.date) ? "no-sim" : ""}`}
+                    title={staticMeta && !staticMeta.days.includes(d.date) ? "Start/sit not pre-computed this far ahead" : undefined}>
                     <span className="day-chip-top">{weekday(d.date)} <span className="muted">{monthDay(d.date)}</span></span>
                     <span className="day-chip-n"><strong>{d.mine}</strong> yours</span>
                     <span className="day-chip-g muted">{d.nbaGames} NBA games</span>
@@ -279,11 +294,13 @@ export default function App() {
           <section className="card span-2 loading" aria-live="polite">
             <div className="spinner" aria-hidden />
             <div>
-              <strong>Simulating {date && dayLabel(date)}…</strong>
-              <div className="muted small">
-                {SIMS[mode].toLocaleString()} weeks, every legal lineup · {elapsed}s
-                {mode === "accurate" ? " (about a minute)" : " (about 30 seconds)"}
-              </div>
+              <strong>{STATIC ? "Loading" : "Simulating"} {date && dayLabel(date)}…</strong>
+              {!STATIC && (
+                <div className="muted small">
+                  {SIMS[mode].toLocaleString()} weeks, every legal lineup · {elapsed}s
+                  {mode === "accurate" ? " (about a minute)" : " (about 30 seconds)"}
+                </div>
+              )}
             </div>
           </section>
         )}
@@ -294,7 +311,7 @@ export default function App() {
             <LineupCard data={lineup} />
             <CategoryOdds data={lineup} />
             <div className="span-2">
-              <PlayersTable data={lineup} pending={pending} applied={applied} onChange={onAvail}
+              <PlayersTable data={lineup} pending={pending} applied={applied} onChange={onAvail} live={!STATIC}
                 onApply={() => setApplied({ ...pending })} onReset={() => { setPending({}); setApplied({}); }} busy={loading} />
             </div>
             <ImpactChart data={lineup} />
@@ -317,13 +334,16 @@ export default function App() {
 
         {week > 0 && (
           <div className="span-2">
-            <Waivers week={week} data={waivers[wKey] ?? null} loading={wLoading} error={wError} onLoad={loadWaivers} />
+            <Waivers week={week} data={waivers[wKey] ?? null} loading={wLoading} error={wError} onLoad={loadWaivers}
+              precomputed={STATIC} />
           </div>
         )}
       </main>
 
       <footer className="muted small foot">
-        Reads ESPN live and the league database; changes nothing. Model: each player's line blends this season, the last
+        {STATIC
+          ? `Pre-computed a few times a day from ESPN and the league database${staticMeta ? ` (${staticMeta.sims.toLocaleString()} simulated weeks per day)` : ""}; changes nothing.`
+          : "Reads ESPN live and the league database; changes nothing."} Model: each player's line blends this season, the last
         15 days and ESPN's projection; both teams' weeks are simulated with the opponent starting their best lineup daily.
       </footer>
     </div>

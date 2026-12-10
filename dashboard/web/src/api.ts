@@ -1,3 +1,5 @@
+import { STATIC, StaticError, staticGet, staticLogin } from "./staticData";
+
 export class ApiError extends Error {
   constructor(public status: number, message: string) {
     super(message);
@@ -32,6 +34,10 @@ const authHeaders = (): Record<string, string> => {
 
 /** Exchange the shared password for a token. Throws ApiError(401) when it's wrong. */
 export async function login(password: string) {
+  if (STATIC) {
+    if (!(await staticLogin(password))) throw new ApiError(401, "Wrong password.");
+    return;
+  }
   const r = await fetch("/api/login", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -41,9 +47,18 @@ export async function login(password: string) {
   setToken((await r.json()).token);
 }
 
-export const postAuthed = (url: string) => fetch(url, { method: "POST", headers: authHeaders() });
+export const postAuthed = (url: string) =>
+  STATIC ? Promise.resolve(new Response(null)) : fetch(url, { method: "POST", headers: authHeaders() });
 
 export async function getJSON<T>(url: string, signal?: AbortSignal): Promise<T> {
+  if (STATIC) {
+    try {
+      return await staticGet<T>(url);
+    } catch (e) {
+      if (e instanceof StaticError) throw new ApiError(e.status, e.message);
+      throw new ApiError(0, e instanceof Error ? e.message : String(e));
+    }
+  }
   let r: Response;
   try {
     r = await fetch(url, { signal, headers: authHeaders() });
