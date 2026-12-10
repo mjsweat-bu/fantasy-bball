@@ -96,6 +96,7 @@ function fileFor(url: string): string {
     case "/api/teams": return "teams.json";
     case "/api/zscores": return "zscores.json";
     case "/api/player-map": return "player_map.json";       // league-wide: one file for every team
+    case "/api/trade-values": return "trade_values.json";   // likewise
     case "/api/schedule": return `schedule_${team}.json`;
     case "/api/form": return `form_${team}.json`;
     case "/api/lineup":

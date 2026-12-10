@@ -9,6 +9,7 @@ import type { Cat, MapLine, MapPlayer, PlayerMapResponse, Team } from "../types"
 import { CATS } from "../types";
 import { ratio } from "../format";
 import { fitOf, toggleCat, type ZScores } from "../zfit";
+import { Headshot } from "./Headshot";
 
 type Own = "you" | "fa" | "other";
 type OwnFilter = "all" | "mine" | "others" | "fa" | number;     // number = one specific fantasy team
@@ -22,29 +23,6 @@ interface Dot { x: number; y: number; p: MapPlayer; own: Own }
 
 const signed = (v: number, d = 1) => `${v >= 0 ? "+" : "−"}${Math.abs(v).toFixed(d)}`;
 const ordinal = (n: number) => `${n}${n % 10 === 1 && n !== 11 ? "st" : n % 10 === 2 && n !== 12 ? "nd" : n % 10 === 3 && n !== 13 ? "rd" : "th"}`;
-const initials = (name: string) => name.split(/\s+/).filter(Boolean).map((w) => w[0]).slice(0, 2).join("").toUpperCase();
-
-/** Headshot, loaded only when the card shows (hotlinked; nothing is downloaded or stored):
- *  NBA CDN by nba_player_id, then ESPN by espn_player_id, then initials. Fixed size, so the card doesn't jump.
- *  The NBA CDN answers an id it has no photo for with a grey silhouette (HTTP 200), not an error, so
- *  ESPN is only reached when the NBA request fails outright (blocked, offline). */
-function Headshot({ p }: { p: MapPlayer }) {
-  const sources = [
-    `https://cdn.nba.com/headshots/nba/latest/260x190/${p.nba_player_id}.png`,
-    ...(p.espn_player_id != null ? [`https://a.espncdn.com/i/headshots/nba/players/full/${p.espn_player_id}.png`] : []),
-  ];
-  const [i, setI] = useState(0);
-  const [loaded, setLoaded] = useState(false);
-  return (
-    <div className={loaded ? "map-face has-photo" : "map-face"} aria-hidden>
-      {!loaded && <span className="map-initials">{initials(p.player_name)}</span>}
-      {i < sources.length && (
-        <img key={sources[i]} src={sources[i]} alt="" width={78} height={57} decoding="async"
-          referrerPolicy="no-referrer" onLoad={() => setLoaded(true)} onError={() => { setLoaded(false); setI((k) => k + 1); }} />
-      )}
-    </div>
-  );
-}
 
 const STAT_COLS: { key: keyof MapLine; label: string }[] = [
   { key: "gp", label: "GP" }, { key: "min", label: "MIN" }, { key: "pts", label: "PTS" }, { key: "reb", label: "REB" },
@@ -59,7 +37,7 @@ function MapCard({ d, data, ownerName, cats }: { d: Dot; data: PlayerMapResponse
   return (
     <div className="tip map-card">
       <div className="map-card-head">
-        <Headshot key={p.nba_player_id} p={p} />
+        <Headshot key={p.nba_player_id} nbaId={p.nba_player_id} espnId={p.espn_player_id} name={p.player_name} />
         <div>
           <div className="tip-head">{p.player_name}</div>
           <div className="muted">{p.nba_team ?? "–"} · {p.positions.length ? p.positions.join(", ") : "no ESPN positions"}</div>

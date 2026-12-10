@@ -53,8 +53,12 @@ export function meanZ(games: Record<Cat, number>[]): Record<Cat, number> | null 
 
 /** Replacement level: the average fit of the players ranked 157-180 by that fit (as in trade_eval). */
 export function replacement(z: ZScores, cats: Cat[]) {
-  const s = z.players.map((p) => fitOf(p.z, cats)).sort((a, b) => b - a);
-  const band = s.slice(z.pool_size, z.pool_size + 24);
+  return replacementLevel(z.players.map((p) => fitOf(p.z, cats)), z.pool_size);
+}
+
+/** Average of the values ranked poolSize+1 .. poolSize+24 (best first): trade_eval's repl9 / replT. */
+export function replacementLevel(values: number[], poolSize: number) {
+  const band = [...values].sort((a, b) => b - a).slice(poolSize, poolSize + 24);
   return band.length ? band.reduce((t, v) => t + v, 0) / band.length : NaN;
 }
 

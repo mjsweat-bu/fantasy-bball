@@ -320,3 +320,34 @@ button { font: inherit; color: inherit; }
 .map-initials { width: 46px; height: 46px; border-radius: 50%; display: grid; place-items: center; background: var(--grid); color: var(--ink-2); font-weight: 700; font-size: 16px; }
 .map-stats { margin: 4px 0; }
 .map-stats th[scope="row"] { color: var(--ink-2); }
+
+/* trade */
+.face-sm { width: 52px; height: 38px; }
+.face-sm .map-initials { width: 32px; height: 32px; font-size: 12px; }
+.trade-sides { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 18px; margin-top: 10px; }
+@media (max-width: 760px) { .trade-sides { grid-template-columns: minmax(0, 1fr); } }
+.trade-side-h { margin-bottom: 6px; }
+.trade-cards { list-style: none; margin: 0 0 8px; padding: 0; display: grid; gap: 6px; min-height: 24px; }
+.trade-card { display: flex; gap: 10px; align-items: center; padding: 6px 8px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface-2); }
+.trade-card-body { flex: 1; min-width: 0; }
+.trade-card-name { font-weight: 600; }
+.trade-picker { border: 1px solid var(--border); border-radius: 10px; padding: 6px; }
+.trade-search { width: 100%; font: inherit; padding: 5px 8px; border-radius: 8px; border: 1px solid var(--border); background: var(--surface); color: var(--ink); margin-bottom: 4px; }
+.trade-roster { list-style: none; margin: 0; padding: 0; max-height: 260px; overflow-y: auto; }
+.trade-pick { width: 100%; display: grid; grid-template-columns: 18px minmax(0, 1fr) auto 48px; gap: 6px; align-items: center; text-align: left;
+  border: 0; background: transparent; padding: 4px 6px; border-radius: 6px; cursor: pointer; }
+.trade-pick:hover:not(:disabled) { background: var(--surface-2); }
+.trade-pick.on { background: var(--accent-wash); font-weight: 600; }
+.trade-pick:disabled { opacity: 0.45; cursor: default; }
+.trade-pick-mark { color: var(--series-1); font-weight: 700; }
+.trade-pick-name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.trade-roster-note { margin-top: 10px; padding: 8px 10px; border-radius: 8px; background: var(--surface-2); }
+.trade-roster-note.need { box-shadow: inset 3px 0 0 var(--warning); }
+.trade-drop-row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-top: 6px; }
+.trade-build-row th, .trade-build-row td { background: var(--accent-wash); }
+.table tfoot th, .table tfoot td { border-bottom: 0; }
+.trade-verdict { font-size: 22px; font-weight: 700; margin: 2px 0 6px; }
+.trade-verdict.yes { color: var(--good-text); }
+.trade-verdict.no { color: var(--bad-text); }
+.trade-reasons { list-style: none; margin: 0 0 8px; padding: 0; display: grid; gap: 2px; font-size: 13px; }
+.trade-net th, .trade-net td { border-top: 2px solid var(--grid); }

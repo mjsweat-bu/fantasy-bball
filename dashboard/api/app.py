@@ -3,7 +3,8 @@ roster schedules and game logs from the database.
 
     .venv/bin/python -m uvicorn app:app --app-dir dashboard/api --port 8000     (from the repo root)
 
-Endpoints (all GET, JSON). Every one but /api/teams takes &team=<team_id> (default TEAM_ID):
+Endpoints (JSON; all GET but the two POSTs at the end). Every GET but /api/teams takes &team=<team_id>
+(default TEAM_ID); POST /api/trade-sim takes the team in its body:
     /api/teams                                             the league's teams this season
     /api/lineup?date=YYYY-MM-DD&sims=4000&avail=Name=0.5   analysis/lineup.py analyze() for one day
     /api/waivers?week=9&avail=...&keep=Name                analysis/daily_lineup.py build(): pickups
@@ -13,6 +14,12 @@ Endpoints (all GET, JSON). Every one but /api/teams takes &team=<team_id> (defau
     /api/player-map                                        sql/analysis/dashboard_player_map.sql: every player
                                                            this season, owner, positions, windowed per-game lines
                                                            (league-wide; ?team= is checked but doesn't change it)
+    /api/trade-values                                      analysis/trade_values.py build(): every rostered player's
+                                                           (and played free agent's) value now, talent and 5-year
+                                                           projection by category, ESPN rater (league-wide, like player-map)
+    POST /api/trade-sim                                    analysis/trade_values.py simulate_trade(): rest-of-season
+                                                           league simulation, as is vs a trade (live app only)
+    POST /api/refresh-cache                                forget cached results
 
 Reads only: ESPN live (lineups, injury tags, scores) and the database (read_query). Nothing is
 written to ESPN or the database. Binds to localhost; it uses the credentials in .env / .api.env, so
@@ -29,6 +36,7 @@ from typing import Annotated
 
 import numpy as np
 from fastapi import FastAPI, HTTPException, Query
+from pydantic import BaseModel, Field
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
@@ -323,11 +331,130 @@ def get_player_map(team: int = TEAM_ID):
     return cached(("player-map",), lambda: player_map_payload(read_query("dashboard_player_map.sql", season=SEASON)))
 
 
+# ---------------------------------------------------------------- trade analyzer
+_memo, _memo_lock = {}, threading.RLock()     # re-entrant: a League memo builds the Model memo
+UI_TO_TE = {"PTS": "PTS", "REB": "REB", "AST": "AST", "3PM": "FG3M", "STL": "STL", "BLK": "BLK",
+            "TO": "TOV", "FG%": "FG", "FT%": "FT"}
+
+
+def memo(key, fn):
+    """Like cached(), but outside the simulation lock, for building blocks that cached() jobs share
+    (the trade Model, a team's League): cached() isn't re-entrant."""
+    with _memo_lock:
+        hit = _memo.get(key)
+        if hit and time.time() - hit[0] < CACHE_SECONDS:
+            return hit[1]
+        value = fn()
+        _memo[key] = (time.time(), value)
+        return value
+
+
+def trade_model():
+    import trade_values
+    return memo(("trade-model",), lambda: trade_values.build_model(SEASON))
+
+
+@app.get("/api/trade-values")
+def get_trade_values(team: int = TEAM_ID):
+    """analysis/trade_values.py: for every rostered player and every free agent who has played this season,
+    this season's z by category, talent z (trade_eval Model.talent), the 5-season projection by category with
+    games share (Model.projection), age, ESPN's player rater, owner, positions and injury tag; plus the
+    season's z pool, so the page can do any trade's math (and replacement level for any categories).
+    League-wide: ?team= is only checked, so the static site needs one file."""
+    import trade_values
+    check_team(team)
+    try:
+        return cached(("trade-values",), lambda: clean(trade_values.build(SEASON, trade_model())))
+    except trade_values.StaleCache as e:            # never fall through to stats.nba.com
+        raise HTTPException(409, str(e))
+
+
+class TradeSim(BaseModel):
+    team: int = TEAM_ID
+    partner: int
+    give: list[int] = Field(min_length=1, max_length=6)       # ESPN player ids
+    get: list[int] = Field(min_length=1, max_length=6)
+    drop: list[int] = Field(default_factory=list, max_length=6)
+    cats: list[str] = Field(default_factory=lambda: list(UI_TO_TE), min_length=1)
+    sims: int = Field(300, ge=50, le=500)
+    modes: list[str] = Field(default_factory=lambda: ["talent"], min_length=1)
+
+
+def trade_names(rosters, ids, team, what):
+    """ESPN ids -> player names, all on `team`'s roster, else a 400."""
+    on = rosters[rosters.team_id == team].set_index("player_id").player_name
+    bad = [i for i in ids if i not in on.index]
+    if bad:
+        raise HTTPException(400, f"{what}: players {bad} aren't on team {team}'s roster")
+    return [on[i] for i in ids]
+
+
+def check_trade_ids(players, req, limit):
+    """400 unless give/drop are on req.team, get is on req.partner, no one is both given and dropped, and
+    there are no more drops than the roster limit requires (trade_values.roster_moves). players: the
+    /api/trade-values players. Cheap, so it runs before a League is built under the simulation lock."""
+    import trade_values
+    owner = {p["espn_player_id"]: p["fantasy_team_id"] for p in players}
+    for what, ids, team in (("give", req.give, req.team), ("get", req.get, req.partner), ("drop", req.drop, req.team)):
+        bad = [i for i in ids if owner.get(i) != team]
+        if bad:
+            raise HTTPException(400, f"{what}: players {bad} aren't on team {team}'s roster")
+    if set(req.drop) & set(req.give) or len(set(req.give)) < len(req.give) or len(set(req.get)) < len(req.get):
+        raise HTTPException(400, "a player appears twice (given twice, or given and dropped)")
+    size = sum(1 for p in players if p["fantasy_team_id"] == req.team)
+    need, _ = trade_values.roster_moves(size, len(req.give), len(req.get), limit or 18)
+    if len(req.drop) > need:
+        raise HTTPException(400, f"this trade needs {need} drop(s), got {len(req.drop)}")
+
+
+@app.post("/api/trade-sim")
+def post_trade_sim(req: TradeSim):
+    """Rest-of-season simulation of the whole league, as rosters stand vs after the trade, for the team and
+    the partner: P(playoffs), P(title), expected final wins and expected category wins (trade_eval.League).
+    'talent' = projected talent, 'form' = this season only. About 30 s per mode at 300 seasons the first
+    time for a team and categories; the as-is league is reused for 5 minutes, so the next trade is faster.
+    Reads only; runs only when asked (the page's Simulate button)."""
+    import trade_eval
+    import trade_values
+    teams = league_teams()
+    check_team(req.team, teams)
+    check_team(req.partner, teams)
+    if req.partner == req.team:
+        raise HTTPException(400, "partner must be another team")
+    bad = [c for c in req.cats if c not in UI_TO_TE] + [m for m in req.modes if m not in ("talent", "form")]
+    if bad:
+        raise HTTPException(400, f"unknown categories or modes: {bad}")
+    targets = [UI_TO_TE[c] for c in CATS if c in req.cats]
+    modes = [m for m in ("talent", "form") if m in req.modes]
+    tvp = get_trade_values(req.team)
+    check_trade_ids(tvp["players"], req, tvp.get("roster_limit"))
+    limit = tvp.get("roster_limit") or 18
+    key = ("trade-sim", req.team, req.partner, tuple(sorted(req.give)), tuple(sorted(req.get)),
+           tuple(sorted(req.drop)), tuple(targets), req.sims, tuple(modes))
+
+    def run():
+        st = memo(("trade-league", req.team, tuple(targets)), lambda: {
+            "L": trade_eval.League(trade_values.with_targets(trade_model(), targets), SEASON, req.team, {}),
+            "bases": {}})
+        L = st["L"]
+        give = trade_names(L.rosters, req.give, req.team, "give")
+        get = trade_names(L.rosters, req.get, req.partner, "get")
+        drop = trade_names(L.rosters, req.drop, req.team, "drop")
+        t0 = time.time()
+        out = trade_values.simulate_trade(L, give, get, req.partner, drop, req.sims, modes, st["bases"], limit)
+        return clean({"team": req.team, "partner": req.partner, "sims": req.sims, "targets": req.cats,
+                      "seconds": time.time() - t0, "weeks": [L.week_ids[0], L.n_reg], "note": L.note,
+                      "give": give, "get": get, "drop": drop, "modes": out})
+    return cached(key, run)
+
+
 @app.post("/api/refresh-cache")
 def refresh_cache():
     """Forget cached results so the next request reads ESPN and the database again."""
     with _cache_lock:
         _cache.clear()
+    with _memo_lock:
+        _memo.clear()
     _teams["rows"] = None
     return {"ok": True}
 

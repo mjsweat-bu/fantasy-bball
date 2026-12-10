@@ -246,10 +246,10 @@ class Model:
     def z(self, line):
         return zrows(line, self.PP[self.season], self.targets)
 
-    def dynasty(self, pid, name, side, years=5):
+    def projection(self, pid, years=5):
+        """Talent aged forward: per season k, the age, the z-scores (zrows) and the expected share of games."""
         talent, age = self.talent(pid)
         _, dur = self.durability(pid, age)
-        R9, RT = self.PP[self.season]['repl9'], self.PP[self.season]['replT']
         rows, line = [], talent.copy()
         for k in range(years):
             a = age + k
@@ -258,8 +258,15 @@ class Model:
                 g = self.exp_games(a - 1) / 82 * dur / (self.exp_games(age) / 82)
             else:
                 g = dur
-            g = min(g, 1.0); zz = self.z(line)
-            rows.append({'player': name, 'side': side, 'season': self.season + k, 'age': a, 'z9': zz['z9'], 'zT': zz['zT'],
+            rows.append({'season': self.season + k, 'age': a, 'games_frac': min(g, 1.0), 'z': self.z(line)})
+        return rows
+
+    def dynasty(self, pid, name, side, years=5):
+        R9, RT = self.PP[self.season]['repl9'], self.PP[self.season]['replT']
+        rows = []
+        for r in self.projection(pid, years):
+            zz, g = r['z'], r['games_frac']
+            rows.append({'player': name, 'side': side, 'season': r['season'], 'age': r['age'], 'z9': zz['z9'], 'zT': zz['zT'],
                          'games_frac': g, 'VAR9': max(zz['z9'] - R9, 0) * g, 'VART': max(zz['zT'] - RT, 0) * g})
         return rows
 
