@@ -11,7 +11,8 @@
 Reads core.player_games, core.rosters, core.players, core.teams, core.team_matchups,
 core.matchup_categories, ref.player_xwalk, raw.espn_league and raw.espn_pro_schedule; fetches
 per-season player ages from stats.nba.com once and caches them in data/nba_player_seasons.csv
-(--refresh-ages to refetch).
+(--refresh-ages to refetch). The current season's lines always come fresh from core.player_games
+(as of the last fbb.refresh); the cache supplies past seasons and ages.
 
 Method (see docs/trade_2026-11-16_boozer_brown.md for a worked example):
   1. Value: 9-cat per-game z-scores vs each season's top-156 pool (12 teams x 13).
@@ -51,8 +52,50 @@ AGES_CSV = config.ROOT / 'data' / 'nba_player_seasons.csv'
 
 
 # ---------------------------------------------------------------- data
-def load_player_seasons(first, last, refresh=False):
-    """Per-game season lines with AGE from stats.nba.com (cached)."""
+def load_player_seasons(first, last, refresh=False, fresh=True):
+    """Per-game season lines with AGE from stats.nba.com (cached in data/nba_player_seasons.csv).
+    With fresh=True (default) the current season is replaced by core.player_games, so it counts every
+    game in the database rather than the games played when the cache was written."""
+    A = _load_cached_seasons(first, last, refresh)
+    season = config.current_season()
+    if fresh and first <= season <= last:
+        A = merge_current_season(A, current_season_lines(season), season)
+    return A
+
+
+def current_season_lines(season):
+    """This season's per-game lines from core.player_games, in the cache's columns (no AGE).
+    Regular season only; games with 0 minutes (DNP) don't count, as on stats.nba.com."""
+    sums = ', '.join(f'avg({c}) AS "{c.upper()}"' for c in ['pts', 'reb', 'ast', 'stl', 'blk', 'fg3m', 'tov',
+                                                             'fgm', 'fga', 'ftm', 'fta'])
+    d = read_sql(f"""
+        SELECT nba_player_id AS "PLAYER_ID", max(player_name) AS "PLAYER_NAME", count(*) AS "GP",
+               avg(minutes) AS "MIN", {sums}
+        FROM core.player_games
+        WHERE season = {int(season)} AND season_type = 'Regular Season' AND minutes > 0
+        GROUP BY nba_player_id""")
+    num = ['MIN'] + LINE
+    d[num] = d[num].astype(float)
+    return d.astype({'PLAYER_ID': int, 'GP': int})
+
+
+def merge_current_season(A, cur, season):
+    """Swap `season` in the cached lines A for the fresh lines `cur`. AGE comes from the cached row for
+    that season, else last season's AGE + 1; players with neither (a few games at most, so below
+    every GP cutoff) are left out."""
+    age = A[A.season == season].set_index('PLAYER_ID').AGE
+    prev = A[A.season == season - 1].set_index('PLAYER_ID').AGE + 1
+    cur = cur.copy()
+    cur['season'] = season
+    cur['AGE'] = cur.PLAYER_ID.map(age).fillna(cur.PLAYER_ID.map(prev))
+    if cur.AGE.isna().any():
+        print(f'  {season}: {int(cur.AGE.isna().sum())} players without an age left out '
+              f'(max {int(cur[cur.AGE.isna()].GP.max())} games)')
+    cur = cur[cur.AGE.notna()]
+    return pd.concat([A[A.season != season], cur[A.columns]], ignore_index=True)
+
+
+def _load_cached_seasons(first, last, refresh):
     if AGES_CSV.exists() and not refresh:
         A = pd.read_csv(AGES_CSV)
         if A.season.min() <= first and A.season.max() >= last:

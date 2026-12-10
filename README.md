@@ -160,7 +160,8 @@ How it values players:
    scenarios come from the trade, not from noise.
 
 Player ages come from stats.nba.com and are cached in `data/nba_player_seasons.csv`
-(`--refresh-ages` refetches them). A worked example is in
+(`--refresh-ages` refetches them). The current season's lines always come from `core.player_games`,
+so they count every game loaded by the last `python -m fbb.refresh`; the cache only supplies past seasons and ages. A worked example is in
 [`docs/trade_2026-11-16_boozer_brown.md`](docs/trade_2026-11-16_boozer_brown.md).
 
 ### Daily lineup report: `analysis/daily_lineup.py`
