@@ -1,5 +1,6 @@
-# Server image for the hosted dashboard (dashboard/Dockerfile): only what dashboard/api/app.py
-# imports, through analysis/lineup.py, daily_lineup.py, trade_eval.py and src/fbb.
+# What the dashboard needs and nothing else: dashboard/api/app.py and dashboard/export_static.py,
+# through analysis/lineup.py, daily_lineup.py, trade_eval.py and src/fbb. Installed by the GitHub
+# Actions (tests.yml, dashboard-site.yml) and enough to run the dashboard on its own.
 # Versions must match requirements.txt (tests/test_requirements.py checks this).
 annotated-doc==0.0.7
 annotated-types==0.8.0

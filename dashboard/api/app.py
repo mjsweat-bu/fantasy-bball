@@ -11,18 +11,11 @@ Endpoints (all GET, JSON). Every one but /api/teams takes &team=<team_id> (defau
     /api/form                                              sql/analysis/dashboard_form.sql
 
 Reads only: ESPN live (lineups, injury tags, scores) and the database (read_query). Nothing is
-written to ESPN or the database. It uses the credentials in .env / .api.env (or the same names as
-environment variables). If dashboard/web/dist exists (npm run build), it's served at /.
-
-Password: when DASHBOARD_PASSWORD is set (always, when hosted: dashboard/Dockerfile), every /api/
-route except /api/login and /api/health needs "Authorization: Bearer <token>"; POST /api/login with
-the password returns the token. Unset (local use), nothing is gated.
+written to ESPN or the database. Binds to localhost; it uses the credentials in .env / .api.env, so
+don't expose it to a network (the shared site is the static build: dashboard/export_static.py).
+If dashboard/web/dist exists (npm run build), it's served at /.
 """
-import asyncio
-import hashlib
-import hmac
 import math
-import os
 import sys
 import threading
 import time
@@ -31,10 +24,9 @@ from pathlib import Path
 from typing import Annotated
 
 import numpy as np
-from fastapi import FastAPI, HTTPException, Query, Request
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi import FastAPI, HTTPException, Query
+from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(ROOT / "src"), str(ROOT / "analysis")]   # fbb package + analysis scripts
@@ -53,46 +45,6 @@ SIM_TO_CAT = dict(zip(SIM_CATS, ["PTS", "REB", "AST", "STL", "BLK", "3PM", "TO",
 app = FastAPI(title="fantasy-bball start/sit")
 
 _cache, _cache_lock, _sim_lock = {}, threading.Lock(), threading.Lock()
-
-
-# ---------------------------------------------------------------- shared password
-PASSWORD = os.environ.get("DASHBOARD_PASSWORD") or None
-OPEN_PATHS = {"/api/login", "/api/health"}
-if os.environ.get("FBB_REQUIRE_PASSWORD") == "1" and not PASSWORD:      # set by dashboard/Dockerfile
-    raise RuntimeError("DASHBOARD_PASSWORD is not set: refusing to serve league data without a password")
-
-
-def auth_token(password=None):
-    """The bearer token for a password. Derived from it, so changing the password logs everyone out."""
-    return hmac.new((password or PASSWORD).encode(), b"fbb-dashboard-v1", hashlib.sha256).hexdigest()
-
-
-@app.middleware("http")
-async def require_password(request: Request, call_next):
-    path = request.url.path
-    if PASSWORD and path.startswith("/api/") and path not in OPEN_PATHS:
-        if not hmac.compare_digest(request.headers.get("authorization", ""), f"Bearer {auth_token()}"):
-            return JSONResponse({"detail": "password required"}, status_code=401)
-    return await call_next(request)
-
-
-class Login(BaseModel):
-    password: str
-
-
-@app.post("/api/login")
-async def login(body: Login):
-    if not PASSWORD:
-        return {"token": ""}
-    if not hmac.compare_digest(body.password.encode(), PASSWORD.encode()):
-        await asyncio.sleep(1.5)                  # makes guessing slow
-        raise HTTPException(401, "wrong password")
-    return {"token": auth_token()}
-
-
-@app.get("/api/health")
-def health():
-    return {"ok": True, "password": bool(PASSWORD), "season": SEASON}
 
 
 def cached(key, fn):

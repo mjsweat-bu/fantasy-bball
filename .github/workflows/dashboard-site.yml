@@ -44,15 +44,15 @@ jobs:
             [ -n "${!v}" ] || missing="$missing $v"
           done
           if [ -n "$missing" ]; then echo "::error::Add these repository secrets:$missing"; exit 1; fi
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
       - name: Install
         run: pip install -r dashboard/requirements.txt
       - name: Pre-compute (plain JSON stays in the runner's temp folder, never published)
         run: python dashboard/export_static.py --out "$RUNNER_TEMP/plain" --days 8 --sims 4000
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v5
         with:
           node-version: "22"
       - name: Build the page
