@@ -49,38 +49,58 @@ Open <http://127.0.0.1:8000>. The API serves the built page too, so that's the o
 - Rosters in the schedule grid and the game logs come from the database, so run `python -m fbb.refresh`
   first for today's numbers. The simulation and the waiver wire read ESPN live.
 
-## Hosting (free): Hugging Face Space
+## Hosting (free): static site on GitHub Pages
 
-The dashboard runs as a Docker Space (free tier: 2 CPUs, 16 GB, sleeps after 48 hours without
-visitors and wakes on the next visit in about a minute). Every push to `main` runs the tests and,
-if they pass, `.github/workflows/dashboard.yml` copies only the files `dashboard/Dockerfile` needs
-to the Space, which rebuilds itself. A shared password guards all the data.
+The public site is a pre-computed copy of the dashboard, not the live app. Three times a day (about
+8:30 AM, 3 PM and 6:15 PM Eastern), on demand, and after every merge that touches the dashboard or the
+models, `.github/workflows/dashboard-site.yml`:
+
+1. runs `dashboard/export_static.py`: every team's start/sit for the next 8 game days (4,000 simulated
+   weeks each), the waiver search for those weeks, schedules, game logs and the team-fit pool, as JSON
+   in the runner's temp folder;
+2. builds the page in static mode (`npm run build:static`), which reads `./data/` instead of the API;
+3. encrypts each data file with the shared password (`scripts/encrypt-data.mjs`: gzip, then AES-256-GCM
+   with a key from PBKDF2-SHA-256, 600,000 iterations) and checks nothing readable is left;
+4. publishes to GitHub Pages: `https://<github-user>.github.io/fantasy-bball/`.
+
+The files are public but unreadable without the password; the browser decrypts them after login and
+remembers the key. Use a long password (a few random words): anyone can download the files and guess
+offline, and the iterations only slow that down. Changing the password locks everyone out until they
+enter the new one.
+
+What the static site can't do: what-if re-runs and the Fast/Accurate switch (no server). Days past
+the 8 simulated are dimmed. Everything else is the same page.
 
 One-time setup:
 
-1. **Space:** on huggingface.co, New → Space. Name it (e.g. `fbb-dashboard`), SDK **Docker**
-   (blank template), hardware **CPU basic (free)**, visibility **Public** (the page is password-
-   protected; a private Space would make your friends sign in to Hugging Face).
-2. **Space secrets** (Space → Settings → Variables and secrets → New secret):
-   - `DASHBOARD_PASSWORD`: the password you give your friends
+1. **Pages:** repo → Settings → Pages → Build and deployment → Source: **GitHub Actions**.
+2. **Secrets** (repo → Settings → Secrets and variables → Actions → New repository secret):
+   - `DASHBOARD_PASSWORD`: the password you give your league (10+ characters)
    - `DATABASE_URL`: a **read-only** connection string (the `analyst` role) to the **Neon** database,
-     never the owner role. The Space can't reach a local Docker database, so Neon has to be the one
+     never the owner role. GitHub can't reach a local Docker database, so Neon has to be the one
      `python -m fbb.refresh` keeps current.
    - `ESPN_LEAGUE_ID`, `ESPN_S2`, `ESPN_SWID`: the values in your `.api.env`. The ESPN cookies
-     expire every few months; update them here when the page says ESPN returned 401.
-3. **Token:** huggingface.co → Settings → Access Tokens → New token, type **Write** (or fine-grained
-   with write access to that Space only).
-4. **GitHub** (repo → Settings → Secrets and variables → Actions): secret `HF_TOKEN` = that token;
-   variable `HF_SPACE` = `<your-hf-username>/<space-name>`.
-5. Re-run the latest **dashboard** workflow on `main` (Actions tab → dashboard → Run workflow), or
-   merge anything. The Space builds in ~5 minutes; then share `https://<user>-<space>.hf.space`.
+     expire every few months; update them here when a run fails with an ESPN 401.
+3. **First run:** Actions tab → **dashboard-site** → Run workflow. About 10 minutes; the link is in
+   the run's **deploy** job.
 
-Test the image locally first, if you like (Docker Desktop):
+GitHub pauses scheduled workflows in repos with no activity for 60 days; re-enable it from the Actions tab.
+
+Try it locally (needs the API's `.env` / `.api.env`):
+
+```bash
+.venv/bin/python dashboard/export_static.py --out /tmp/fbb-plain --days 2 --sims 1000
+cd dashboard/web && npm run build:static
+DASHBOARD_PASSWORD=some-long-test-password node scripts/encrypt-data.mjs /tmp/fbb-plain dist/data
+python3 -m http.server 8090 --directory dist      # open http://127.0.0.1:8090
+```
+
+`dashboard/Dockerfile` still builds the live app (API + page, password-gated) for any host that runs
+containers (e.g. Google Cloud Run):
 
 ```bash
 docker build -f dashboard/Dockerfile -t fbb-dashboard .
 docker run --rm -p 7860:7860 --env-file .env --env-file .api.env -e DASHBOARD_PASSWORD=test fbb-dashboard
-# open http://127.0.0.1:7860, password "test"
 ```
 
 ## Team fit, in detail
@@ -103,15 +123,18 @@ The same value model as the trade evaluator (`trade_eval.zscore_season`), applie
 
 ```
 dashboard/
-  Dockerfile          the hosted image (API + built page, port 7860)
+  Dockerfile          the live app as one container (API + built page, port 7860)
   requirements.txt    the image's pinned Python packages
-  space/README.md     the Hugging Face Space card (settings in its front matter)
+  export_static.py    pre-computes the static site's data
   api/app.py          FastAPI: /api/teams, /api/lineup, /api/waivers, /api/schedule, /api/form (each takes ?team=),
                       /api/zscores (the z-score pool for team fit), /api/login + /api/health (password)
   web/                Vite + React + TypeScript + Recharts
     src/App.tsx       state, data loading, layout
     src/zfit.ts       per-game z, fit, replacement level
+    src/staticData.ts static mode: API URL -> encrypted file, decryption
+    scripts/encrypt-data.mjs   encrypts the exported data for the site
     src/components/   one file per panel
-.github/workflows/dashboard.yml   tests on every PR; deploy to the Space on main
+.github/workflows/tests.yml            tests + page builds on every PR and push
+.github/workflows/dashboard-site.yml   the static site: pre-compute, encrypt, publish to Pages
 sql/analysis/dashboard_schedule.sql, dashboard_form.sql, dashboard_player_seasons.sql   the database queries
 ```

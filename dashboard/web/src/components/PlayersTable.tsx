@@ -13,10 +13,11 @@ interface Props {
   onApply: () => void;
   onReset: () => void;
   busy: boolean;
+  live?: boolean;                            // false on the static site: no re-runs, so no what-ifs
 }
 
 /** Everyone with a game that day: projection, recommendation, and a what-if chance of playing. */
-export function PlayersTable({ data, pending, applied, onChange, onApply, onReset, busy }: Props) {
+export function PlayersTable({ data, pending, applied, onChange, onApply, onReset, busy, live = true }: Props) {
   const players = [...data.players].sort(
     (a, b) => Number(!!b.start) - Number(!!a.start) || b.z9 - a.z9,
   );
@@ -29,6 +30,12 @@ export function PlayersTable({ data, pending, applied, onChange, onApply, onRese
         <h2 id="players-h">Players with a game</h2>
         <span className="muted">projected per game · season, last 15 days and ESPN projection blended</span>
       </div>
+      {!live ? (
+        <p className="small muted">
+          "Plays" is the chance he plays each game, from ESPN's injury tag at the last update. Recheck day-to-day players before
+          tip-off; what-if re-runs need the live app.
+        </p>
+      ) : (
       <div className="whatif">
         <span className="small">
           <strong>What if?</strong> Change a player's chance of playing (news newer than ESPN's injury tag), then re-run.
@@ -44,6 +51,7 @@ export function PlayersTable({ data, pending, applied, onChange, onApply, onRese
           </button>
         </span>
       </div>
+      )}
       <div className="table-scroll">
         <table className="table players">
           <thead>
@@ -79,6 +87,7 @@ export function PlayersTable({ data, pending, applied, onChange, onApply, onRese
                     {p.tossup && <div className="small tag-toss-text">toss-up</div>}
                   </td>
                   <td>
+                    {!live ? <span className="num">{Math.round(p.p_play * 100)}%</span> : (
                     <select
                       aria-label={`Chance ${p.name} plays`}
                       className={edited ? "edited" : ""}
@@ -94,6 +103,7 @@ export function PlayersTable({ data, pending, applied, onChange, onApply, onRese
                         </option>
                       ))}
                     </select>
+                    )}
                   </td>
                   {CATS.map((c) => (
                     <td key={c} className="num">

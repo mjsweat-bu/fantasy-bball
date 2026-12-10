@@ -6,7 +6,8 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc && vite build",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "build:static": "tsc && vite build --mode static"
   },
   "dependencies": {
     "react": "19.3.1",

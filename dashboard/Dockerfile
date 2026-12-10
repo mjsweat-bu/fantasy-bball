@@ -1,6 +1,6 @@
-# Hosted dashboard: one container serving the API and the built page on port 7860 (Hugging Face Spaces).
-# Build context = the repo root (locally: docker build -f dashboard/Dockerfile .) or the deploy bundle the
-# GitHub Action assembles with the same layout. Secrets come from the host as environment variables:
+# The live dashboard as one container: the API and the built page on port 7860 (any container host).
+# Build context = the repo root: docker build -f dashboard/Dockerfile .  (.dockerignore keeps it to code)
+# Secrets come from the host as environment variables:
 #   DASHBOARD_PASSWORD, DATABASE_URL (read-only role), ESPN_LEAGUE_ID, ESPN_S2, ESPN_SWID
 
 # ---- page: Vite build

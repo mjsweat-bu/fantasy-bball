@@ -80,3 +80,23 @@ def test_password_gate(monkeypatch):
 def test_no_password_means_no_gate(monkeypatch):
     monkeypatch.setattr(app, "PASSWORD", None)
     assert _call("/api/teams") == 200
+
+
+def test_static_export_caches_identical_espn_requests():
+    spec2 = importlib.util.spec_from_file_location("export_static", ROOT / "dashboard" / "export_static.py")
+    ex = importlib.util.module_from_spec(spec2)
+    spec2.loader.exec_module(ex)
+    calls = []
+
+    class Fake:
+        def league_get(self, params=None):
+            calls.append(params)
+            return {"n": len(calls)}
+        season = 2027
+
+    c = ex.CachedRequests(Fake())
+    a = c.league_get(params={"view": ["mTeam"], "scoringPeriodId": 52})
+    b = c.league_get(params={"scoringPeriodId": 52, "view": ["mTeam"]})     # same request, keys reordered
+    d = c.league_get(params={"view": ["mTeam"], "scoringPeriodId": 53})
+    assert a is b and a != d and len(calls) == 2
+    assert c.season == 2027                                                 # other attributes pass through
