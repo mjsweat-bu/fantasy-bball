@@ -18,6 +18,7 @@ It puts the project's two lineup models behind a small API and a React front end
 | Waiver wire | Free agents whose add/drop raises P(win week) most, and on which day | `analysis/daily_lineup.py` |
 | Player map (second tab, `?view=map`) | Every player with 5+ games this season as a dot: 9-cat value (x) against value in your build (y, the Team fit categories), coloured by owner (your team orange, free agents blue, other teams grey). The dashed line is your 10th-best player by build value: anyone above it would crack your top 10. Filter by ESPN position (PG SG SF PF C, G = PG/SG, F = SF/PF) and owner (yours, other teams, free agents, one team). Hover a dot for his NBA team, positions, owner and per-game lines since 2021-22 / this season / last 15 / 5 / 3. Headshots are hotlinked in the browser for the hovered player only (NBA.com CDN by NBA id; ESPN's by ESPN id if that fails to load; else initials. NBA.com shows a grey silhouette for a player it has no photo of); nothing is downloaded or stored | `sql/analysis/dashboard_player_map.sql`, the Team fit z-scores, `core.rosters` |
 | Trade (third tab, `?view=trade&partner=7&give=..&get=..&drop=..`, ESPN ids, so a trade can be shared) | Pick a partner and players to give and get (searchable lists of the two rosters, with headshots); roster spots are counted on the real rosters against the league's 18 (an injured player who can't be simulated still fills one, and a team with open spots absorbs incoming players first): over the limit, pick the drop (your lowest lineup value, build categories + 0.3 × the rest, is offered: what the simulation drops); fewer players than before, the best signed free agent fills the spot, as in trade_eval. Instantly: **category impact** on your team (per-category z change this season and on talent, totals for 9-cat and your build categories, the Team fit chips); **dynasty** value above replacement given vs received over 1 / 3 / 5 years, with or without the 0.85 discount, and per player by season; the **partner's view** from the trade-market notebook's acceptance model (their 9-cat change on talent and this season, 5-year value change, ESPN player rater change) with a "likely to accept?" read and its reasons. Seller vs buyer needs simulated playoff odds in both projections, so until the simulation runs with both (never on the static site) the buyer/bubble rule is used. **Simulate rest of season** (live app only, on click): the whole-league simulation as is vs the trade, projected talent or talent + this season's form, 300 seasons (500 at most): P(playoffs), P(title), final wins and category wins for you and the partner. About 30 s per projection the first time for a team and build, ~10 s for the next trade | `analysis/trade_values.py` on `trade_eval.Model` (`sql/analysis/dashboard_trade_players.sql`: owners, positions, injury tags, ESPN rater from `raw.espn_players`); math in `web/src/trade.ts`; simulation `trade_eval.League` |
+| League (fourth tab, `?view=league`) | The state of the league, for every manager: headlines (hottest and coldest teams, luckiest and unluckiest, the closest matchup, your all-time record against this week's opponent); **this week**, every matchup as a card (both teams with manager, record and seed, the category score so far as of the last database refresh, a diverging bar per category for who leads and by how much, and the two managers' all-time record); **standings** with the category record, the **all-play** record (each week against all 11 others) and **luck** (wins minus all-play expected wins, charted lucky / unlucky); **category strength**, teams × 9 categories coloured by rank (strong and punted categories); **all-time by manager** (W-L-T, win %, category win % from 2021-22, playoff appearances, finals, titles, best finish, luck, 9-0 sweeps, playoff record; sortable) and a **finish-by-season** bump chart; a **head-to-head** matrix (hover or tap a cell); the **records book** (blowouts, photo finishes, longest win and losing streaks, best single weeks per category, best category seasons); **activity** (moves and trades, this season and all-time); weeks **lost to the bench**. The selected team is highlighted throughout | `analysis/league_state.py` on `sql/analysis/league_*.sql` |
 
 Everything is read-only: it never changes your ESPN lineup or the database.
 
@@ -57,7 +58,7 @@ The public site is a pre-computed copy of the dashboard, not the live app. Three
 models, `.github/workflows/dashboard-site.yml`:
 
 1. runs `dashboard/export_static.py`: every team's start/sit for the next 8 game days (4,000 simulated
-   weeks each), the waiver search for those weeks, schedules, game logs and the team-fit pool, as JSON
+   weeks each), the waiver search for those weeks, schedules, game logs, the team-fit pool, the trade values and the League page, as JSON
    in the runner's temp folder;
 2. builds the page in static mode (`npm run build:static`), which reads `./data/` instead of the API;
 3. encrypts each data file with the shared password (`scripts/encrypt-data.mjs`: gzip, then AES-256-GCM
@@ -134,6 +135,30 @@ The page does trade_eval's arithmetic in the browser on `/api/trade-values` (one
   9-cat value (0.85 discount) doesn't fall and ESPN's rater doesn't drop more than 0.5; a buyer/bubble team also needs
   rest-of-season 9-cat talent value ≥ 0, at most 1.0 of 5-year loss, and no more than 2 points of simulated playoff odds lost.
 
+## League, in detail
+
+One league-wide payload (`/api/league`, ~50 KB, ~11 KB encrypted as `league.json`), built by `analysis/league_state.py`:
+
+- **Managers, not teams.** Team ids and names change between seasons, so each season's team is mapped to its primary owner
+  (`core.team_owners.is_primary` → `core.members.display_name`). Co-owners are shown with the team but share its record.
+  Managers who left stay in the all-time tables, marked *former*; a team with no owner would get a placeholder of its own.
+- **Which games count.** Regular-season and winners-bracket playoff games. Consolation games don't (the bracket is rebuilt from
+  the seeds, since `core.matchups` has no playoff tier for these seasons), nor byes, nor games where neither side had any
+  stats (2019-20's weeks after the NBA shutdown, scored 0-0, and one 0-0-9 week in 2025-26), though ESPN gave those results.
+  So all-time W-L can differ from adding up ESPN's season records by those games.
+- **Formats.** 2019-20 and 2020-21 were points leagues: W-L spans every season, category numbers start in 2021-22.
+- **Titles, finals, best finish** are ESPN's final rank. 2019-20's playoffs weren't played; its final ranks follow the seeds (flagged).
+- **All-play** scores each finished week against all 11 other teams (more categories won = a win); luck = actual wins (ties half)
+  minus all-play expected wins. **Category strength**: finished weeks, counting categories per week, FG% / FT% from total makes
+  and attempts, TO fewest first.
+- **Records.** Streaks run across seasons. Best single weeks use regular-season 7-day weeks only (ESPN's days per matchup
+  period), so the short opening week and two-week weeks don't count. Photo finishes: wins by one category, ranked by how thin
+  the closest category the winner took was.
+- **Bench** (`league_bench_weeks.sql`): `bench_losses.sql`'s method per team-week, one season per query (about a second each;
+  the all-seasons query takes minutes). Positions are ignored, so a few swaps may not have been legal.
+- **Activity** is ESPN's season counters (adds, trades; a trade counts for both teams). No FAAB has been spent in any season, so
+  the column only appears if that changes. Draft picks aren't used: the drafts are entered offline (no bids; most picks are keepers).
+
 ## Layout
 
 ```
@@ -142,18 +167,21 @@ dashboard/
   export_static.py    pre-computes the static site's data
   api/app.py          FastAPI: /api/teams, /api/lineup, /api/waivers, /api/schedule, /api/form (each takes ?team=),
                       /api/zscores (the z-score pool for team fit),
-                      /api/player-map, /api/trade-values (league-wide; ?team= is checked but doesn't change them, so the static site has one file each),
+                      /api/player-map, /api/trade-values, /api/league (league-wide; ?team= is checked but doesn't change them, so the static site has one file each),
                       POST /api/trade-sim (rest-of-season simulation of one trade; live app only)
   web/                Vite + React + TypeScript + Recharts
     src/App.tsx       state, data loading, layout
     src/zfit.ts       per-game z, fit, replacement level
     src/trade.ts      the Trade page's math: trade_eval's values, VAR for any categories, the acceptance model
+    src/league.ts     the League page's helpers: head-to-head from either side, category leads, heatmap colours
     src/staticData.ts static mode: API URL -> encrypted file, decryption
     scripts/encrypt-data.mjs   encrypts the exported data for the site
     src/components/   one file per panel
 .github/workflows/tests.yml            tests + page builds on every PR and push
 .github/workflows/dashboard-site.yml   the static site: pre-compute, encrypt, publish to Pages
 sql/analysis/dashboard_schedule.sql, dashboard_form.sql, dashboard_player_seasons.sql,
-  dashboard_player_map.sql, dashboard_trade_players.sql                         the database queries
+  dashboard_player_map.sql, dashboard_trade_players.sql,
+  league_seasons.sql, league_teams.sql, league_matchups.sql, league_categories.sql, league_bench_weeks.sql   the database queries
 analysis/trade_values.py   the Trade page's per-player values (trade_eval.Model) and its rest-of-season simulation
+analysis/league_state.py   the League page: managers across seasons, the playoff bracket, all-play, streaks, head-to-head, records
 ```

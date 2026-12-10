@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  ApiError, formUrl, getJSON, lineupUrl, playerMapUrl, postApi, scheduleUrl, setTeamInUrl, setTradeInUrl, setViewInUrl, teamFromUrl,
+  ApiError, formUrl, getJSON, leagueUrl, lineupUrl, playerMapUrl, postApi, scheduleUrl, setTeamInUrl, setTradeInUrl, setViewInUrl, teamFromUrl,
   tradeFromUrl, tradeValuesUrl, viewFromUrl, waiversUrl, type TradeState, type View,
 } from "./api";
 import { Login } from "./components/Login";
@@ -9,7 +9,7 @@ import { STATIC } from "./staticData";
 interface StaticMeta { generated_at: string; sims: number; days: string[]; weeks: number[] }
 const fmtUpdated = (iso: string) =>
   new Date(iso).toLocaleString(undefined, { weekday: "short", month: "numeric", day: "numeric", hour: "numeric", minute: "2-digit" });
-import type { Day, FormRow, LineupResponse, PlayerMapResponse, ScheduleRow, TeamsResponse, TradeValuesResponse, WaiverResponse } from "./types";
+import type { Day, FormRow, LeagueResponse, LineupResponse, PlayerMapResponse, ScheduleRow, TeamsResponse, TradeValuesResponse, WaiverResponse } from "./types";
 import { dayLabel, monthDay, weekday } from "./format";
 import { LineupCard } from "./components/LineupCard";
 import { CategoryOdds } from "./components/CategoryOdds";
@@ -22,6 +22,7 @@ import { Waivers } from "./components/Waivers";
 import { TeamFit } from "./components/TeamFit";
 import { PlayerMap } from "./components/PlayerMap";
 import { Trade } from "./components/Trade";
+import { League } from "./components/League";
 import { MY_BUILD, replacement, type ZScores } from "./zfit";
 import { CATS, type Cat } from "./types";
 
@@ -78,6 +79,9 @@ export default function App() {
   const [tradeError, setTradeError] = useState<string | null>(null);
   const [trade, setTrade] = useState<TradeState>(tradeFromUrl);
   useEffect(() => setTradeInUrl(view === "trade" ? trade : null), [view, trade]);
+  // the league page (?view=league): one league-wide payload, loaded the first time the tab opens
+  const [leagueData, setLeagueData] = useState<LeagueResponse | null>(null);
+  const [leagueError, setLeagueError] = useState<string | null>(null);
 
   const [teams, setTeams] = useState<TeamsResponse | null>(null);
   const [team, setTeam] = useState<number | null>(null);
@@ -226,6 +230,15 @@ export default function App() {
     if (view === "trade" && !tradeData && !tradeError) loadTrade();
   }, [view, tradeData, tradeError, loadTrade]);
 
+  const loadLeague = useCallback(() => {
+    if (team == null) return;
+    setLeagueError(null);
+    getJSON<LeagueResponse>(leagueUrl(team)).then(setLeagueData).catch((e) => setLeagueError(errText(e)));
+  }, [team]);
+  useEffect(() => {
+    if (view === "league" && !leagueData && !leagueError) loadLeague();
+  }, [view, leagueData, leagueError, loadLeague]);
+
   const wKey = `${team}:${week}`;
   const loadWaivers = () => {
     if (team == null) return;
@@ -246,6 +259,8 @@ export default function App() {
     setMapError(null);
     setTradeData(null);
     setTradeError(null);
+    setLeagueData(null);
+    setLeagueError(null);
     setApplied((a) => ({ ...a }));          // re-runs the simulation
   };
 
@@ -265,7 +280,7 @@ export default function App() {
   return (
     <div className="page">
       <nav className="tabs" aria-label="Pages">
-        {([["start", "Start/sit"], ["map", "Player map"], ["trade", "Trade"]] as const).map(([k, label]) => (
+        {([["start", "Start/sit"], ["map", "Player map"], ["trade", "Trade"], ["league", "League"]] as const).map(([k, label]) => (
           <button key={k} className={k === view ? "on" : ""} aria-current={k === view ? "page" : undefined} onClick={() => setView(k)}>
             {label}
           </button>
@@ -273,7 +288,7 @@ export default function App() {
       </nav>
       <header className="top">
         <div>
-          <h1>{view === "map" ? "Player map" : view === "trade" ? "Trade" : "Start / Sit"}</h1>
+          <h1>{view === "map" ? "Player map" : view === "trade" ? "Trade" : view === "league" ? "League" : "Start / Sit"}</h1>
           {teams && team != null && (
             <label className="team-pick">
               <span className="muted small">Team</span>
@@ -291,6 +306,8 @@ export default function App() {
               "Every player this season: 9-cat value against value in your build"
             ) : view === "trade" ? (
               "What a trade does to your categories, your dynasty value, and whether they'd take it"
+            ) : view === "league" ? (
+              "State of the league: this week's matchups, standings and luck, all-time records, head-to-head"
             ) : m ? (
               <>
                 {m.me} vs <strong>{m.opp}</strong> · week {m.period}, {dayLabel(m.first_day)} – {dayLabel(m.last_day)}
@@ -362,6 +379,24 @@ export default function App() {
           {tradeData && teams && team != null && (
             <Trade tv={tradeData} team={team} teams={teams.teams} cats={cats} onCats={pickCats} trade={trade} onTrade={setTrade} live={!STATIC} />
           )}
+        </main>
+      )}
+
+      {view === "league" && (
+        <main className="grid">
+          {leagueError && (
+            <section className="card span-2 error">
+              Couldn't load the league: {leagueError} <button type="button" onClick={loadLeague}>Try again</button>
+            </section>
+          )}
+          {!leagueError && (!leagueData || team == null) && (
+            <section className="card span-2 loading" aria-live="polite">
+              <div className="spinner" aria-hidden />
+              <strong>Loading the league…</strong>
+              {!STATIC && <span className="muted small">(a few seconds the first time)</span>}
+            </section>
+          )}
+          {leagueData && team != null && <League data={leagueData} team={team} />}
         </main>
       )}
 

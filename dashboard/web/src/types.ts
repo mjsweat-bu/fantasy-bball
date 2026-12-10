@@ -230,3 +230,141 @@ export interface TradeSimResponse {
   drop: string[];
   modes: Partial<Record<"talent" | "form", TradeSimMode>>;
 }
+
+/** /api/league: the League page ("state of the league"), one league-wide payload. Managers (not teams) carry
+ * records across seasons; `manager` fields are LeagueManager ids. Category numbers are 2022 on. */
+export type LeagueCats = Record<Cat, number | null>;
+export interface WLT { w: number; l: number; t: number }
+
+export interface LeagueManager {
+  id: number;
+  name: string;                       // ESPN display name
+  team_name: string;                  // latest team name
+  abbrev: string | null;
+  team_id: number | null;             // this season's team; null = no longer in the league
+  active: boolean;
+  co_owners: string[];                // this season
+  seasons: number[];
+  teams: string[];                    // every team name used
+}
+
+export interface LeagueSeason {
+  season: number;
+  format: "points" | "categories";
+  teams: number | null;
+  regular_weeks: number | null;
+  playoff_teams: number | null;
+  finished: boolean;
+  void_games: number;                 // games left out: no stats on either side
+}
+
+export interface LeagueSide {
+  team_id: number;
+  manager: number | null;
+  team_name: string | null;
+  w: number | null;
+  l: number | null;
+  t: number | null;
+  seed: number | null;
+  cats: LeagueCats | null;            // this week so far; null before any stats
+}
+
+export interface Meeting { season: number; week: number; result: "W" | "L" | "T"; stage: string; score: string }
+
+export interface LeagueMatchup {
+  matchup_id: number;
+  stage: "regular" | "playoff" | "consolation";
+  status: string;
+  score: { home: number | null; away: number | null; ties: number | null };
+  home: LeagueSide;
+  away: LeagueSide;
+  h2h: (WLT & { last: Meeting }) | null;   // all-time, from the home manager's side
+}
+
+export interface StandingRow extends WLT {
+  team_id: number;
+  manager: number;
+  team_name: string;
+  abbrev: string | null;
+  seed: number | null;
+  cat_w: number; cat_l: number; cat_t: number;
+  ap_w: number; ap_l: number; ap_t: number;  // all-play: every week against every other team
+  exp_w: number | null;
+  luck: number | null;                       // wins (ties as half) minus all-play expected wins
+  streak: string | null;                     // "W3"
+  cats: LeagueCats | null;                   // per-week average (FG%/FT% from makes and attempts)
+  ranks: LeagueCats | null;                  // 1 = best (TO: fewest)
+}
+
+export interface AllTimeRow extends WLT {
+  manager: number;
+  seasons: number;
+  pct: number | null;
+  playoff: WLT;
+  cat_w: number; cat_l: number; cat_t: number;
+  cat_pct: number | null;
+  playoffs: number;
+  finals: number;
+  titles: number;
+  title_seasons: number[];
+  best_finish: number | null;
+  luck: number | null;
+  sweeps: number;
+  swept: number;
+  moves: number;
+  trades: number;
+  faab: number;
+  moves_season: number | null;
+  trades_season: number | null;
+}
+
+export interface Finish { manager: number; season: number; rank: number | null; seed: number | null; provisional: boolean }
+
+export interface HeadToHead extends WLT {
+  a: number;
+  b: number;                          // a < b; numbers are a's side
+  cat_games: number;
+  cat_w: number; cat_l: number; cat_t: number;
+  playoff: WLT;
+  last: Meeting;
+}
+
+export interface GameRef {
+  season: number; week: number; stage: string;
+  winner: number | null; loser: number | null;
+  winner_team: string; loser_team: string;
+  score: string;
+}
+
+export interface StreakRec {
+  kind: "W" | "L"; manager: number; length: number;
+  from: { season: number; week: number }; to: { season: number; week: number }; active: boolean;
+}
+
+export interface LeagueRecords {
+  blowouts: (GameRef & { margin: number })[];
+  closest: (GameRef & { cat: Cat; winner_value: number; loser_value: number; rel: number })[];
+  streaks: { win: StreakRec[]; loss: StreakRec[] };
+  week_highs: Record<Cat, { value: number; manager: number | null; team: string; season: number; week: number }[]>;
+  season_cats: { manager: number; team: string; season: number; w: number; l: number; t: number; weeks: number; pct: number }[];
+}
+
+export interface BenchManager { manager: number; weeks_lost: number; games_left: number; weeks: number; season_weeks_lost: number; season_games_left: number }
+export interface BenchWeek { season: number; week: number; manager: number; opp: number | null; team: string; opp_team: string; score: string; with_bench: string; games_left: number }
+
+export interface LeagueResponse {
+  season: number;
+  week: number | null;
+  regular_weeks: number | null;
+  as_of: string | null;
+  is_categories: boolean;
+  seasons: LeagueSeason[];
+  managers: LeagueManager[];
+  this_week: { week: number | null; playoffs: boolean; matchups: LeagueMatchup[] };
+  standings: StandingRow[];
+  all_time: AllTimeRow[];
+  finishes: Finish[];
+  h2h: HeadToHead[];
+  records: LeagueRecords;
+  bench: { managers: BenchManager[]; weeks: BenchWeek[] };
+}
