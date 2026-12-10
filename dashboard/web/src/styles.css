@@ -315,7 +315,8 @@ button { font: inherit; color: inherit; }
 .map-card-head { display: flex; gap: 10px; align-items: center; margin-bottom: 6px; }
 .map-face { position: relative; flex: 0 0 auto; width: 78px; height: 57px; border-radius: 8px; overflow: hidden; background: var(--surface-2);
   display: grid; place-items: center; }
-.map-face img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.map-face img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; object-position: bottom; }
+.map-face.has-photo { background: none; border-radius: 0; }   /* photos are transparent cut-outs: just the player */
 .map-initials { width: 46px; height: 46px; border-radius: 50%; display: grid; place-items: center; background: var(--grid); color: var(--ink-2); font-weight: 700; font-size: 16px; }
 .map-stats { margin: 4px 0; }
 .map-stats th[scope="row"] { color: var(--ink-2); }

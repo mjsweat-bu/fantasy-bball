@@ -36,7 +36,7 @@ function Headshot({ p }: { p: MapPlayer }) {
   const [i, setI] = useState(0);
   const [loaded, setLoaded] = useState(false);
   return (
-    <div className="map-face" aria-hidden>
+    <div className={loaded ? "map-face has-photo" : "map-face"} aria-hidden>
       {!loaded && <span className="map-initials">{initials(p.player_name)}</span>}
       {i < sources.length && (
         <img key={sources[i]} src={sources[i]} alt="" width={78} height={57} decoding="async"
