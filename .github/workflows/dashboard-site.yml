@@ -1,9 +1,11 @@
-# The static dashboard on GitHub Pages: pre-compute every team's start/sit, waivers, schedule and
-# game logs, encrypt them with the shared password, and publish. Free on a public repo.
+# The static dashboard on GitHub Pages. Each run first refreshes Neon (python -m fbb.refresh: new
+# ESPN days, NBA game logs, rebuild, data checks), then pre-computes every team's start/sit, waivers,
+# schedule and game logs, encrypts them with the shared password, and publishes. Free on a public repo.
 #
 # Setup (once): repo Settings → Pages → Source: GitHub Actions. Then Settings → Secrets and
 # variables → Actions → Secrets: DASHBOARD_PASSWORD, DATABASE_URL (read-only Neon role),
-# ESPN_LEAGUE_ID, ESPN_S2, ESPN_SWID. Without them the run stops at "Check setup".
+# ESPN_LEAGUE_ID, ESPN_S2, ESPN_SWID, and DATABASE_URL_OWNER (Neon owner role, only the refresh job
+# sees it; without it the refresh is skipped and the site is built from Neon as it is).
 name: dashboard-site
 
 on:
@@ -27,7 +29,55 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      PYTHONPATH: src                                        # python -m fbb.* without pip install -e .
+      DATABASE_URL: ${{ secrets.DATABASE_URL_OWNER }}       # owner role: the refresh rebuilds tables
+      ESPN_LEAGUE_ID: ${{ secrets.ESPN_LEAGUE_ID }}
+      ESPN_S2: ${{ secrets.ESPN_S2 }}
+      ESPN_SWID: ${{ secrets.ESPN_SWID }}
+    steps:
+      - name: Check setup
+        id: setup
+        run: |
+          if [ -z "$DATABASE_URL" ]; then
+            echo "::warning::No DATABASE_URL_OWNER secret: skipping the Neon refresh"
+            echo "run=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/checkout@v5
+        if: steps.setup.outputs.run == 'true'
+      - uses: actions/setup-python@v6
+        if: steps.setup.outputs.run == 'true'
+        with:
+          python-version: "3.12"
+      - name: Install
+        if: steps.setup.outputs.run == 'true'
+        run: pip install -r dashboard/requirements.txt
+      - name: Load ESPN (league, box scores, transactions)
+        if: steps.setup.outputs.run == 'true'
+        run: python -m fbb.ingest
+      # stats.nba.com sometimes blocks cloud servers. If it does, keep going without new game logs:
+      # the next run (or a refresh from your own computer) fills them in.
+      - name: Load NBA game logs (stats.nba.com)
+        id: nba
+        if: steps.setup.outputs.run == 'true'
+        continue-on-error: true
+        timeout-minutes: 12
+        run: python -m fbb.ingest_nba
+      - name: Flag skipped game logs
+        if: steps.setup.outputs.run == 'true' && steps.nba.outcome != 'success'
+        run: echo "::warning::stats.nba.com didn't answer; NBA game logs (recent form, team fit) not updated this run"
+      - name: Rebuild tables and run the data checks
+        if: steps.setup.outputs.run == 'true'
+        run: python -m fbb.refresh --skip-load
+
   build:
+    needs: refresh
+    if: ${{ !cancelled() }}                                  # build the site even if the refresh failed
     runs-on: ubuntu-latest
     timeout-minutes: 60
     env:

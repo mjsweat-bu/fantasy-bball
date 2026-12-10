@@ -54,6 +54,11 @@ The public site is a pre-computed copy of the dashboard, not the live app. Three
 8:30 AM, 3 PM and 6:15 PM Eastern), on demand, and after every merge that touches the dashboard or the
 models, `.github/workflows/dashboard-site.yml`:
 
+0. refreshes Neon (job `refresh`): `python -m fbb.ingest` (ESPN: league, new box scores and
+   transactions), `python -m fbb.ingest_nba` (stats.nba.com game logs), then `python -m fbb.refresh
+   --skip-load` (rebuild + data checks). stats.nba.com sometimes blocks cloud servers; then that step is
+   skipped with a warning and recent form waits for the next run or a refresh from your computer. The
+   site is built even when the refresh fails, from Neon as it is;
 1. runs `dashboard/export_static.py`: every team's start/sit for the next 8 game days (4,000 simulated
    weeks each), the waiver search for those weeks, schedules, game logs and the team-fit pool, as JSON
    in the runner's temp folder;
@@ -80,6 +85,8 @@ One-time setup:
      `python -m fbb.refresh` keeps current.
    - `ESPN_LEAGUE_ID`, `ESPN_S2`, `ESPN_SWID`: the values in your `.api.env`. The ESPN cookies
      expire every few months; update them here when a run fails with an ESPN 401.
+   - `DATABASE_URL_OWNER`: the Neon **owner** connection string, for the refresh job only (it rebuilds
+     tables). Leave it out to keep refreshing from your own computer; the site then builds from Neon as is.
 3. **First run:** Actions tab → **dashboard-site** → Run workflow. About 10 minutes; the link is in
    the run's **deploy** job.
 
