@@ -93,10 +93,11 @@ export default function App() {
 
   // team fit: the z-score model (loaded once) and the categories this team builds for
   const [zscores, setZscores] = useState<ZScores | null>(null);
+  const [zError, setZError] = useState<string | null>(null);
   const [cats, setCats] = useState<Cat[]>(MY_BUILD);
   const [focus, setFocus] = useState<{ name: string; seq: number } | undefined>(undefined);
   useEffect(() => {
-    getJSON<ZScores>("/api/zscores").then(setZscores).catch(() => setZscores(null));
+    getJSON<ZScores>("/api/zscores").then(setZscores).catch((e) => { setZscores(null); setZError(errText(e)); });
   }, []);
   useEffect(() => {
     if (team == null || !teams) return;
@@ -302,8 +303,13 @@ export default function App() {
 
       {view === "map" && (
         <main className="grid">
-          {mapError && <section className="card span-2 error">{mapError}</section>}
-          {!mapError && (!mapData || !zscores || !teams || team == null) && (
+          {(mapError || zError) && (
+            <section className="card span-2 error">
+              {mapError ?? `Couldn't load the z-scores: ${zError}`}
+              {mapError && <> <button type="button" onClick={loadMap}>Try again</button></>}
+            </section>
+          )}
+          {!mapError && !zError && (!mapData || !zscores || !teams || team == null) && (
             <section className="card span-2 loading" aria-live="polite">
               <div className="spinner" aria-hidden />
               <strong>Loading every player's season…</strong>

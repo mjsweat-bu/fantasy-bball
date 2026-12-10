@@ -25,19 +25,22 @@ const ordinal = (n: number) => `${n}${n % 10 === 1 && n !== 11 ? "st" : n % 10 =
 const initials = (name: string) => name.split(/\s+/).filter(Boolean).map((w) => w[0]).slice(0, 2).join("").toUpperCase();
 
 /** Headshot, loaded only when the card shows (hotlinked; nothing is downloaded or stored):
- *  NBA CDN by nba_player_id, then ESPN by espn_player_id, then initials. Fixed size, so the card doesn't jump. */
+ *  NBA CDN by nba_player_id, then ESPN by espn_player_id, then initials. Fixed size, so the card doesn't jump.
+ *  The NBA CDN answers an id it has no photo for with a grey silhouette (HTTP 200), not an error, so
+ *  ESPN is only reached when the NBA request fails outright (blocked, offline). */
 function Headshot({ p }: { p: MapPlayer }) {
   const sources = [
     `https://cdn.nba.com/headshots/nba/latest/260x190/${p.nba_player_id}.png`,
     ...(p.espn_player_id != null ? [`https://a.espncdn.com/i/headshots/nba/players/full/${p.espn_player_id}.png`] : []),
   ];
   const [i, setI] = useState(0);
+  const [loaded, setLoaded] = useState(false);
   return (
     <div className="map-face" aria-hidden>
-      <span className="map-initials">{initials(p.player_name)}</span>
+      {!loaded && <span className="map-initials">{initials(p.player_name)}</span>}
       {i < sources.length && (
-        <img key={sources[i]} src={sources[i]} alt="" width={78} height={57} loading="lazy" decoding="async"
-          referrerPolicy="no-referrer" onError={() => setI((k) => k + 1)} />
+        <img key={sources[i]} src={sources[i]} alt="" width={78} height={57} decoding="async"
+          referrerPolicy="no-referrer" onLoad={() => setLoaded(true)} onError={() => { setLoaded(false); setI((k) => k + 1); }} />
       )}
     </div>
   );
