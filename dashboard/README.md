@@ -63,7 +63,9 @@ One-time setup:
    protected; a private Space would make your friends sign in to Hugging Face).
 2. **Space secrets** (Space → Settings → Variables and secrets → New secret):
    - `DASHBOARD_PASSWORD`: the password you give your friends
-   - `DATABASE_URL`: a **read-only** connection string (the `analyst` role), never the owner role
+   - `DATABASE_URL`: a **read-only** connection string (the `analyst` role) to the **Neon** database,
+     never the owner role. The Space can't reach a local Docker database, so Neon has to be the one
+     `python -m fbb.refresh` keeps current.
    - `ESPN_LEAGUE_ID`, `ESPN_S2`, `ESPN_SWID`: the values in your `.api.env`. The ESPN cookies
      expire every few months; update them here when the page says ESPN returned 401.
 3. **Token:** huggingface.co → Settings → Access Tokens → New token, type **Write** (or fine-grained
