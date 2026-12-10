@@ -9,7 +9,7 @@ import { ApiError, postJSON, type TradeState } from "../api";
 import { STATUS_SHORT, pct } from "../format";
 import { toggleCat } from "../zfit";
 import {
-  acceptance, bestFreeAgents, byBuildValue, fitVec, replacementFor, sumRating, sumVec, varByYear, varTotal,
+  acceptance, bestFreeAgents, byLineupValue, fitVec, lineupValue, replacementFor, rosterMoves, sumRating, sumVec, varByYear, varTotal,
 } from "../trade";
 import { Headshot } from "./Headshot";
 
@@ -157,25 +157,33 @@ interface Props {
 export function Trade({ tv, team, teams, cats, onCats, trade, onTrade, live }: Props) {
   const names = useMemo(() => new Map(teams.map((t) => [t.team_id, t.team_name.trim()])), [teams]);
   const myName = names.get(team) ?? `Team ${team}`;
-  const partnerName = trade.partner != null ? names.get(trade.partner) ?? `Team ${trade.partner}` : "";
+  // a ?partner= that is your own team or not in the league is ignored (and cleared from the URL)
+  const partner = trade.partner != null && trade.partner !== team && names.has(trade.partner) ? trade.partner : null;
+  useEffect(() => {
+    if (trade.partner != null && partner == null) onTrade({ ...trade, partner: null, get: [] });
+  }, [trade.partner, partner]);
+  const partnerName = partner != null ? names.get(partner) ?? `Team ${partner}` : "";
   const byId = useMemo(() => new Map(tv.players.map((p) => [p.espn_player_id, p])), [tv]);
   const replB = useMemo(() => replacementFor(tv, cats), [tv, cats]);
   const repl9 = useMemo(() => replacementFor(tv, CATS), [tv]);
   const ctx = { cats, replB };
   const byValue = (a: TradePlayer, b: TradePlayer) => fitVec(b.talent, cats) - fitVec(a.talent, cats);
   const mine = useMemo(() => tv.players.filter((p) => p.fantasy_team_id === team).sort(byValue), [tv, team, cats]);
-  const theirs = useMemo(() => tv.players.filter((p) => trade.partner != null && p.fantasy_team_id === trade.partner).sort(byValue),
-    [tv, trade.partner, cats]);
+  const theirs = useMemo(() => tv.players.filter((p) => partner != null && p.fantasy_team_id === partner).sort(byValue),
+    [tv, partner, cats]);
 
   const pick = (ids: number[], roster: TradePlayer[]) => ids.map((i) => byId.get(i)).filter((p): p is TradePlayer => !!p && roster.includes(p));
   const give = pick(trade.give, mine);
   const get = pick(trade.get, theirs);
   const drop = pick(trade.drop, mine).filter((p) => !give.includes(p));
-  const net = get.length - give.length;
-  const needDrops = Math.max(net, 0);
-  const openSpots = Math.max(-net, 0);
+  // roster spots, counted on the real rosters (injured players who can't be simulated still fill one),
+  // the same rule as the simulation (trade_values.roster_moves)
+  const limit = tv.roster_limit ?? 18;
+  const needDrops = rosterMoves(mine.length, give.length, get.length, limit).drops;
+  const openSpots = rosterMoves(mine.length, give.length + Math.min(drop.length, needDrops), get.length, limit).pickups;
+  const afterSize = mine.length - give.length + get.length;
   const remaining = mine.filter((p) => !give.includes(p));
-  const suggestions = byBuildValue(remaining.filter((p) => !drop.includes(p)), cats);
+  const suggestions = byLineupValue(remaining.filter((p) => !drop.includes(p)), cats);
   const fas = useMemo(() => bestFreeAgents(tv), [tv]);
   const pickups = fas.slice(0, openSpots);
   const ready = give.length > 0 && get.length > 0;
@@ -205,18 +213,18 @@ export function Trade({ tv, team, teams, cats, onCats, trade, onTrade, live }: P
 
   // the partner's side (trade_market.ipynb acceptance model)
   const [sim, setSim] = useState<TradeSimResponse | null>(null);
-  const simForPartner = sim && sim.partner === trade.partner
-    ? (() => {
-        const ms = Object.values(sim.modes).filter((m) => !!m);
-        return { asIs: ms.map((m) => m!.as_is.partner.p_playoffs), change: ms.map((m) => m!.trade.partner.p_playoffs - m!.as_is.partner.p_playoffs) };
-      })()
+  const simForPartner = sim && sim.partner === partner
+    ? {
+        asIs: Object.fromEntries(Object.entries(sim.modes).map(([k, m]) => [k, m!.as_is.partner.p_playoffs])),
+        change: Object.fromEntries(Object.entries(sim.modes).map(([k, m]) => [k, m!.trade.partner.p_playoffs - m!.as_is.partner.p_playoffs])),
+      }
     : null;
   const acc = ready ? acceptance(give, get, tv, simForPartner) : null;
   const theirNow = fitVec(sumVec(give, "now"), CATS) - fitVec(sumVec(get, "now"), CATS);
-  const partnerOver = Math.max(give.length - get.length, 0);
+  const partnerOver = rosterMoves(theirs.length, get.length, give.length, limit).drops;
 
   // rest-of-season simulation: only on click; a changed trade clears the result
-  const sig = JSON.stringify([team, trade.partner, give.map((p) => p.espn_player_id).sort(), get.map((p) => p.espn_player_id).sort(),
+  const sig = JSON.stringify([team, partner, give.map((p) => p.espn_player_id).sort(), get.map((p) => p.espn_player_id).sort(),
     drop.map((p) => p.espn_player_id).sort(), cats]);
   const [simMode, setSimMode] = useState<"talent" | "both">("talent");
   const [simBusy, setSimBusy] = useState(false);
@@ -240,7 +248,7 @@ export function Trade({ tv, team, teams, cats, onCats, trade, onTrade, live }: P
     setElapsed(0);
     const timer = setInterval(() => setElapsed(Math.round((Date.now() - t0) / 1000)), 1000);
     postJSON<TradeSimResponse>("/api/trade-sim", {
-      team, partner: trade.partner, give: give.map((p) => p.espn_player_id), get: get.map((p) => p.espn_player_id),
+      team, partner, give: give.map((p) => p.espn_player_id), get: get.map((p) => p.espn_player_id),
       drop: drop.map((p) => p.espn_player_id), cats, sims: SIMS, modes: simMode === "both" ? ["talent", "form"] : ["talent"],
     }, c.signal)
       .then((d) => setSim(d))
@@ -266,14 +274,14 @@ export function Trade({ tv, team, teams, cats, onCats, trade, onTrade, live }: P
         <div className="map-controls">
           <label className="team-pick trade-partner">
             <span className="muted small">Trade with</span>
-            <select value={trade.partner ?? ""} aria-label="Trade partner"
+            <select value={partner ?? ""} aria-label="Trade partner"
               onChange={(e) => onTrade({ partner: e.target.value ? Number(e.target.value) : null, give: trade.give, get: [], drop: trade.drop })}>
               <option value="">Pick a team…</option>
               {others.map((t) => <option key={t.team_id} value={t.team_id}>{t.team_name} ({t.wins}-{t.losses}{t.ties ? `-${t.ties}` : ""})</option>)}
             </select>
           </label>
           {(trade.give.length > 0 || trade.get.length > 0) && (
-            <button type="button" className="btn small-btn" onClick={() => onTrade({ partner: trade.partner, give: [], get: [], drop: [] })}>Clear</button>
+            <button type="button" className="btn small-btn" onClick={() => onTrade({ partner, give: [], get: [], drop: [] })}>Clear</button>
           )}
         </div>
         <div className="chips map-cats" role="group" aria-label="Categories you build for (shared with Team fit and the Player map)">
@@ -297,7 +305,7 @@ export function Trade({ tv, team, teams, cats, onCats, trade, onTrade, live }: P
           </div>
           <div>
             <h3 className="trade-side-h">You get {partnerName && <span className="muted small">({partnerName})</span>}</h3>
-            {trade.partner == null ? (
+            {partner == null ? (
               <p className="muted small">Pick a team to trade with.</p>
             ) : (
               <>
@@ -314,7 +322,7 @@ export function Trade({ tv, team, teams, cats, onCats, trade, onTrade, live }: P
 
         {ready && needDrops > 0 && (
           <div className={`trade-roster-note ${drop.length < needDrops ? "need" : ""}`} role="status">
-            <strong>You take back {net} more player{net > 1 ? "s" : ""} than you send: pick {needDrops > 1 ? `${needDrops} drops` : "a drop"}.</strong>
+            <strong>This puts {myName} at {afterSize} players for {limit} roster spots: pick {needDrops > 1 ? `${needDrops} drops` : "a drop"}.</strong>
             <div className="trade-drop-row">
               {drop.map((p) => (
                 <button key={p.espn_player_id} type="button" className="chip on" onClick={() => toggle("drop", p.espn_player_id)}
@@ -324,7 +332,7 @@ export function Trade({ tv, team, teams, cats, onCats, trade, onTrade, live }: P
                 <>
                   {suggestions[0] && (
                     <button type="button" className="btn small-btn primary" onClick={() => toggle("drop", suggestions[0].espn_player_id)}>
-                      Drop {suggestions[0].player_name} (lowest build value, {signed(fitVec(suggestions[0].talent, cats), 1)})
+                      Drop {suggestions[0].player_name} (lowest lineup value, {signed(lineupValue(suggestions[0], cats), 1)})
                     </button>
                   )}
                   <select className="map-team" value="" aria-label="Pick a player to drop"
@@ -332,7 +340,7 @@ export function Trade({ tv, team, teams, cats, onCats, trade, onTrade, live }: P
                     <option value="">or pick…</option>
                     {suggestions.map((p) => (
                       <option key={p.espn_player_id} value={p.espn_player_id}>
-                        {p.player_name} ({p.talent ? signed(fitVec(p.talent, cats), 1) : "no projection"})
+                        {p.player_name} ({p.talent ? signed(lineupValue(p, cats), 1) : "no projection"})
                       </option>
                     ))}
                   </select>
@@ -343,16 +351,16 @@ export function Trade({ tv, team, teams, cats, onCats, trade, onTrade, live }: P
         )}
         {ready && openSpots > 0 && (
           <div className="trade-roster-note" role="status">
-            You send {openSpots} more player{openSpots > 1 ? "s" : ""} than you get back, leaving {openSpots > 1 ? `${openSpots} open spots` : "an open spot"}.
+            You end up with {openSpots} fewer player{openSpots > 1 ? "s" : ""} than you have now, leaving {openSpots > 1 ? `${openSpots} open spots` : "an open spot"}.
             {pickups.length > 0 && <> trade_eval fills it with the best free agent by 9-cat talent: <strong>{pickups.map((p) => p.player_name).join(", ")}</strong> (counted below).</>}
           </div>
         )}
         {ready && partnerOver > 0 && (
-          <p className="muted small">{partnerName} takes back {partnerOver} more player{partnerOver > 1 ? "s" : ""} than they send, so they'd have to drop {partnerOver > 1 ? "players" : "someone"}.</p>
+          <p className="muted small">{partnerName} would be over {limit} roster spots, so they'd have to drop {partnerOver > 1 ? `${partnerOver} players` : "someone"} (the simulation drops their lowest lineup value).</p>
         )}
       </section>
 
-      {!ready && trade.partner != null && (
+      {!ready && partner != null && (
         <section className="card span-2 muted">Add at least one player on each side to see the verdict.</section>
       )}
 
@@ -426,9 +434,16 @@ export function Trade({ tv, team, teams, cats, onCats, trade, onTrade, live }: P
                   From the trade-market notebook: a <strong>seller</strong> (playoff odds under 10%) takes a deal that gains
                   5-year value and doesn't look worse on ESPN's rater; a <strong>buyer or bubble team</strong> also wants
                   rest-of-season value, accepts at most 1.0 of 5-year loss, and won't give up more than 2 points of playoff odds.{" "}
-                  {acc.roleKnown
-                    ? <>The simulation puts {partnerName} at {pct(Math.max(...simForPartner!.asIs), 0)} playoff odds as is: a {acc.role === "seller" ? "seller" : "buyer/bubble team"}.</>
-                    : <>Seller or buyer depends on simulated playoff odds{live ? ", so run the simulation below to know" : ", which this site can't run"}; until then the buyer/bubble rule is used.</>}
+                  {acc.roleKnown ? (
+                    <>The simulation puts {partnerName} at {pct(simForPartner!.asIs.talent, 0)} (talent) and {pct(simForPartner!.asIs.form, 0)} (form)
+                      playoff odds as is: a {acc.role === "seller" ? "seller (under 10% in both)" : "buyer/bubble team"}.</>
+                  ) : simForPartner?.asIs.talent != null ? (
+                    <>The talent projection puts {partnerName} at {pct(simForPartner.asIs.talent, 0)} playoff odds as is, but the notebook calls a
+                      team a seller only when it's under 10% in both projections, so seller vs buyer is unconfirmed (simulate with
+                      "Talent + this season's form" to settle it); the buyer/bubble rule is used.</>
+                  ) : (
+                    <>Seller or buyer depends on simulated playoff odds in both projections{live ? ", so run the simulation below with both to know" : ", which this site can't run"}; until then the buyer/bubble rule is used.</>
+                  )}
                   {" "}They value players on all 9 categories.
                 </p>
               </>

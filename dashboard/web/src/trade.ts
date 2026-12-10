@@ -36,19 +36,41 @@ export function sumVec(ps: TradePlayer[], key: "now" | "talent"): number[] {
 
 export const sumRating = (ps: TradePlayer[]) => ps.reduce((t, p) => t + (p.espn_rating ?? 0), 0);
 
-/** Lowest build value first (talent fit; players with no projection last): drop suggestions. */
-export const byBuildValue = (ps: TradePlayer[], cats: Cat[]) =>
-  [...ps].sort((a, b) => (a.talent ? fitVec(a.talent, cats) : Infinity) - (b.talent ? fitVec(b.talent, cats) : Infinity));
+/** How trade_eval's lineups value a player for a team building `cats`: build value + 0.3 × the other
+ *  categories, on talent (League.player's val_targets). The simulation drops by this too. */
+export const lineupValue = (p: TradePlayer, cats: Cat[]) => {
+  const t = fitVec(p.talent, cats);
+  return t + 0.3 * (fitVec(p.talent, CATS) - t);
+};
 
-/** Free agents who have played this season, best 9-cat talent first (trade_eval fills open spots this way). */
+/** Lowest lineup value first (players with no projection last): drop suggestions. */
+export const byLineupValue = (ps: TradePlayer[], cats: Cat[]) =>
+  [...ps].sort((a, b) => (a.talent ? lineupValue(a, cats) : Infinity) - (b.talent ? lineupValue(b, cats) : Infinity));
+
+/** Free agents who have played this season and are signed to an NBA team, best 9-cat talent first
+ *  (trade_eval fills open spots this way). */
 export const bestFreeAgents = (tv: TradeValuesResponse) =>
-  tv.players.filter((p) => p.fantasy_team_id == null && p.talent && p.gp > 0)
+  tv.players.filter((p) => p.fantasy_team_id == null && p.nba_team != null && p.talent && p.gp > 0)
     .sort((a, b) => fitVec(b.talent, CATS) - fitVec(a.talent, CATS));
 
+/** Drops and free-agent pickups a team needs after a trade, on real roster spots (an injured player who
+ *  can't be simulated still fills one). Over the limit: drop down to it, so open spots absorb incoming
+ *  players first. Fewer players than before: refill to the old count. nOut includes chosen drops.
+ *  Same rule as analysis/trade_values.py roster_moves(). */
+export function rosterMoves(nBefore: number, nOut: number, nIn: number, limit: number) {
+  const after = nBefore - nOut + nIn;
+  const drops = Math.max(after - limit, 0);
+  return { drops, pickups: Math.max(nBefore - (after - drops), 0) };
+}
+
 // ---------------------------------------------------------------- partner's acceptance (trade_market.ipynb)
+type Mode = "talent" | "form";
+/** The partner's simulated P(playoffs) as is, and its change with the trade, per simulated projection. */
+export interface PartnerSim { asIs: Partial<Record<Mode, number>>; change: Partial<Record<Mode, number>> }
+
 export interface Acceptance {
   role: "seller" | "buyer";
-  roleKnown: boolean;                 // false: no simulation, buyer/bubble rule assumed
+  roleKnown: boolean;                 // true only when both projections were simulated (the notebook's rule)
   now: number;                        // their 9-cat talent value gained (rest of season)
   dyn: number;                        // their 5-year 9-cat VAR gained, 0.85 discount
   espn: number;                       // their ESPN rater gained
@@ -59,16 +81,18 @@ export interface Acceptance {
 
 export function acceptance(
   received: TradePlayer[], sent: TradePlayer[], tv: TradeValuesResponse,
-  sim?: { asIs: number[]; change: number[] } | null,      // partner P(playoffs) as is and change, per simulated mode
+  sim?: PartnerSim | null,
 ): Acceptance {
   const r9 = replacementFor(tv, CATS);
   const now = fitVec(sumVec(received, "talent"), CATS) - fitVec(sumVec(sent, "talent"), CATS);
   const dyn = received.reduce((t, p) => t + varTotal(p, CATS, r9, 5, 0.85), 0)
     - sent.reduce((t, p) => t + varTotal(p, CATS, r9, 5, 0.85), 0);
   const espn = sumRating(received) - sumRating(sent);
-  const roleKnown = !!sim && sim.asIs.length > 0;
-  const role = roleKnown && Math.max(...sim!.asIs) < 0.1 ? "seller" : "buyer";
-  const playoffDrop = roleKnown ? Math.min(...sim!.change) : null;
+  // seller: under 10% playoff odds in BOTH projections; with one projection the call is unconfirmed (buyer rule)
+  const roleKnown = sim?.asIs.talent != null && sim?.asIs.form != null;
+  const role = roleKnown && Math.max(sim!.asIs.talent!, sim!.asIs.form!) < 0.1 ? "seller" : "buyer";
+  const changes = Object.values(sim?.change ?? {}).filter((v): v is number => v != null);
+  const playoffDrop = changes.length ? Math.min(...changes) : null;
   const f = (v: number) => `${v >= 0 ? "+" : "−"}${Math.abs(v).toFixed(2)}`;
   const reasons: { ok: boolean; text: string }[] = [];
   if (role === "seller") {

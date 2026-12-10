@@ -119,3 +119,39 @@ def test_trade_names_and_sim_request_validation():
         app.TradeSim(partner=1, give=[], get=[21])                      # each side needs a player
     with pytest.raises(Exception):
         app.TradeSim(partner=1, give=[11], get=[21], sims=10_000)
+
+
+def test_check_trade_ids():
+    players = [{"espn_player_id": i, "fantasy_team_id": 4} for i in range(1, 19)] + \
+              [{"espn_player_id": 100 + i, "fantasy_team_id": 7} for i in range(16)]
+    ok = app.TradeSim(team=4, partner=7, give=[1], get=[100, 101], drop=[2])
+    app.check_trade_ids(players, ok, 18)
+    for bad in (app.TradeSim(team=4, partner=7, give=[100], get=[101]),                 # give from their roster
+                app.TradeSim(team=4, partner=7, give=[1], get=[2]),                     # get from mine
+                app.TradeSim(team=4, partner=7, give=[1], get=[100], drop=[2]),         # 1-for-1 needs no drop
+                app.TradeSim(team=4, partner=7, give=[1], get=[100, 101], drop=[1])):   # give and drop the same
+        with pytest.raises(app.HTTPException) as e:
+            app.check_trade_ids(players, bad, 18)
+        assert e.value.status_code == 400
+    with pytest.raises(Exception):
+        app.TradeSim(partner=7, give=[1], get=[100], sims=600)                          # capped at 500
+
+
+def test_static_export_writes_trade_values_error_instead_of_failing():
+    spec2 = importlib.util.spec_from_file_location("export_static2", ROOT / "dashboard" / "export_static.py")
+    ex = importlib.util.module_from_spec(spec2)
+    spec2.loader.exec_module(ex)
+
+    class FakeApp:
+        HTTPException = app.HTTPException
+
+        def __init__(self, exc):
+            self.exc = exc
+
+        def get_trade_values(self, team):
+            raise self.exc
+
+    msg = "The ages cache needs a refresh: run trade_eval.py --refresh-ages"
+    assert ex.trade_values_or_error(FakeApp(app.HTTPException(409, msg)), 4) == {"__error": msg}
+    out = ex.trade_values_or_error(FakeApp(ModuleNotFoundError("nba_api")), 4)
+    assert "ModuleNotFoundError" in out["__error"]

@@ -195,6 +195,7 @@ export interface TradeValuesResponse {
   roster_as_of: string | null;
   games_through: string | null;
   ages_missing: number;
+  roster_limit: number | null;         // roster spots per team (ESPN lineup slots incl. bench and IR)
   pool: number[][];                    // every player with 5+ games this season: z by category
   players: TradePlayer[];
 }

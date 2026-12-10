@@ -109,3 +109,90 @@ def test_team_cat_results_orients_each_matchup():
     assert (r[:, 0, :6] == 1).all() and (r[:, 0, 6] == -1).all()                 # more TO loses
     assert (r[:, 1, :6] == -1).all() and (r[:, 1, 6] == 1).all()
     assert (r[..., 7:] == 0).all()                                               # same FG% / FT% ties
+
+
+# ---------------------------------------------------------------- roster spots (real rosters, league limit)
+def test_roster_limit_sums_every_lineup_slot():
+    league = {"settings": {"rosterSettings": {"lineupSlotCounts": {"0": 1, "1": 1, "2": 1, "3": 1, "4": 1, "5": 0,
+                                                                   "11": 2, "12": 9, "13": 2}}}}
+    assert tv.roster_limit(league) == 18
+
+
+def test_roster_moves_counts_real_spots():
+    assert tv.roster_moves(18, 1, 1, 18) == (0, 0)      # 1-for-1 (even if the one sent can't be simulated)
+    assert tv.roster_moves(18, 1, 2, 18) == (1, 0)      # full roster takes back one more: one drop
+    assert tv.roster_moves(16, 1, 2, 18) == (0, 0)      # open spots absorb the extra player
+    assert tv.roster_moves(17, 1, 3, 18) == (1, 0)      # one open spot, two extra players
+    assert tv.roster_moves(18, 2, 1, 18) == (0, 1)      # sends more: refill to the old count
+    assert tv.roster_moves(16, 2, 1, 18) == (0, 1)      # refill to 16, not to the limit
+    assert tv.roster_moves(18, 2, 2, 18) == (0, 0)      # 1-for-2 with the chosen drop in n_out: full, no refill
+
+
+class StubLeague:
+    """Enough of trade_eval.League for simulate_trade: team 4 (mine) has 18 players, one of whom ('Hurt')
+    the simulation can't use; team 7 has 16."""
+    my_team, cur_mp, n_reg = 4, 1, 1
+    schedule = {1: [(4, 7)]}
+    names = {4: "Me", 7: "Them"}
+
+    def __init__(self):
+        mine = [f"M{i}" for i in range(17)] + ["Hurt"]
+        theirs = [f"T{i}" for i in range(16)]
+        self.rosters = pd.DataFrame({"team_id": [4] * 18 + [7] * 16, "player_name": mine + theirs})
+        self.skipped = []
+
+    def player(self, r, form_only, my_targets):
+        if r.player_name == "Hurt":
+            self.skipped.append(("Hurt", "no games this season"))
+            return None
+        v = float(r.player_name[1:])
+        return {"name": r.player_name, "val": v, "val_targets": v}
+
+    def inputs(self, form_only):
+        return {t: {p["name"]: p for p in (self.player(r, form_only, t == 4) for _, r in g.iterrows()) if p}
+                for t, g in self.rosters.groupby("team_id")}
+
+    def free_agents(self, form_only, exclude=()):
+        return [{"name": f"FA{i}", "val": 0.0, "val_targets": 0.0} for i in range(5)]
+
+    def sim_team(self, team, players, sims):
+        return np.zeros((sims, 1, len(te.LINE))), {}
+
+    def season_results(self, T, sims):
+        return {}
+
+    def summary(self, res, team):
+        return {"P(playoffs)": 0.5, "P(title)": 0.1, "final_wins": 8.0}
+
+
+def test_simulate_trade_uses_real_roster_spots():
+    run = lambda give, get, drops=(): tv.simulate_trade(StubLeague(), give, get, 7, list(drops), 2)["talent"]
+    r = run(["Hurt"], ["T5"])                           # give away a player the sim skips: still 1-for-1
+    assert r["dropped"] == {"me": [], "partner": []} and r["added"] == {"me": [], "partner": []}
+    assert r["left_out"] == ["Hurt (no games this season)"]
+    r = run(["M3"], ["T5", "T6"])                       # full roster takes back two for one: lowest value goes
+    assert r["dropped"]["me"] == ["M0"] and r["added"]["me"] == []
+    assert r["dropped"]["partner"] == [] and r["added"]["partner"] == ["FA0"]   # 16 -> 15: refill to 16
+    r = run(["M3"], ["T5", "T6"], ["M9"])               # my chosen drop instead
+    assert r["dropped"]["me"] == ["M9"] and r["added"]["me"] == []
+    r = run(["M3", "M4"], ["T5"])                       # partner at 16 absorbs two for one: no drop
+    assert r["dropped"]["partner"] == [] and r["added"]["me"] == ["FA0"]
+
+
+# ---------------------------------------------------------------- the ages cache must cover the seasons
+def test_check_ages_cache(tmp_path):
+    f = tmp_path / "ages.csv"
+    pd.DataFrame({"season": [2019, 2026, 2027]}).to_csv(f, index=False)
+    tv.check_ages_cache(2019, 2027, f)                   # covered: no error
+    try:
+        tv.check_ages_cache(2020, 2028, f)               # the rollover: would need stats.nba.com
+    except tv.StaleCache as e:
+        assert "--refresh-ages" in str(e) and "data/nba_player_seasons.csv" in str(e)
+    else:
+        raise AssertionError("expected StaleCache")
+    try:
+        tv.check_ages_cache(2019, 2027, tmp_path / "missing.csv")
+    except tv.StaleCache:
+        pass
+    else:
+        raise AssertionError("expected StaleCache")

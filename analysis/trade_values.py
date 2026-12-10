@@ -17,8 +17,10 @@ earlier seasons. The Team fit pool (/api/zscores) counts DNP rows as games, so i
 these by a hair; the Trade page uses these, to match trade_eval.
 """
 import copy
+from pathlib import Path
 
 import numpy as np
+import pandas as pd
 
 import trade_eval as te
 
@@ -73,7 +75,7 @@ def season_z(m):
     return {int(pid): zvec(r) for pid, (_, r) in zip(Z.PLAYER_ID, Z.iterrows())}
 
 
-def payload(m, players, season, ages_missing=0, games_through=None):
+def payload(m, players, season, ages_missing=0, games_through=None, roster_limit=None):
     """The /api/trade-values body. players: dashboard_trade_players.sql rows (DataFrame).
     pool: every player with 5+ games this season (per-category z, no names), so the page can find
     replacement level (players ranked 157-180) for any set of categories, exactly as trade_eval does."""
@@ -83,15 +85,31 @@ def payload(m, players, season, ages_missing=0, games_through=None):
     return {
         "season": season, "years": [season + k for k in range(YEARS)], "cats": list(UI.values()),
         "pool_size": te.POOL, "roster_as_of": as_of, "games_through": games_through,
-        "ages_missing": int(ages_missing),
+        "ages_missing": int(ages_missing), "roster_limit": roster_limit,
         "pool": list(now.values()),
         "players": [player_entry(m, r, now) for r in rows],
     }
 
 
+class StaleCache(RuntimeError):
+    """data/nba_player_seasons.csv doesn't cover the seasons the Model needs."""
+
+
+def check_ages_cache(first, last, path=None):
+    """Raise StaleCache unless the ages cache covers first..last, so the dashboard never falls through to
+    trade_eval's stats.nba.com fetch (nba_api isn't a dashboard dependency, and CI may be blocked)."""
+    path = Path(path or te.AGES_CSV)
+    seasons = pd.read_csv(path, usecols=["season"]).season if path.exists() else pd.Series(dtype=int)
+    if seasons.empty or seasons.min() > first or seasons.max() < last:
+        have = f"{seasons.min()}-{seasons.max()}" if len(seasons) else "nothing"
+        raise StaleCache(f"The ages cache needs a refresh (it covers {have}, the trade model needs {first}-{last}): "
+                         "run `python analysis/trade_eval.py --refresh-ages ...` and commit data/nba_player_seasons.csv.")
+
+
 def build_model(season, targets=None):
     """trade_eval.Model on fresh season lines (trade_eval.load_player_seasons: this season from
-    core.player_games; never calls stats.nba.com while the cache covers the earlier seasons)."""
+    core.player_games). Raises StaleCache instead of calling stats.nba.com when the cache is behind."""
+    check_ages_cache(season - 8, season)
     m = te.Model(te.load_player_seasons(season - 8, season), season, targets or te.CATS)
     fast_lines(m)
     return m
@@ -123,7 +141,23 @@ def build(season, m=None):
     missing = set(played.astype(int)) - set(m.A[m.A.season == season].PLAYER_ID.astype(int))  # no age: left out
     last = read_sql(f"SELECT max(game_date) AS d FROM core.player_games WHERE season = {int(season)} "
                     "AND season_type = 'Regular Season'").d.iloc[0]
-    return payload(m, players, season, len(missing), games_through=last)
+    league = read_sql(f"SELECT payload FROM raw.espn_league WHERE season = {int(season)}").payload[0]
+    return payload(m, players, season, len(missing), games_through=last, roster_limit=roster_limit(league))
+
+
+def roster_limit(league):
+    """Roster spots per team: every lineup slot in ESPN's settings (starters, bench, IR); 18 in this league."""
+    return int(sum(league["settings"]["rosterSettings"]["lineupSlotCounts"].values()))
+
+
+def roster_moves(n_before, n_out, n_in, limit):
+    """(drops, pickups) a team needs after a trade, counting real roster spots (players the simulation
+    can't use still fill one). Over the limit: drop down to it, so a team with open spots absorbs incoming
+    players first. Fewer players than before: refill to the old count with free agents, as trade_eval does.
+    n_out includes any drops already chosen. Same rule as trade.ts rosterMoves()."""
+    after = n_before - n_out + n_in
+    drops = max(after - limit, 0)
+    return drops, max(n_before - (after - drops), 0)
 
 
 # ---------------------------------------------------------------- rest-of-season simulation (live API only)
@@ -173,15 +207,19 @@ def base_run(L, mode, sims):
     return base, T0, L.season_results(T0, sims), list(L.skipped)
 
 
-def simulate_trade(L, give, get, partner, drops, sims, modes=("talent",), bases=None):
+def simulate_trade(L, give, get, partner, drops, sims, modes=("talent",), bases=None, limit=18):
     """As-is vs the trade for L.my_team and the partner, per mode ('talent' = projected talent, 'form' = this
-    season only). give / get / drops are player names. If a side ends up with more players than before it
-    drops its lowest-value extras (mine: `drops` first); a side with an open spot adds the best free agent,
-    as trade_eval does. Untouched teams reuse identical simulated weeks (common random numbers).
-    bases: optional {(mode, sims): base_run(...)} cache, filled here, so trying another trade for the same
-    team re-simulates only the two teams involved."""
+    season only), following notebooks/trade_market.ipynb's simulate(). give / get / drops are player names.
+    Roster spots are counted on the real rosters (roster_moves, `limit` spots per team): a side pushed over
+    the limit drops its lowest lineup-value simulated players not just received (mine: `drops` first); a side
+    left with fewer players than before adds the best free agents. Untouched teams reuse identical simulated
+    weeks (common random numbers). bases: optional {(mode, sims): base_run(...)} cache, filled here, so
+    trying another trade for the same team re-simulates only the two teams involved."""
     me, out = L.my_team, {}
     bases = {} if bases is None else bases
+    size = L.rosters.groupby("team_id").size()
+    extra_me, fill_me = roster_moves(int(size.get(me, 0)), len(give) + len(drops), len(get), limit)
+    extra_p, fill_p = roster_moves(int(size.get(partner, 0)), len(get), len(give), limit)
     for mode in modes:
         if (mode, sims) not in bases:
             bases[(mode, sims)] = base_run(L, mode, sims)
@@ -189,17 +227,22 @@ def simulate_trade(L, give, get, partner, drops, sims, modes=("talent",), bases=
         L.skipped = list(skipped)
         mine = roster_after(L, base, me, set(give) | set(drops), get, mode, me)
         part = roster_after(L, base, partner, set(get), give, mode, me)
-        dropped = {me: [d for d in drops if d in base[me]], partner: []}
-        for t, ros, keep in ((me, mine, get), (partner, part, give)):
-            while len(ros) > len(base[t]):          # still over: drop the lowest-value player not just traded for
-                d = min((p for p in ros.values() if p["name"] not in keep), key=lambda p: p["val"])["name"]
+        dropped = {me: list(drops), partner: []}
+        for t, ros, keep, n in ((me, mine, get, extra_me), (partner, part, give, extra_p)):
+            for _ in range(n):                      # still over the limit: lowest lineup value not just received
+                cands = [p for p in ros.values() if p["name"] not in keep]
+                if not cands:
+                    break
+                d = min(cands, key=lambda p: p["val"])["name"]
                 ros.pop(d)
                 dropped[t].append(d)
         fas = iter(p for p in L.free_agents(form_only=mode == "form") if p["name"] not in get + give)
         added = {me: [], partner: []}
-        for t, ros in ((me, mine), (partner, part)):
-            while len(ros) < len(base[t]):
-                p = next(fas)
+        for t, ros, n in ((me, mine, fill_me), (partner, part, fill_p)):
+            for _ in range(n):
+                p = next(fas, None)
+                if p is None:
+                    break
                 ros[p["name"]] = p if t != me else {**p, "val": p["val_targets"]}
                 added[t].append(p["name"])
         involved = set(L.rosters[L.rosters.team_id.isin([me, partner])].player_name)
