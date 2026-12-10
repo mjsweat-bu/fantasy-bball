@@ -57,6 +57,18 @@ export const waiversUrl = (team: number, week: number, avail: Record<string, num
 
 export const scheduleUrl = (team: number) => `/api/schedule?team=${team}`;
 export const formUrl = (team: number) => `/api/form?team=${team}`;
+export const playerMapUrl = (team: number) => `/api/player-map?team=${team}`;
+
+/** The page shown (?view=map), kept in the URL next to ?team= so it can be bookmarked. */
+export type View = "start" | "map";
+export const viewFromUrl = (): View => (new URLSearchParams(window.location.search).get("view") === "map" ? "map" : "start");
+
+export function setViewInUrl(view: View) {
+  const url = new URL(window.location.href);
+  if (view === "map") url.searchParams.set("view", "map");
+  else url.searchParams.delete("view");
+  window.history.replaceState(null, "", url);
+}
 
 /** The team in the page URL (?team=7), so each manager can bookmark their own view. */
 export function teamFromUrl(): number | null {

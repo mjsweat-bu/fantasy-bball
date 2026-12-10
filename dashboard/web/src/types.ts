@@ -136,3 +136,32 @@ export interface Day {
   nbaGames: number;
   mine: number;          // my healthy players with a game
 }
+
+/** /api/player-map: every player this season (league-wide), per-game lines by window. */
+export type MapWindowKey = "career" | "season" | "last15" | "last5" | "last3";
+
+export interface MapLine {
+  gp: number;
+  min: number | null;
+  pts: number | null; reb: number | null; ast: number | null; fg3m: number | null;
+  stl: number | null; blk: number | null; tov: number | null;
+  fg_pct: number | null;       // summed makes / summed attempts over the window
+  ft_pct: number | null;
+}
+
+export interface MapPlayer {
+  nba_player_id: number;
+  espn_player_id: number | null;
+  player_name: string;
+  nba_team: string | null;
+  positions: string[];          // ESPN eligibility, of PG SG SF PF C
+  fantasy_team_id: number | null;   // null = free agent
+  stats: Partial<Record<MapWindowKey, MapLine>>;
+}
+
+export interface PlayerMapResponse {
+  season: number;
+  roster_as_of: string | null;
+  windows: { key: MapWindowKey; label: string }[];
+  players: MapPlayer[];
+}

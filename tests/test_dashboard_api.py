@@ -65,3 +65,35 @@ def test_static_export_caches_identical_espn_requests():
     d = c.league_get(params={"view": ["mTeam"], "scoringPeriodId": 53})
     assert a is b and a != d and len(calls) == 2
     assert c.season == 2027                                                 # other attributes pass through
+
+
+def test_player_map_sql_has_params_and_windows():
+    sql = (ROOT / "sql" / "analysis" / "dashboard_player_map.sql").read_text()
+    assert "params AS (\n    SELECT 2027 AS season\n)" in sql            # read_query can swap the season in
+    assert "season_type = 'Regular Season'" in sql
+    for win in ("career", "season", "last15", "last5", "last3"):
+        assert f"'{win}'" in sql
+    assert [k for k, _ in app.MAP_WINDOWS] == ["career", "season", "last15", "last5", "last3"]
+
+
+def test_player_map_payload_nests_windows_per_player():
+    import pandas as pd
+    stats = dict(min=30.0, pts=20.123, reb=5.0, ast=4.0, fg3m=2.0, stl=1.0, blk=0.5, tov=2.0,
+                 fg_pct=0.512345, ft_pct=float("nan"))
+    df = pd.DataFrame([
+        dict(nba_player_id=1, espn_player_id=11.0, player_name="A", nba_team="BOS", positions="PG,SG",
+             fantasy_team_id=4.0, roster_as_of=pd.Timestamp("2026-12-10T03:00Z"), win="career", gp=100, **stats),
+        dict(nba_player_id=1, espn_player_id=11.0, player_name="A", nba_team="BOS", positions="PG,SG",
+             fantasy_team_id=4.0, roster_as_of=pd.Timestamp("2026-12-10T03:00Z"), win="last3", gp=3, **stats),
+        dict(nba_player_id=2, espn_player_id=float("nan"), player_name="B", nba_team="PHI", positions="",
+             fantasy_team_id=float("nan"), roster_as_of=pd.Timestamp("2026-12-10T03:00Z"), win="season", gp=7, **stats),
+    ])
+    out = app.player_map_payload(df, season=2027)
+    assert out["season"] == 2027 and out["roster_as_of"].startswith("2026-12-10T03:00")
+    assert [w["label"] for w in out["windows"]][0] == "Since 2021-22"
+    a, b = out["players"]
+    assert a["positions"] == ["PG", "SG"] and a["fantasy_team_id"] == 4 and a["espn_player_id"] == 11
+    assert set(a["stats"]) == {"career", "last3"} and a["stats"]["career"]["gp"] == 100
+    assert a["stats"]["last3"]["pts"] == 20.12 and a["stats"]["last3"]["fg_pct"] == 0.5123
+    assert a["stats"]["last3"]["ft_pct"] is None                        # no free throws: no FT%
+    assert b["positions"] == [] and b["fantasy_team_id"] is None and b["espn_player_id"] is None   # free agent

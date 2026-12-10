@@ -2,7 +2,7 @@ import { useMemo, useState } from "react";
 import type { Cat, FormRow } from "../types";
 import { CATS } from "../types";
 import { STATUS_SHORT, monthDay } from "../format";
-import { MY_BUILD, fitOf, gameZ, meanZ, rankOf, type ZScores } from "../zfit";
+import { MY_BUILD, fitOf, gameZ, meanZ, rankOf, toggleCat, type ZScores } from "../zfit";
 import { Sparkline } from "./Sparkline";
 
 const WATCH_MARGIN = 1.5;   // fit within this of replacement level = watch
@@ -68,8 +68,8 @@ export function TeamFit({ rows, z, cats, onCats, repl, isMyTeam, onFocus }: Prop
   const drops = players.filter((p) => p.v.key === "drop");
   const watch = players.filter((p) => p.v.key === "watch");
   const toggle = (c: Cat) => {
-    const next = cats.includes(c) ? cats.filter((x) => x !== c) : CATS.filter((x) => x === c || cats.includes(x));
-    if (next.length) onCats(next);
+    const next = toggleCat(cats, c);
+    if (next !== cats) onCats(next);
   };
   const same = (a: Cat[], b: Cat[]) => a.length === b.length && a.every((c) => b.includes(c));
 
