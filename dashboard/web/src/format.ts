@@ -37,3 +37,17 @@ export const STATUS_SHORT: Record<string, string> = {
   INJURY_RESERVE: "IR",
   SUSPENSION: "SUSP",
 };
+
+/** 2027 -> "2026-27": seasons are named by the year they end. */
+export const seasonLabel = (s: number) => `${s - 1}-${String(s).slice(2)}`;
+
+/** "12-5" or "12-5-1" (ties only when there are some). */
+export const wlt = (w: number | null | undefined, l: number | null | undefined, t?: number | null) =>
+  w == null || l == null ? "–" : `${w}-${l}${t ? `-${t}` : ""}`;
+
+/** +1.4 / −0.6 with a real minus sign. */
+export const signed = (x: number | null | undefined, digits = 1) =>
+  x == null ? "–" : `${x >= 0 ? "+" : "−"}${Math.abs(x).toFixed(digits)}`;
+
+/** .623 style win share. */
+export const winPct = (x: number | null | undefined) => (x == null ? "–" : x.toFixed(3).replace(/^0/, ""));

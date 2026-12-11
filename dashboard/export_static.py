@@ -4,7 +4,7 @@ game days, waivers, schedule, game logs and the team-fit pool, as plain JSON fil
     .venv/bin/python dashboard/export_static.py --out /tmp/fbb-plain [--days 8] [--sims 4000] [--workers 4]
 
 The files are the same JSON the API returns, named after the request:
-    teams.json, zscores.json, player_map.json, trade_values.json (league-wide), schedule_<team>.json, form_<team>.json,
+    teams.json, zscores.json, player_map.json, trade_values.json, league.json (league-wide), schedule_<team>.json, form_<team>.json,
     lineup_<team>_<YYYY-MM-DD>.json, waivers_<team>_<week>.json, meta.json
 A day with nothing to decide (no games left, all tipped off) is written as {"__error": "..."}.
 
@@ -102,6 +102,14 @@ def trade_values_or_error(app, team):
         return {"__error": f"couldn't compute the trade values ({type(e).__name__}: {e})"}
 
 
+def league_or_error(app, team):
+    """The League page's payload, or {"__error": ...} (shown on the page) so the rest of the export goes on."""
+    try:
+        return app.get_league(team=team)
+    except Exception as e:
+        return {"__error": f"couldn't build the league page ({type(e).__name__}: {e})"}
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--out", type=Path, required=True, help="folder for the plain JSON (not published)")
@@ -123,6 +131,7 @@ def main(argv=None):
     write("zscores.json", app.get_zscores())
     write("player_map.json", app.get_player_map(team=teams_resp["default"]))   # the same for every team
     write("trade_values.json", trade_values_or_error(app, teams_resp["default"]))   # likewise; no simulation
+    write("league.json", league_or_error(app, teams_resp["default"]))               # likewise
     schedule = None
     for t in teams:
         rows = app.get_schedule(days=14, team=t)

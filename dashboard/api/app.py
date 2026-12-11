@@ -17,6 +17,9 @@ Endpoints (JSON; all GET but the two POSTs at the end). Every GET but /api/teams
     /api/trade-values                                      analysis/trade_values.py build(): every rostered player's
                                                            (and played free agent's) value now, talent and 5-year
                                                            projection by category, ESPN rater (league-wide, like player-map)
+    /api/league                                            analysis/league_state.py build(): the League page, standings,
+                                                           luck, all-time records by manager, head-to-head, records book,
+                                                           activity, bench losses (sql/analysis/league_*.sql; league-wide)
     POST /api/trade-sim                                    analysis/trade_values.py simulate_trade(): rest-of-season
                                                            league simulation, as is vs a trade (live app only)
     POST /api/refresh-cache                                forget cached results
@@ -446,6 +449,19 @@ def post_trade_sim(req: TradeSim):
                       "seconds": time.time() - t0, "weeks": [L.week_ids[0], L.n_reg], "note": L.note,
                       "give": give, "get": get, "drop": drop, "modes": out})
     return cached(key, run)
+
+
+# ---------------------------------------------------------------- league
+@app.get("/api/league")
+def get_league(team: int = TEAM_ID):
+    """The League page ("state of the league"): this week's matchups with category scores, standings with
+    all-play luck and category strength, all-time records by manager (managers, not teams, carry across seasons),
+    head-to-head, the records book, moves and trades, and weeks lost to the bench. analysis/league_state.py on
+    sql/analysis/league_*.sql. League-wide: the page highlights the selected team itself, so ?team= is only
+    checked and the static site needs one file (league.json)."""
+    import league_state                                   # analysis/league_state.py
+    check_team(team)
+    return cached(("league",), lambda: clean(league_state.build(SEASON)))
 
 
 @app.post("/api/refresh-cache")

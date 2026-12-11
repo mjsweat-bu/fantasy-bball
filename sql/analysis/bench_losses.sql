@@ -25,7 +25,8 @@ bench AS (
                ORDER BY (coalesce((d.stats->>'PTS')::numeric, 0) + coalesce((d.stats->>'REB')::numeric, 0)
                        + coalesce((d.stats->>'AST')::numeric, 0) + coalesce((d.stats->>'3PM')::numeric, 0)
                        + coalesce((d.stats->>'STL')::numeric, 0) + coalesce((d.stats->>'BLK')::numeric, 0)
-                       - coalesce((d.stats->>'TO')::numeric, 0)) DESC) AS rk
+                       - coalesce((d.stats->>'TO')::numeric, 0)) DESC,
+                        d.player_id) AS rk        -- ties at the cutoff: lowest player id, so runs agree
     FROM days d
     WHERE d.lineup_slot = 'BE' AND d.played AND d.open_slots > 0
 ),

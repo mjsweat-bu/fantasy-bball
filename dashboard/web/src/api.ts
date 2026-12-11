@@ -76,12 +76,13 @@ export const scheduleUrl = (team: number) => `/api/schedule?team=${team}`;
 export const formUrl = (team: number) => `/api/form?team=${team}`;
 export const playerMapUrl = (team: number) => `/api/player-map?team=${team}`;
 export const tradeValuesUrl = (team: number) => `/api/trade-values?team=${team}`;
+export const leagueUrl = (team: number) => `/api/league?team=${team}`;
 
-/** The page shown (?view=map / ?view=trade), kept in the URL next to ?team= so it can be bookmarked. */
-export type View = "start" | "map" | "trade";
+/** The page shown (?view=map / ?view=trade / ?view=league), kept in the URL next to ?team= so it can be bookmarked. */
+export type View = "start" | "map" | "trade" | "league";
 export const viewFromUrl = (): View => {
   const v = new URLSearchParams(window.location.search).get("view");
-  return v === "map" || v === "trade" ? v : "start";
+  return v === "map" || v === "trade" || v === "league" ? v : "start";
 };
 
 export function setViewInUrl(view: View) {

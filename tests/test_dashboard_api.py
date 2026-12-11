@@ -155,3 +155,47 @@ def test_static_export_writes_trade_values_error_instead_of_failing():
     assert ex.trade_values_or_error(FakeApp(app.HTTPException(409, msg)), 4) == {"__error": msg}
     out = ex.trade_values_or_error(FakeApp(ModuleNotFoundError("nba_api")), 4)
     assert "ModuleNotFoundError" in out["__error"]
+
+
+def test_league_endpoint_checks_team_caches_and_is_json_safe(monkeypatch):
+    import pandas as pd
+    sys.path.insert(0, str(ROOT / "analysis"))
+    import league_state
+    calls = []
+
+    def fake_build(season):
+        calls.append(season)
+        return {"season": season, "as_of": pd.Timestamp("2026-12-10T03:00Z"), "managers": [{"team_name": "X", "luck": np.float64("nan")}]}
+    monkeypatch.setattr(league_state, "build", fake_build)
+    monkeypatch.setattr(app, "league_teams", lambda: [{"team_id": 4}])
+    app._cache.clear()
+    out = app.get_league(team=4)
+    assert app.get_league(team=4) is out and calls == [app.SEASON]     # one build per 5 minutes, any team
+    assert out["as_of"].startswith("2026-12-10T03:00") and out["managers"][0]["luck"] is None
+    with pytest.raises(app.HTTPException):
+        app.get_league(team=99)
+    app._cache.clear()
+
+
+def test_static_export_writes_league_error_instead_of_failing():
+    spec2 = importlib.util.spec_from_file_location("export_static3", ROOT / "dashboard" / "export_static.py")
+    ex = importlib.util.module_from_spec(spec2)
+    spec2.loader.exec_module(ex)
+
+    class FakeApp:
+        def get_league(self, team):
+            raise RuntimeError("database asleep")
+
+    assert ex.league_or_error(FakeApp(), 4) == {"__error": "couldn't build the league page (RuntimeError: database asleep)"}
+
+
+def test_site_leak_check_would_catch_a_plain_league_file():
+    """dashboard-site.yml greps the published data for these keys; an unencrypted league.json must match."""
+    import json
+    import re
+    sys.path.insert(0, str(ROOT / "tests"))
+    import test_league_state as t
+    wf = (ROOT / ".github" / "workflows" / "dashboard-site.yml").read_text()
+    pattern = re.search(r"grep -l -E '([^']+)'", wf).group(1)
+    plain = json.dumps(app.clean(t.ls.payload(t.seasons(), t.teams(), t.matchups(), t.cats(), t.bench(), 2026)))
+    assert re.search(pattern, plain)
