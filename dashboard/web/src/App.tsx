@@ -69,7 +69,7 @@ function daysFrom(rows: ScheduleRow[]): Day[] {
 }
 
 export default function App() {
-  // which page: start/sit (default) or the player map (?view=map)
+  // which page: start/sit (default), the player map (?view=map), trade (?view=trade) or the league (?view=league)
   const [view, setView] = useState<View>(viewFromUrl);
   useEffect(() => setViewInUrl(view), [view]);
   const [mapData, setMapData] = useState<PlayerMapResponse | null>(null);

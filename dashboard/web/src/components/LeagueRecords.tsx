@@ -108,7 +108,8 @@ export function LeagueRecords({ data, mgrs, me }: { data: LeagueResponse; mgrs: 
         </table>
       </div>
       <p className="muted small">Single weeks: regular-season 7-day weeks only, so the short opening week and two-week weeks
-        don't count. TO is the most turnovers in a week: the record nobody wants. Team names are the ones used that season.</p>
+        don't count. TO is the most turnovers in a week: the record nobody wants. Streaks count every game played across
+        seasons, consolation games included; games with no stats are skipped. Team names are the ones used that season.</p>
     </section>
   );
 }

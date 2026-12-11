@@ -95,10 +95,10 @@ def owners():
     return o
 
 
-def games():
+def games(m=None):
     o = owners()
     seeds = {(r.season, r.team_id): r.playoff_seed for r in o.itertuples()}
-    return ls.team_games(ls.classify(matchups(), seasons(), seeds), o)
+    return ls.team_games(ls.classify(matchups() if m is None else m, seasons(), seeds), o)
 
 
 # ---------------------------------------------------------------- managers
@@ -139,6 +139,18 @@ def test_classify_byes_voids_bracket_and_live_weeks():
     assert c.loc[(2026, 5), "status"] == "live"
 
 
+def test_bracket_tie_knocks_out_the_worse_seed():
+    s = pd.DataFrame([{"season": 2030, "scoring_type": "H2H_MOST_CATEGORIES", "num_teams": 4, "regular_season_matchups": 1,
+                       "playoff_teams": 4, "current_matchup_period": 3, "fetched_at": None}])
+    rows = [(2030, 1, 2, True, 1, 4, 0, 0, 4, 4, 1, "TIE", 7), (2030, 2, 2, True, 2, 3, 0, 0, 5, 4, 0, "HOME", 7),
+            (2030, 3, 3, True, 4, 2, 0, 0, 5, 4, 0, "HOME", 7), (2030, 4, 3, True, 1, 3, 0, 0, 5, 4, 0, "HOME", 7)]
+    seeds = {(2030, t): t for t in range(1, 5)}
+    c = ls.classify(pd.DataFrame(rows, columns=MATCH_COLS), s, seeds).set_index("matchup_id").stage
+    assert c[1] == "playoff" and c[2] == "playoff"
+    assert c[3] == "consolation"                          # seed 4 tied seed 1 and is out
+    assert c[4] == "consolation"                          # seed 3 lost
+
+
 def test_bracket_knocks_out_playoff_losers():
     """6 seeds, 1 and 2 on byes; a round-1 loser's next playoff-week game is consolation."""
     s = pd.DataFrame([{"season": 2030, "scoring_type": "H2H_MOST_CATEGORIES", "num_teams": 8, "regular_season_matchups": 1,
@@ -173,13 +185,6 @@ def test_week_totals_sum_makes_and_attempts():
     assert math.isnan(w.loc[(4, 1), "FG%"])                 # no attempts: no percentage
 
 
-def test_compare_inverts_turnovers_and_ties_equal_or_missing():
-    a = {"PTS": 10, "REB": 5, "AST": 1, "3PM": 1, "STL": 1, "BLK": 1, "TO": 3, "FG%": 0.5, "FT%": None}
-    b = {"PTS": 9, "REB": 6, "AST": 1, "3PM": 1, "STL": 1, "BLK": 1, "TO": 4, "FG%": 0.4, "FT%": 0.8}
-    assert ls.compare(a, b) == (3, 1, 5)                    # PTS, TO (fewer), FG%; lost REB; 4 equal + FT% missing
-    assert ls.compare(b, a) == (1, 3, 5)
-
-
 def test_all_play_record_per_week():
     w = ls.week_totals(cats())
     ap = ls.all_play(w[w.matchup_period == 1]).set_index("team_id")
@@ -191,11 +196,36 @@ def test_all_play_record_per_week():
     assert ls.all_play(w.iloc[0:0]).empty
 
 
-def test_luck_is_actual_minus_all_play_expected():
-    g, w = games(), ls.week_totals(cats())
-    lk = ls.luck(g, ls.all_play(w))
-    one = lk[(lk.team_id == 1) & (lk.matchup_period == 1)].iloc[0]
-    assert one.actual == 0.0 and one.expected == pytest.approx((one.ap_w + 0.5 * one.ap_t) / 3)
+def test_all_play_fewer_turnovers_wins():
+    w = ls.week_totals(pd.DataFrame([cat_row(2026, 1, 1, 1, 100, to=10), cat_row(2026, 1, 1, 2, 100, to=20)]))
+    ap = ls.all_play(w).set_index("team_id")
+    assert ap.loc[1, ["ap_w", "ap_l", "ap_t"]].tolist() == [1, 0, 0]       # identical but for TO: fewer wins
+    assert ap.loc[2, ["ap_w", "ap_l", "ap_t"]].tolist() == [0, 1, 0]
+
+
+def test_luck_hand_worked_and_regular_season_only():
+    g, ap = games(), ls.all_play(ls.week_totals(cats()))
+    lk = ls.luck(g, ap)
+    by = (lk.actual - lk.expected).groupby(lk.team_id).sum()
+    # Cid (team 1), week 1: lost to Ann, but his totals beat Bo's and lost to Ann's and Fay's: 0 - 1/3.
+    # Week 2 was void, so that's all.
+    assert by[1] == pytest.approx(-1 / 3)
+    # Ann (team 3), week 1: won, 2 of 3 all-play (beat Cid and Bo, lost to Fay): 1 - 2/3.
+    # Week 2: only Bo also had stats; she lost to him in the game and in all-play: 0 - 0.
+    assert by[3] == pytest.approx(1 / 3)
+    po = g.copy()
+    po.loc[(po.season == 2026) & (po.matchup_period == 1), "stage"] = "playoff"
+    assert ls.luck(po, ap).query("matchup_period == 1").empty            # playoff weeks don't count
+
+
+def test_strength_sums_makes_and_attempts_over_weeks():
+    w = ls.week_totals(pd.DataFrame([
+        cat_row(2026, 1, 1, 1, 100, fgm=40, fga=90, ftm=15, fta=20), cat_row(2026, 2, 2, 1, 100, fgm=10, fga=10, ftm=1, fta=10),
+        cat_row(2026, 1, 1, 2, 100, fgm=49, fga=100, ftm=10, fta=20), cat_row(2026, 2, 2, 2, 100, fgm=49, fga=100, ftm=10, fta=20)]))
+    s = ls.strength(w).set_index("team_id")
+    assert s.loc[1, "FG%"] == pytest.approx(50 / 100)          # not the mean of .444 and 1.000
+    assert s.loc[1, "FT%"] == pytest.approx(16 / 30)           # not the mean of .750 and .100
+    assert s.loc[1, "rank_FG%"] == 1 and s.loc[1, "rank_FT%"] == 1 and s.loc[1, "weeks"] == 2
 
 
 def test_strength_ranks_turnovers_low_first():
@@ -229,13 +259,46 @@ def test_head_to_head_by_manager_across_team_ids():
     assert (back["a"], back["w"], back["l"], back["cat_w"], back["last"]["result"], back["last"]["score"]) == (3, 0, 2, 3, "L", "3-6")
 
 
-def test_streak_records_span_seasons():
-    s = ls.streak_records(games())
+def test_streak_records_count_every_game_played_across_seasons():
+    s = ls.streak_records(games(), current_managers={1, 2, 3, 5})
     ann = [x for x in s["win"] if x["manager"] == 1][0]
     assert ann["length"] == 2 and ann["to"] == {"season": 2025, "week": 2}      # the 2025 final loss ends it
     cid = [x for x in s["loss"] if x["manager"] == 3][0]
-    assert cid["length"] == 3 and cid["active"]           # consolation and the void week neither break nor extend it
+    assert cid["length"] == 4 and cid["active"]           # the consolation loss counts; the void week is skipped
     assert cid["from"] == {"season": 2025, "week": 1} and cid["to"] == {"season": 2026, "week": 1}
+
+
+def test_streak_active_only_for_managers_still_in_the_league():
+    every = ls.streak_records(games(), current_managers={1, 2, 3, 5}, top=50)["win"]
+    dee = [x for x in every if x["manager"] == 4 and x["to"] == {"season": 2025, "week": 3}][0]
+    assert not dee["active"]                              # won his last game, but left after 2025
+    every = ls.streak_records(games(), current_managers=None, top=50)["win"]
+    assert [x for x in every if x["manager"] == 4 and x["to"]["week"] == 3][0]["active"]
+
+
+def test_week_highs_use_7_day_weeks_only():
+    m = matchups()
+    m.loc[(m.season == 2026) & (m.matchup_period == 1), "days"] = 14    # week 1 had Fay's 600 points
+    hi = ls.week_highs(games(m), ls.week_totals(cats()))
+    assert hi["PTS"][0]["value"] == 501 and {x["week"] for x in hi["PTS"]} == {2}
+
+
+def test_closest_counts_fewer_turnovers_as_the_win():
+    g = pd.DataFrame([{"counts": True, "result": "W", "cat_w": 5, "cat_l": 4, "cat_t": 0, "season": 2026, "matchup_id": 1,
+                       "matchup_period": 3, "stage": "regular", "team_id": 1, "opp_id": 2, "manager": 1, "opp_manager": 2,
+                       "team_name": "A", "opp_team_name": "B", "pts": 0, "opp_pts": 0}])
+    a = {"PTS": 500, "REB": 40, "AST": 30, "3PM": 10, "STL": 8, "BLK": 5, "TO": 50, "FG%": 0.48, "FT%": 0.80}
+    b = {"PTS": 400, "REB": 50, "AST": 20, "3PM": 12, "STL": 9, "BLK": 6, "TO": 51, "FG%": 0.47, "FT%": 0.70}
+    w = pd.DataFrame([{"season": 2026, "matchup_id": 1, "team_id": 1, **a}, {"season": 2026, "matchup_id": 1, "team_id": 2, **b}])
+    c = ls.closest(g, w)
+    assert len(c) == 1 and c[0]["cat"] == "TO" and c[0]["winner_value"] == 50    # 1 of 51 beats FG% .01 of .48
+
+
+def test_bench_losses_include_consolation_games():
+    b = pd.DataFrame([{"season": 2025, "matchup_id": 6, "matchup_period": 3, "team_id": 3, "opponent_id": 2, "result": "L",
+                       "games_left_on_bench": 3, "wins_with_bench": 5, "losses_with_bench": 4}])
+    out = {r["manager"]: r for r in ls.bench_summary(b, games(), 2026)["managers"]}
+    assert out[3]["weeks_lost"] == 1 and out[3]["games_left"] == 3            # Cid's consolation loss
 
 
 # ---------------------------------------------------------------- payload
@@ -284,6 +347,7 @@ def test_payload_shape():
     assert (ann["cat_w"], ann["cat_l"], ann["streak"]) == (10, 8, "L1")
     assert ann["ranks"]["PTS"] in (1, 2) and set(ann["cats"]) == set(ls.CATS)
     assert st[3]["ranks"] is not None                                   # Cid played week 1
+    assert st[3]["luck"] == -0.33 and ann["luck"] == 0.33               # see test_luck_hand_worked...
 
     wk = p["this_week"]
     assert len(wk["matchups"]) == 2 and not wk["playoffs"]
@@ -328,3 +392,16 @@ def test_payload_with_an_ownerless_team():
     ghost = [m for m in p["managers"] if m["name"] == "Fay Play"]
     assert len(ghost) == 1 and ghost[0]["team_id"] == 4 and ghost[0]["active"]
     assert {r["manager"] for r in p["all_time"]} == {m["id"] for m in p["managers"]}
+
+
+def test_unplayed_playoffs_count_the_title_only():
+    """A season whose playoff games were all void (2020's shutdown): ESPN's ranks follow the seeds, so the title is
+    kept (flagged on the page) but the season adds nothing to playoffs, finals or best finish."""
+    m = matchups()
+    m.loc[(m.season == 2025) & m.is_playoff, ["home_points", "away_points"]] = 0
+    p = ls.payload(seasons(), teams(), m, cats(), bench(), 2026)
+    assert [s["playoffs_played"] for s in p["seasons"]] == [False, True]
+    at = {r["manager"]: r for r in p["all_time"]}
+    assert at[4]["titles"] == 1 and at[4]["title_seasons"] == [2025]
+    assert (at[4]["finals"], at[4]["playoffs"], at[4]["best_finish"]) == (0, 0, None)
+    assert (at[1]["finals"], at[1]["playoffs"], at[1]["best_finish"]) == (0, 0, None)

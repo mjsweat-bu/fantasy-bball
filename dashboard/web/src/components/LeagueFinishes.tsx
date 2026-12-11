@@ -34,7 +34,7 @@ export function LeagueFinishes({ data, mgrs, me }: { data: LeagueResponse; mgrs:
   }), [data.finishes, seasons]);
   const maxRank = Math.max(...data.seasons.map((s) => s.teams ?? 12));
   const ids = data.managers.map((m) => m.id);
-  const covid = data.seasons.find((s) => s.format === "points" && s.void_games > 0 && s.finished);
+  const unplayed = data.seasons.filter((s) => s.finished && !s.playoffs_played).map((s) => seasonLabel(s.season));
   const lineFor = (id: number) => {
     const isMe = id === me, isFocus = id === focus;
     return {
@@ -83,7 +83,7 @@ export function LeagueFinishes({ data, mgrs, me }: { data: LeagueResponse; mgrs:
         <span className="sw" style={{ background: "var(--series-2)" }} />your team
         {" "}<span className="sw" style={{ background: "var(--series-1)" }} />highlighted
         {" "}· pick a team above to follow it. {seasons[0] && data.seasons[0].teams !== maxRank && `${seasonLabel(seasons[0])} had ${data.seasons[0].teams} teams. `}
-        {covid && `${seasonLabel(covid.season)}: no playoffs (NBA shutdown), final ranks follow the seeds.`}
+        {unplayed.length > 0 && `${unplayed.join(", ")}: no playoffs were played, so the final ranks just follow the seeds.`}
       </p>
     </section>
   );

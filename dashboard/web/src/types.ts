@@ -256,6 +256,7 @@ export interface LeagueSeason {
   playoff_teams: number | null;
   finished: boolean;
   void_games: number;                 // games left out: no stats on either side
+  playoffs_played: boolean;           // false: ESPN's final ranks just follow the seeds (2020); only the title counts
 }
 
 export interface LeagueSide {

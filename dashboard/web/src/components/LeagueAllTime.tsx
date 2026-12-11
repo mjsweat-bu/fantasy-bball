@@ -29,7 +29,7 @@ export function LeagueAllTime({ data, mgrs, me }: { data: LeagueResponse; mgrs: 
     });
   }, [data.all_time, sort, col.asc]);
   const first = data.seasons[0]?.season, last = data.seasons[data.seasons.length - 1]?.season;
-  const covid = data.seasons.find((s) => s.format === "points" && s.void_games > 0 && s.finished);
+  const unplayed = new Set(data.seasons.filter((s) => s.finished && !s.playoffs_played).map((s) => s.season));
   const voids = data.seasons.reduce((t, s) => t + s.void_games, 0);
   const pointsSeasons = data.seasons.filter((s) => s.format === "points").map((s) => seasonLabel(s.season));
   const firstCat = data.seasons.find((s) => s.format === "categories")?.season;
@@ -70,7 +70,7 @@ export function LeagueAllTime({ data, mgrs, me }: { data: LeagueResponse; mgrs: 
                   <td className="num">{r.finals || "–"}</td>
                   <td className="num" title={r.title_seasons.map(seasonLabel).join(", ")}>
                     {r.titles ? <strong>{r.titles}</strong> : "–"}
-                    {r.titles > 0 && <span className="muted small"> ({r.title_seasons.map((s) => `’${String(s).slice(2)}${covid && s === covid.season ? "*" : ""}`).join(", ")})</span>}
+                    {r.titles > 0 && <span className="muted small"> ({r.title_seasons.map((s) => `’${String(s).slice(2)}${unplayed.has(s) ? "*" : ""}`).join(", ")})</span>}
                   </td>
                   <td className="num">{r.best_finish ?? "–"}</td>
                   <td className={`num ${r.luck != null && r.luck >= 2 ? "delta-up" : r.luck != null && r.luck <= -2 ? "delta-down" : ""}`}>{signed(r.luck)}</td>
@@ -84,9 +84,9 @@ export function LeagueAllTime({ data, mgrs, me }: { data: LeagueResponse; mgrs: 
       </div>
       <p className="muted small">
         W-L-T is the regular season of every season{pointsSeasons.length > 0 && ` (${pointsSeasons.join(" and ")} ${pointsSeasons.length > 1 ? "were points leagues" : "was a points league"})`};
-        category numbers start in {firstCat ? seasonLabel(firstCat) : "–"}. Playoffs count winners-bracket games only, not consolation games.
+        category numbers start in {firstCat ? seasonLabel(firstCat) : "–"}. Playoffs count winners-bracket games only, not consolation games; a tied playoff game sends the better seed through.
         {voids > 0 && ` ${voids} games where neither side had any stats are left out.`}
-        {covid && ` * ${seasonLabel(covid.season)}: the playoffs weren't played (NBA shutdown); ESPN's final ranks follow the seeds.`}
+        {unplayed.size > 0 && ` * ${[...unplayed].map(seasonLabel).join(", ")}: no playoffs were played (the NBA shut down), and ESPN's final ranks just follow the seeds. That title counts, marked *, but the season adds nothing to Playoffs, Finals or Best.`}
         {" "}Co-owners share their team's record with its primary owner.
       </p>
     </section>

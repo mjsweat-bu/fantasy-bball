@@ -13,12 +13,15 @@ Rules the numbers follow:
   NBA shut down, scored 0-0, and one 0-0-9 week in 2026) don't, even though ESPN handed out results.
   Regular season and **winners-bracket** playoff games count; consolation games don't. core.matchups has no
   playoff tier for these seasons, so the bracket is rebuilt: the seeded teams (seed <= playoff_teams) start
-  alive and a playoff loss knocks a team out; a playoff-week game between two live teams is a playoff game.
+  alive and a playoff loss knocks a team out (a tie: the worse seed); a playoff-week game between two live teams
+  is a playoff game. That's for W-L records, luck and the playoff record. Streaks and bench losses take every
+  game played, consolation games included (voids still skipped).
 - **Formats.** 2020-21 were points leagues, 2022 on are 9-category: W-L records span every season,
   category numbers (category record, all-play, records book, bench) are 2022 on.
 - FG% and FT% are summed makes over summed attempts. TO is lower-is-better (ranks and comparisons flip).
-- Titles, finals and best finish are ESPN's final_rank (2020's playoffs weren't played: its final ranks
-  follow the seeds, flagged on the page).
+- Titles, finals and best finish are ESPN's final_rank. A season whose playoffs weren't played (2020: every
+  playoff game void) has final ranks that just follow the seeds: its title still counts (flagged on the page),
+  but it adds nothing to playoff appearances, finals or best finish.
 - Weeks are ESPN's matchup periods; "days" is how many fantasy days ESPN put in each (single-week records use
   normal 7-day weeks only, so the short opening week and two-week weeks don't distort them).
 """
@@ -116,9 +119,16 @@ def classify(matchups: pd.DataFrame, seasons: pd.DataFrame, seeds: dict) -> pd.D
                         out.add(a)
                     elif r.winner == "AWAY":
                         out.add(h)
+                    elif r.winner == "TIE":                  # a tie knocks out the worse (higher) seed
+                        out.add(a if _seed(seeds, season, a) > _seed(seeds, season, h) else h)
             alive -= out
     m["stage"] = stage
     return m
+
+
+def _seed(seeds: dict, season, team) -> float:
+    sd = seeds.get((season, team))
+    return float("inf") if sd is None or sd != sd else float(sd)
 
 
 def team_games(m: pd.DataFrame, owners: pd.DataFrame) -> pd.DataFrame:
@@ -156,21 +166,6 @@ def week_totals(cats: pd.DataFrame) -> pd.DataFrame:
     w["FG%"] = w.FGM / w.FGA.where(w.FGA > 0)
     w["FT%"] = w.FTM / w.FTA.where(w.FTA > 0)
     return w
-
-
-def compare(a, b) -> tuple[int, int, int]:
-    """Categories won, lost and tied by a against b (mappings cat -> value; TO lower is better).
-    A missing value on either side is a tie."""
-    w = l = t = 0
-    for c in CATS:
-        x, y = a.get(c), b.get(c)
-        if x is None or y is None or x != x or y != y or abs(x - y) < EPS:
-            t += 1
-        elif (x > y) != (c in LOW):
-            w += 1
-        else:
-            l += 1
-    return w, l, t
 
 
 def all_play(weeks: pd.DataFrame) -> pd.DataFrame:
@@ -359,11 +354,12 @@ def season_cat_records(games: pd.DataFrame, current: int, top=TOP) -> list[dict]
              "t": int(r.t), "weeks": int(r.weeks), "pct": float(r.pct)} for r in s.itertuples()]
 
 
-def streak_records(games: pd.DataFrame, top=5) -> dict:
-    """Longest win and loss streaks (counted games, across seasons), top `top` each, with first and last game
-    and whether the streak is still going."""
+def streak_records(games: pd.DataFrame, current_managers=None, top=5) -> dict:
+    """Longest win and loss streaks over every game played (final and not void: consolation games too), across
+    seasons, top `top` each, with first and last game. `active`: the streak runs through the manager's latest game
+    and the manager has a team this season (current_managers; None = everyone)."""
     found = []
-    for mgr, x in games[games.counts & games.manager.notna()].groupby("manager"):
+    for mgr, x in games[games.status.eq("final") & games.manager.notna()].groupby("manager"):
         x = x.sort_values(["season", "matchup_period"])
         res = list(x.result)
         for kind, n, i, j in runs(res):
@@ -371,7 +367,7 @@ def streak_records(games: pd.DataFrame, top=5) -> dict:
             found.append({"kind": kind, "manager": int(mgr), "length": n,
                           "from": {"season": int(a.season), "week": int(a.matchup_period)},
                           "to": {"season": int(b.season), "week": int(b.matchup_period)},
-                          "active": j == len(res) - 1})
+                          "active": j == len(res) - 1 and (current_managers is None or mgr in current_managers)})
     out = {}
     for kind, key in (("W", "win"), ("L", "loss")):
         k = [f for f in found if f["kind"] == kind]
@@ -384,10 +380,11 @@ def streak_records(games: pd.DataFrame, top=5) -> dict:
 def bench_summary(bench: pd.DataFrame, games: pd.DataFrame, current: int, recent=20) -> dict:
     """league_bench_weeks.sql rows (any seasons) -> per manager weeks lost to the bench (lost, but would have won
     with the bench players who played on days a starter didn't) all-time and this season, plus the `recent` most
-    recent such weeks. Only counted games."""
+    recent such weeks. Every game played counts (final, not void), consolation games too: a game lost is a game
+    lost."""
     if bench.empty:
         return {"managers": [], "weeks": []}
-    keep = games[games.counts][["season", "matchup_id", "team_id", "manager", "opp_manager", "team_name",
+    keep = games[games.status.eq("final")][["season", "matchup_id", "team_id", "manager", "opp_manager", "team_name",
                                 "opp_team_name", "matchup_period", "cat_w", "cat_l", "cat_t", "stage", "pts",
                                 "opp_pts"]]
     b = bench.drop(columns=[c for c in ("matchup_period", "opponent_id") if c in bench]).merge(
@@ -422,6 +419,9 @@ def payload(seasons: pd.DataFrame, teams: pd.DataFrame, matchups: pd.DataFrame, 
 
     m = classify(matchups, seasons, seeds)
     games = team_games(m, owners)
+    # a season whose playoffs weren't played (2020: every playoff game void): ESPN's final ranks just follow the seeds
+    played = set(m[m.stage.eq("playoff") & m.status.eq("final")].season)
+    no_playoffs = {int(x) for x in m[m.is_playoff.fillna(False).astype(bool)].season.unique() if x not in played}
     weeks = week_totals(cats) if not cats.empty else week_totals(pd.DataFrame(columns=["season", "matchup_id", "matchup_period", "team_id"] + COUNTS + ["FGM", "FGA", "FTM", "FTA"]))
     ap = all_play(weeks)
     lk = luck(games, ap)
@@ -453,9 +453,10 @@ def payload(seasons: pd.DataFrame, teams: pd.DataFrame, matchups: pd.DataFrame, 
         reg, po = g[g.stage.eq("regular")], g[g.stage.eq("playoff")]
         cat = reg[reg.season.map(is_cat) & reg.cat_w.notna()]
         done = o[o.season.map(finished)]
-        made = done[[sd == sd and sd is not None and playoff_n.get(int(s)) is not None and sd <= playoff_n[int(s)]
-                     for s, sd in zip(done.season, done.playoff_seed)]]
-        ranks = done.final_rank.dropna()
+        real = done[~done.season.isin(no_playoffs)]          # titles keep every season; the rest skip unplayed playoffs
+        made = real[[sd == sd and sd is not None and playoff_n.get(int(s)) is not None and sd <= playoff_n[int(s)]
+                     for s, sd in zip(real.season, real.playoff_seed)]]
+        ranks = real.final_rank.dropna()
         ml = lk[lk.manager == mgr]
         r = wlt(reg.result)
         all_time.append({
@@ -463,7 +464,7 @@ def payload(seasons: pd.DataFrame, teams: pd.DataFrame, matchups: pd.DataFrame, 
             "playoff": wlt(po.result),
             "cat_w": int(cat.cat_w.sum()), "cat_l": int(cat.cat_l.sum()), "cat_t": int(cat.cat_t.sum()),
             "cat_pct": pct(cat.cat_w.sum(), cat.cat_l.sum(), cat.cat_t.sum()),
-            "playoffs": len(made), "finals": int((ranks <= 2).sum()), "titles": int((ranks == 1).sum()),
+            "playoffs": len(made), "finals": int((ranks <= 2).sum()), "titles": int((done.final_rank == 1).sum()),
             "title_seasons": [int(s) for s, rk in zip(done.season, done.final_rank) if rk == 1],
             "best_finish": _int(ranks.min()) if len(ranks) else None,
             "luck": _num(ml.actual.sum() - ml.expected.sum(), 2) if len(ml) else None,
@@ -538,7 +539,8 @@ def payload(seasons: pd.DataFrame, teams: pd.DataFrame, matchups: pd.DataFrame, 
         "seasons": [{"season": int(r.season), "format": "categories" if r.scoring_type in CAT_FORMATS else "points",
                      "teams": _int(r.num_teams), "regular_weeks": _int(r.regular_season_matchups),
                      "playoff_teams": _int(r.playoff_teams), "finished": finished[int(r.season)],
-                     "void_games": int((void.season == r.season).sum())} for r in seasons.itertuples()],
+                     "void_games": int((void.season == r.season).sum()),
+                     "playoffs_played": int(r.season) not in no_playoffs} for r in seasons.itertuples()],
         "managers": mgrs,
         "this_week": {"week": period, "playoffs": bool(regular_weeks and period and period > regular_weeks),
                       "matchups": cards},
@@ -546,7 +548,7 @@ def payload(seasons: pd.DataFrame, teams: pd.DataFrame, matchups: pd.DataFrame, 
         "all_time": all_time,
         "finishes": finishes,
         "h2h": h2h,
-        "records": {"blowouts": blowouts(games), "closest": closest(games, weeks), "streaks": streak_records(games),
+        "records": {"blowouts": blowouts(games), "closest": closest(games, weeks), "streaks": streak_records(games, set(owners[owners.season == season].manager)),
                     "week_highs": week_highs(games, weeks), "season_cats": season_cat_records(games, season)},
         "bench": bench_summary(bench, games, season),
     }

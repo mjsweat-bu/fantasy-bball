@@ -115,7 +115,8 @@ export function LeagueBench({ data, mgrs, me }: { data: LeagueResponse; mgrs: Mg
             </>
           )}
           <p className="muted small">A loss that would have been a win had the benched players who played filled the slots of
-            starters who didn't, best first. Positions are ignored, so a few of those swaps may not have been legal.</p>
+            starters who didn't, best first. Every game played counts, regular season, playoffs and consolation games alike;
+            games with no stats on either side don't. Positions are ignored, so a few of those swaps may not have been legal.</p>
         </>
       ) : (
         <p className="muted">No finished category weeks yet.</p>

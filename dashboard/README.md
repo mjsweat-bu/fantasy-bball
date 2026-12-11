@@ -137,25 +137,32 @@ The page does trade_eval's arithmetic in the browser on `/api/trade-values` (one
 
 ## League, in detail
 
-One league-wide payload (`/api/league`, ~50 KB, ~11 KB encrypted as `league.json`), built by `analysis/league_state.py`:
+One league-wide payload (`/api/league`, ~51 KB as served, ~11 KB encrypted as `league.json`), built by `analysis/league_state.py`:
 
 - **Managers, not teams.** Team ids and names change between seasons, so each season's team is mapped to its primary owner
   (`core.team_owners.is_primary` → `core.members.display_name`). Co-owners are shown with the team but share its record.
   Managers who left stay in the all-time tables, marked *former*; a team with no owner would get a placeholder of its own.
-- **Which games count.** Regular-season and winners-bracket playoff games. Consolation games don't (the bracket is rebuilt from
-  the seeds, since `core.matchups` has no playoff tier for these seasons), nor byes, nor games where neither side had any
-  stats (2019-20's weeks after the NBA shutdown, scored 0-0, and one 0-0-9 week in 2025-26), though ESPN gave those results.
-  So all-time W-L can differ from adding up ESPN's season records by those games.
+- **Which games count.** Never byes, nor games where neither side had any stats (2019-20's weeks after the NBA shutdown,
+  scored 0-0, and one 0-0-9 week in 2025-26), though ESPN gave those results. So all-time W-L can differ from adding up
+  ESPN's season records by those games.
+  - W-L records, head-to-head, luck and the playoff record: regular-season and winners-bracket playoff games only, not
+    consolation games. The bracket is rebuilt from the seeds (`core.matchups` has no playoff tier for these seasons): the
+    seeded teams start alive, a playoff loss knocks a team out, and a tied playoff game sends the better seed through.
+  - Streaks and bench losses: every game played, consolation games included (a game lost is a game lost).
 - **Formats.** 2019-20 and 2020-21 were points leagues: W-L spans every season, category numbers start in 2021-22.
-- **Titles, finals, best finish** are ESPN's final rank. 2019-20's playoffs weren't played; its final ranks follow the seeds (flagged).
+- **Titles, finals, best finish** are ESPN's final rank. 2019-20's playoffs weren't played (every playoff game void), so its
+  final ranks just follow the seeds: its title still counts (marked *), but the season adds nothing to playoff appearances,
+  finals or best finish.
 - **All-play** scores each finished week against all 11 other teams (more categories won = a win); luck = actual wins (ties half)
   minus all-play expected wins. **Category strength**: finished weeks, counting categories per week, FG% / FT% from total makes
   and attempts, TO fewest first.
-- **Records.** Streaks run across seasons. Best single weeks use regular-season 7-day weeks only (ESPN's days per matchup
+- **Records.** Streaks run across seasons; *active* only for a manager still in the league. Best single weeks use regular-season 7-day weeks only (ESPN's days per matchup
   period), so the short opening week and two-week weeks don't count. Photo finishes: wins by one category, ranked by how thin
   the closest category the winner took was.
 - **Bench** (`league_bench_weeks.sql`): `bench_losses.sql`'s method per team-week, one season per query (about a second each;
-  the all-seasons query takes minutes). Positions are ignored, so a few swaps may not have been legal.
+  the all-seasons query takes minutes); the two agree team by team. A week lost to the bench: lost, but won with the benched
+  players who played filling the slots of starters who didn't (best first; ties broken by player id). Every game played
+  counts, consolation games included; games with no stats don't. Positions are ignored, so a few swaps may not have been legal.
 - **Activity** is ESPN's season counters (adds, trades; a trade counts for both teams). No FAAB has been spent in any season, so
   the column only appears if that changes. Draft picks aren't used: the drafts are entered offline (no bids; most picks are keepers).
 
