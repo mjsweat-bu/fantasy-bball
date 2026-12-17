@@ -5,6 +5,10 @@
     python -m fbb.refresh --history        -> load every season the league has existed
     python -m fbb.refresh --skip-load      -> rebuild only (no API calls)
 
+A load of the current season also saves today's ESPN injury tags to
+raw.espn_injury_daily (from the player pool it fetches anyway); --skip-load doesn't.
+To save only the tags: python -m fbb.ingest_injuries (2 ESPN requests).
+
 Run from anywhere. Connects through fbb.db: DATABASE_URL (Neon) if set, otherwise the
 local Docker database. No psql or Docker CLI needed.
 Each build script runs in a transaction, so a failure leaves that table as it was.

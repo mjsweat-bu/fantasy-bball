@@ -193,6 +193,39 @@ CHECKS = [
         FROM sched FULL JOIN logs USING (season, game_date)
         WHERE sched.games IS DISTINCT FROM logs.games""",
         severity="warn"),
+
+    # ---- raw.espn_injury_daily: one row per day per player (append-only, filled by the loader) ----
+    Check("raw.espn_injury_daily", "one row per snapshot date and player", """
+        SELECT snapshot_date, espn_player_id, count(*)
+        FROM raw.espn_injury_daily GROUP BY snapshot_date, espn_player_id HAVING count(*) > 1"""),
+
+    # Every load of the current season writes the pool it stored in raw.espn_players to the
+    # snapshot in the same transaction, so each of those players has a row for that date.
+    # fetched_at is the transaction start, a few seconds before ESPN answered (captured_at),
+    # so a load just before midnight Eastern lands on the next day.
+    Check("raw.espn_injury_daily", "current season: the latest player-pool load has a snapshot", """
+        WITH pool AS (
+            SELECT season, player_id, (fetched_at AT TIME ZONE 'America/New_York')::date AS load_date
+            FROM raw.espn_players WHERE season = (SELECT max(season) FROM raw.espn_players))
+        SELECT pool.* FROM pool
+        WHERE NOT EXISTS (SELECT 1 FROM raw.espn_injury_daily i
+                          WHERE i.snapshot_date IN (pool.load_date, pool.load_date + 1)
+                            AND i.espn_player_id = pool.player_id)"""),
+
+    Check("raw.espn_injury_daily", "snapshot_date is the Eastern date of the captures, season is the one under way", """
+        SELECT snapshot_date, espn_player_id, season, first_captured_at, captured_at
+        FROM raw.espn_injury_daily
+        WHERE snapshot_date <> (captured_at AT TIME ZONE 'America/New_York')::date
+           OR snapshot_date <> (first_captured_at AT TIME ZONE 'America/New_York')::date
+           OR first_captured_at > captured_at
+           OR season <> extract(year FROM snapshot_date)::int
+                        + (extract(month FROM snapshot_date) >= 8)::int"""),
+
+    Check("raw.espn_injury_daily", "injury tags are ones seen before (ACTIVE, DAY_TO_DAY, OUT, SUSPENSION)", """
+        SELECT injury_status, count(*) AS rows, max(snapshot_date) AS last_seen
+        FROM raw.espn_injury_daily
+        WHERE injury_status NOT IN ('ACTIVE', 'DAY_TO_DAY', 'OUT', 'SUSPENSION')
+        GROUP BY injury_status""", severity="warn"),
 ]
 
 SHOW_ROWS = 5

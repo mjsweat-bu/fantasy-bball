@@ -13,12 +13,13 @@ leagueHistory endpoint. Daily box scores and transactions are only available fro
 2019 on; earlier seasons load the league and draft only.
 """
 import json, sys, time
+from datetime import datetime, timezone
 
 from psycopg2.extras import execute_values, Json
 from espn_api.requests.espn_requests import EspnFantasyRequests
 from espn_api.basketball import constant as C
 
-from fbb import config
+from fbb import config, ingest_injuries
 from fbb.db import get_conn
 
 LEAGUE_VIEWS = ["mTeam", "mRoster", "mMatchup", "mSettings", "mStandings"]
@@ -108,11 +109,15 @@ def load_season(conn, season, full=False):
         params={"view": "kona_player_info", "scoringPeriodId": last_period},
         headers=filter_header({"players": {"limit": 3000, "sortPercOwned": {"sortPriority": 1, "sortAsc": False}}}),
     ).get("players", [])
+    pool_at = datetime.now(timezone.utc)     # when ESPN answered: the injury tags' capture time
     cur.execute("DELETE FROM raw.espn_players WHERE season = %s", (season,))
     execute_values(cur, "INSERT INTO raw.espn_players (season, player_id, payload) VALUES %s",
                    [(season, p["id"], Json(p)) for p in players])
+    # today's injury tags from the same pool (current season only): raw.espn_injury_daily
+    injuries = ingest_injuries.save_pool(cur, season, players, pool_at)
     conn.commit()
-    print(f"    player pool: {len(players)} players")
+    print(f"    player pool: {len(players)} players"
+          + (f", injury snapshot: {injuries} rows" if injuries is not None else ""))
 
     # daily box scores. Asked for a day without a matchup filter, ESPN attaches
     # rosterForCurrentScoringPeriod only to the matchups that day belongs to, so

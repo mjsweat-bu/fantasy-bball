@@ -126,6 +126,14 @@ streamlit==1.67.0
 tensorflow==2.21.0
 torch==2.14.1
 xgboost==3.4.1
+# Experiment tracking: MLflow runs in the Neon `mlflow` database, artifacts in Neon Object Storage
+# (S3 API via boto3). See src/fbb/ml/tracking.py. cryptography is pinned because newer releases have
+# no wheel for Intel macOS 12 and fail to build from source there.
+mlflow==3.18.2
+boto3==1.45.3
+cryptography==48.0.1
+gunicorn==26.2.0; platform_system != "Windows"
+waitress==3.0.2; platform_system == "Windows"
 # ESPN fantasy API client
 espn_api==1.0.1
 # NBA stats (stats.nba.com) game logs

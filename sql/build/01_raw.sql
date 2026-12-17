@@ -62,6 +62,35 @@ CREATE TABLE IF NOT EXISTS raw.espn_players (
     PRIMARY KEY (season, player_id)
 );
 
+-- Daily history of ESPN injury tags, one row per player in the pool per day (rostered
+-- and free agents). Append-only: ESPN only returns today's tag, so this table is the
+-- only record of past ones. Written by src/fbb/ingest_injuries.py on every load of the
+-- current season (and python -m fbb.ingest_injuries). snapshot_date is the US Eastern
+-- date of the capture; several captures in a day merge into one row: the latest one
+-- fills the row, first_captured_at / first_injury_status keep the earliest.
+CREATE TABLE IF NOT EXISTS raw.espn_injury_daily (
+    snapshot_date        date        NOT NULL,
+    espn_player_id       integer     NOT NULL,
+    season               integer     NOT NULL,
+    captured_at          timestamptz NOT NULL,   -- latest capture that day; the columns below are from it
+    player_name          text,
+    pro_team_id          integer,
+    pro_team             text,                   -- ESPN abbreviation (PHL / PHO); FA = no NBA team
+    injury_status        text,                   -- ACTIVE, DAY_TO_DAY, OUT, SUSPENSION; null = ESPN gave none
+    injured              boolean,
+    active               boolean,
+    roster_status        text,                   -- ONTEAM, FREEAGENT, WAIVERS
+    on_team_id           integer,                -- fantasy team; 0 = not rostered
+    percent_owned        numeric,
+    percent_started      numeric,
+    last_news_at         timestamptz,            -- ESPN's latest news item on the player
+    source               text        NOT NULL,   -- player_pool (live) | box_scores (backfill, rostered only)
+    first_captured_at    timestamptz NOT NULL,   -- earliest capture that day
+    first_injury_status  text,                   -- the tag at first_captured_at
+    PRIMARY KEY (snapshot_date, espn_player_id)
+);
+CREATE INDEX IF NOT EXISTS espn_injury_daily_player ON raw.espn_injury_daily (espn_player_id, snapshot_date);
+
 -- NBA schedule for a season (view proTeamSchedules_wl).
 CREATE TABLE IF NOT EXISTS raw.espn_pro_schedule (
     season      integer PRIMARY KEY,
