@@ -249,6 +249,9 @@ tonight. Every column, with the reason it's there, is in `FEATURES` in
   experiment `features` with the file, its SHA-256, the feature catalog and blank rates. `--no-log` skips MLflow.
 - `tests/test_ml_features.py` guards against leakage: changing a game's box score, or dropping a player's later
   games, must not move any feature for that game or earlier.
+- `python analysis/feature_report.py` writes feature diagnostics as JSON to `data/ml/feature_page/` (git-ignored):
+  each feature's spread and signal, opponent and schedule effects, a roster's games, and the rotation cutoff
+  rebuilt at several values. Needs the full `requirements.txt` (sklearn, pyarrow) and the database.
 
 ### Notebooks
 
