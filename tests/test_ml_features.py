@@ -1,0 +1,364 @@
+"""fbb.ml.features on a small synthetic league: no peeking, stints and their extensions, hand-checked values.
+
+Two seasons, three teams. In the second (main) season:
+  player 11  AAA -> BBB on day 12 (traded)            player 13  AAA -> BBB on day 8 -> back to AAA on day 16
+  player 12  AAA, out days 5-13, then back            player 20  BBB, out the first 5 days (rotation last season)
+  player 30  CCC rotation, out for good from day 20   player 33  CCC fringe (2-10 min), gone from day 20
+  player 23  BBB, a 0-minute box score on day 9
+"""
+import datetime as dt
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from fbb.ml import features as F
+
+SEASON, PREV = 2025, 2024
+STARTS = {PREV: dt.date(2023, 10, 24), SEASON: dt.date(2024, 10, 22)}
+BASE = {"AAA": [10, 11, 12, 13], "BBB": [20, 21, 22, 23], "CCC": [30, 31, 32, 33]}
+TRADED, TRADE_DAY = 11, 12
+ABA, AWAY, BACK = 13, 8, 16
+INJURED, OUT_DAYS = 12, range(5, 14)
+LATE_START, START_OUT = 20, range(0, 5)
+SEASON_ENDING, FRINGE, GONE_FROM = 30, 33, 20
+ZERO_MIN = (23, 9)
+
+
+def schedule(season):
+    """Two of three teams play most days; some days off, so rest and back-to-backs vary."""
+    pairs = [("AAA", "BBB"), ("BBB", "CCC"), ("AAA", "CCC")]
+    games, day = [], 0
+    for i in range(30):
+        if i % 4 == 3:
+            day += 1                                    # a day with no games
+        home, away = pairs[i % 3]
+        games.append((f"{season}g{i:03d}", STARTS[season] + dt.timedelta(days=day), home, away))
+        day += 1
+    return games
+
+
+def roster(team, day, season):
+    if season == PREV:
+        return BASE[team]
+    on = {p: t for t, ps in BASE.items() for p in ps}
+    if day >= TRADE_DAY:
+        on[TRADED] = "BBB"
+    if AWAY <= day < BACK:
+        on[ABA] = "BBB"
+    return [p for p, t in on.items() if t == team]
+
+
+def sits(p, day, season):
+    if season == PREV:
+        return False
+    return ((p == INJURED and day in OUT_DAYS) or (p == LATE_START and day in START_OUT)
+            or (p in (SEASON_ENDING, FRINGE) and day >= GONE_FROM))
+
+
+def make_player_games(seed=0):
+    rng = np.random.default_rng(seed)
+    rows = []
+    for season in (PREV, SEASON):
+        for game_id, date, home, away in schedule(season):
+            day = (date - STARTS[season]).days
+            lines = {}
+            for team in (home, away):
+                for p in roster(team, day, season):
+                    if sits(p, day, season):
+                        continue
+                    if season == SEASON and (p, day) == ZERO_MIN:
+                        minutes = 0.0
+                    elif p == FRINGE:
+                        minutes = float(rng.integers(2, 10))
+                    else:
+                        minutes = float(rng.integers(16, 38))
+                    on = minutes > 0
+                    fga = int(rng.integers(4, 20)) if on else 0
+                    fta = int(rng.integers(0, 8)) if on else 0
+                    fg3a = int(rng.integers(0, fga + 1)) if on else 0
+                    fgm = int(rng.integers(0, fga + 1))
+                    ftm = int(rng.integers(0, fta + 1))
+                    fg3m = int(rng.integers(0, min(fg3a, fgm) + 1))
+                    lines[(team, p)] = dict(
+                        season=season, game_id=game_id, game_date=date, nba_player_id=p, espn_player_id=p + 1000,
+                        player_name=f"Player {p}", team=team, opponent=away if team == home else home,
+                        is_home=team == home, minutes=minutes, pts=2 * fgm + fg3m + ftm,
+                        reb=int(rng.integers(0, 12)) if on else 0, oreb=int(rng.integers(0, 3)) if on else 0,
+                        ast=int(rng.integers(0, 10)) if on else 0, stl=int(rng.integers(0, 3)) if on else 0,
+                        blk=int(rng.integers(0, 3)) if on else 0, tov=int(rng.integers(0, 5)) if on else 0,
+                        fg3m=fg3m, fgm=fgm, fga=fga, ftm=ftm, fta=fta)
+            pts = {t: sum(r["pts"] for (tm, _), r in lines.items() if tm == t) for t in (home, away)}
+            for (team, _), r in lines.items():
+                mine, theirs = pts[team], pts[r["opponent"]]
+                r["result"] = "W" if mine > theirs or (mine == theirs and team == home) else "L"
+                rows.append(r)
+    return pd.DataFrame(rows)
+
+
+def make_player_seasons():
+    line = dict(GP=60, MIN=30.0, REB=5.0, AST=3.0, STL=1.0, BLK=0.5, FG3M=1.5, TOV=2.0, FGM=6.0, FGA=12.0,
+                FTM=1.5, FTA=2.0)
+    players = [p for ps in BASE.values() for p in ps if p != 32]          # 32 has no history at all
+    rows = [dict(line, PLAYER_ID=p, PLAYER_NAME=f"Player {p}", season=PREV - 1, AGE=23.0 + p % 10, PTS=10.0)
+            for p in players]
+    rows += [dict(line, PLAYER_ID=p, PLAYER_NAME=f"Player {p}", season=PREV, AGE=24.0 + p % 10, PTS=15.0)
+             for p in players]
+    # this season: ages (player 31 missing: the file lags) and stats that must never be read
+    rows += [dict(line, PLAYER_ID=p, PLAYER_NAME=f"Player {p}", season=SEASON, AGE=25.0 + p % 10, PTS=99.0)
+             for p in players if p != 31]
+    return pd.DataFrame(rows)
+
+
+@pytest.fixture(scope="module")
+def built():
+    return F.build(make_player_games(), make_player_seasons())
+
+
+def player(df, pid, season=SEASON):
+    return df[(df.nba_player_id == pid) & (df.season == season)].sort_values("game_date").reset_index(drop=True)
+
+
+def day_of(date, season=SEASON):
+    return (pd.Timestamp(date).date() - STARTS[season]).days
+
+
+def frame_equal(a, b):
+    """Equal values, NaN == NaN."""
+    a, b = a.to_numpy(dtype=float), b.to_numpy(dtype=float)
+    return np.array_equal(np.isnan(a), np.isnan(b)) and np.allclose(np.nan_to_num(a), np.nan_to_num(b))
+
+
+def build_pair(changed_pg, ps=None):
+    keys = ["game_id", "nba_player_id"]
+    a = F.build(make_player_games(), make_player_seasons()).sort_values(keys).reset_index(drop=True)
+    b = F.build(changed_pg, ps if ps is not None else make_player_seasons()).sort_values(keys).reset_index(drop=True)
+    return a, b
+
+
+def game_date(gid):
+    return pd.Timestamp(next(d for g, d, _, _ in schedule(SEASON) if g == gid))
+
+
+# ------------------------------------------------------------------------------------------ leakage
+
+def test_columns_match_the_catalog(built):
+    assert list(built.columns) == F.META + F.FEATURE_COLUMNS + F.LABELS
+    assert len(set(F.FEATURE_COLUMNS)) == len(F.FEATURE_COLUMNS)
+    assert set(F.SAME_DAY_FEATURES) <= set(F.FEATURE_COLUMNS)
+    assert "| availability | `played_prev` |" in F.catalog_markdown(built)
+    assert not built.duplicated(["nba_player_id", "game_date"]).any()      # one game per player per date
+
+
+def test_no_peeking_at_the_game_itself():
+    """Rewrite one mid-season game's box score: no feature may change for that game or any earlier one."""
+    target = f"{SEASON}g015"
+    pg = make_player_games()
+    hit = pg.game_id == target
+    for col in ["pts", "reb", "ast", "stl", "blk", "tov", "fg3m", "fgm", "fga", "ftm", "fta", "oreb"]:
+        pg.loc[hit, col] = pg.loc[hit, col] * 3 + 1
+    pg.loc[hit, "minutes"] = pg.loc[hit, "minutes"].where(pg.loc[hit, "minutes"] == 0, 47.0)
+    pg.loc[hit, "result"] = pg.loc[hit, "result"].map({"W": "L", "L": "W"})
+    a, b = build_pair(pg)
+    upto = a.game_date <= game_date(target)
+    for col in F.FEATURE_COLUMNS:
+        assert frame_equal(a.loc[upto, col], b.loc[upto, col]), f"{col} sees game {target}"
+    assert not frame_equal(a.loc[a.game_id == target, "pts"], b.loc[b.game_id == target, "pts"])
+    assert not frame_equal(a.loc[~upto, "min_avg5"], b.loc[~upto, "min_avg5"])
+
+
+def test_who_sits_tonight_moves_only_the_same_day_group():
+    """A rotation player scratched from one game: teammates' out_* change for that game; nothing else up to it."""
+    target = f"{SEASON}g016"
+    pg = make_player_games()
+    scratched = 21
+    b_pg = pg[~((pg.game_id == target) & (pg.nba_player_id == scratched))]
+    assert len(b_pg) == len(pg) - 1
+    a, b = build_pair(b_pg)
+    upto = a.game_date <= game_date(target)
+    for col in set(F.FEATURE_COLUMNS) - set(F.SAME_DAY_FEATURES):
+        assert frame_equal(a.loc[upto, col], b.loc[upto, col]), col
+    mates = (b.game_id == target) & (b.team == "BBB") & (b.nba_player_id != scratched)
+    assert (b.loc[mates, "out_min_tonight"] > a.loc[mates, "out_min_tonight"]).all()
+
+
+def test_later_games_dont_change_earlier_rows():
+    """Whether a row exists must not depend on the future: drop a rotation player's late games."""
+    pg = make_player_games()
+    cut = STARTS[SEASON] + dt.timedelta(days=18)
+    later = (pg.nba_player_id == 21) & (pg.season == SEASON) & (pd.to_datetime(pg.game_date) >= pd.Timestamp(cut))
+    a, b = build_pair(pg[~later])
+    before = a.game_date < pd.Timestamp(cut)
+    assert len(a) == len(b)                                   # his later games are still rows (played = 0)
+    for col in F.META[:-1] + F.FEATURE_COLUMNS:               # all but `extended`, which is about the future
+        if col in ("split", "team", "opponent", "player_name", "game_id"):
+            assert (a.loc[before, col] == b.loc[before, col]).all(), col
+        elif col != "game_date":
+            assert frame_equal(a.loc[before, col], b.loc[before, col]), col
+
+
+def test_only_past_seasons_stats_are_read_from_the_csv():
+    ps = make_player_seasons()
+    now = ps.season == SEASON
+    for col in ["GP", "MIN", "PTS", "REB", "AST", "FGM", "FGA", "FTM", "FTA"]:
+        ps.loc[now, col] = ps.loc[now, col] * 7 + 3
+    a, b = build_pair(make_player_games(), ps)
+    for col in F.FEATURE_COLUMNS:
+        assert frame_equal(a[col], b[col]), col
+
+
+# ------------------------------------------------------------------------------------------ stints
+
+def test_missed_games_inside_a_stint(built):
+    inj = player(built, INJURED)
+    sat = inj[inj.played == 0]
+    assert len(sat) > 0 and (sat.minutes == 0).all() and (sat.pts == 0).all() and (sat.extended == 0).all()
+    assert (sat.player_name == f"Player {INJURED}").all() and (sat.espn_player_id == INJURED + 1000).all()
+    p, day = ZERO_MIN
+    zero = player(built, p)
+    row = zero[zero.game_date == pd.Timestamp(STARTS[SEASON] + dt.timedelta(days=day))]
+    assert row.played.tolist() == [0.0] and row.pts.tolist() == [0.0]
+
+
+def test_traded_and_traded_back(built):
+    tr = player(built, TRADED)
+    assert tr[tr.team == "AAA"].game_date.max() < tr[tr.team == "BBB"].game_date.min()
+    aba = player(built, ABA)
+    assert not aba.duplicated("game_date").any()
+    teams = aba.team.tolist()
+    runs = [t for i, t in enumerate(teams) if i == 0 or t != teams[i - 1]]
+    assert runs == ["AAA", "BBB", "AAA"]
+    assert (aba.played == 1).all()                            # no fake missed games for the team he left
+    assert aba.stint_game_no.iloc[0] == 1 and (aba.stint_game_no == 1).sum() == 3
+
+
+def test_tail_extension_for_rotation_players_only(built):
+    gone = player(built, SEASON_ENDING)
+    ccc_last = max(d for _, d, h, a in schedule(SEASON) if "CCC" in (h, a))
+    assert gone.game_date.max() == pd.Timestamp(ccc_last)
+    tail = gone[gone.game_date >= pd.Timestamp(STARTS[SEASON] + dt.timedelta(days=GONE_FROM))]
+    assert len(tail) > 0 and (tail.played == 0).all() and (tail.extended == 1).all()
+    assert tail.missed_streak.tolist() == list(range(len(tail)))
+    fringe = player(built, FRINGE)                            # 2-10 minutes: can't tell injured from cut
+    assert day_of(fringe.game_date.max()) < GONE_FROM and (fringe.extended == 0).all()
+
+
+def test_head_extension_for_last_seasons_rotation_player(built):
+    late = player(built, LATE_START)
+    bbb_first = min(d for _, d, h, a in schedule(SEASON) if "BBB" in (h, a))
+    assert late.game_date.min() == pd.Timestamp(bbb_first)
+    head = late[late.extended == 1]
+    assert len(head) > 0 and (head.played == 0).all() and day_of(head.game_date.max()) < max(START_OUT) + 1
+    assert late.stint_game_no.iloc[0] == 1 and late.played.iloc[0] == 0
+    # a player new to the league isn't head-extended: his first row is a game he played
+    assert player(built, 32).played.iloc[0] == 1 and player(built, 32).extended.sum() == 0
+
+
+# ------------------------------------------------------------------------------------------ values by hand
+
+def test_availability_by_hand(built):
+    inj = player(built, INJURED)
+    first_back = inj.index[(inj.played == 1) & (inj.played_prev == 0)][0]
+    n_missed = int((inj.loc[:first_back - 1].played == 0).sum())
+    assert inj.loc[first_back, "missed_streak"] == n_missed
+    assert inj.loc[first_back - 1, "missed_streak"] == n_missed - 1
+    last_played = inj.loc[:first_back - 1][inj.loc[:first_back - 1].played == 1].game_date.max()
+    assert inj.loc[first_back, "days_since_played"] == (inj.loc[first_back, "game_date"] - last_played).days
+    assert inj.loc[first_back, "games_played_szn"] == inj.loc[:first_back - 1].played.sum()
+    assert inj.loc[first_back, "played_share_l10"] == pytest.approx(inj.loc[first_back - 10:first_back - 1].played.mean())
+    assert inj.loc[first_back, "played_share_szn"] == pytest.approx(inj.loc[:first_back - 1].played.mean())
+    assert np.isnan(inj.loc[0, "played_prev"]) and inj.loc[0, "missed_streak"] == 0
+
+
+def test_minutes_and_rates_by_hand(built):
+    inj = player(built, INJURED)
+    for i in (3, len(inj) - 1):
+        before = inj.loc[:i - 1]
+        played = before[before.played == 1]
+        assert inj.loc[i, "min_avg3"] == pytest.approx(played.minutes.tail(3).mean())
+        assert inj.loc[i, "min_last"] == pytest.approx(played.minutes.iloc[-1])
+        assert inj.loc[i, "min_szn"] == pytest.approx(played.minutes.mean())
+        assert inj.loc[i, "min_ewm"] == pytest.approx(played.minutes.ewm(halflife=F.EWM_HALFLIFE).mean().iloc[-1])
+        assert inj.loc[i, "pts_p36_l10"] == pytest.approx(played.pts.tail(10).sum() / played.minutes.tail(10).sum() * 36)
+        assert inj.loc[i, "reb_p36_szn"] == pytest.approx(played.reb.sum() / played.minutes.sum() * 36)
+    assert inj.loc[[0], list(F.FEATURES["minutes"])].isna().all(axis=None)   # nothing known before game 1
+
+
+def test_windows_reset_at_the_season_boundary(built):
+    p = player(built, 21)
+    assert p.loc[[0], list(F.FEATURES["minutes"]) + ["played_prev"]].isna().all(axis=None)
+    assert p.loc[0, "games_played_szn"] == 0
+    assert player(built, 21, PREV).played.sum() > 0           # he did play last season
+
+
+def test_tonights_fresh_absences(built):
+    inj = player(built, INJURED)
+    out = inj[(inj.played == 0) & (inj.extended == 0)]
+    for _, me in out.iterrows():
+        mates = built[(built.game_id == me.game_id) & (built.team == "AAA") & (built.nba_player_id != INJURED)
+                      & (built.played == 1)]
+        others = built[(built.game_id == me.game_id) & (built.team == "AAA") & (built.nba_player_id != INJURED)
+                       & (built.played == 0)]
+        assert len(others) == 0                               # he's the only one out on those nights
+        expect = me.min_ewm if me.missed_streak < F.FRESH_ABSENCE else 0.0
+        assert np.allclose(mates.out_min_tonight, expect), (me.missed_streak, mates.out_min_tonight.tolist())
+        assert me.out_min_tonight == 0                        # never counts himself
+    assert (out.missed_streak >= F.FRESH_ABSENCE).any()       # the long part of the absence was checked too
+
+
+def test_schedule_by_hand(built):
+    games = pd.DataFrame(schedule(SEASON), columns=["game_id", "date", "home", "away"])
+    aaa = games[(games.home == "AAA") | (games.away == "AAA")].reset_index(drop=True)
+    rows = built[built.team == "AAA"].drop_duplicates("game_id").set_index("game_id")
+    for i in range(1, len(aaa)):
+        g, d = aaa.loc[i, "game_id"], aaa.loc[i, "date"]
+        assert rows.loc[g, "days_rest"] == (d - aaa.loc[i - 1, "date"]).days
+        assert rows.loc[g, "is_b2b"] == float((d - aaa.loc[i - 1, "date"]).days == 1)
+        recent = aaa[(aaa.date < d) & (aaa.date >= d - dt.timedelta(days=7))]
+        assert rows.loc[g, "team_games_last7"] == len(recent)
+        assert rows.loc[g, "team_game_no"] == i + 1
+    assert np.isnan(rows.loc[aaa.loc[0, "game_id"], "team_win_pct"])
+
+
+def test_opponent_features_by_hand(built):
+    pg = make_player_games()
+    pg = pg[pg.season == SEASON]
+    team = pg.groupby(["game_id", "team"]).agg(date=("game_date", "first"), opp=("opponent", "first"),
+                                                 pts=("pts", "sum"), fga=("fga", "sum"), oreb=("oreb", "sum"),
+                                                 tov=("tov", "sum"), fta=("fta", "sum"), minutes=("minutes", "sum"))
+    team = team.reset_index()
+    team["poss"] = team.fga - team.oreb + team.tov + 0.44 * team.fta
+    both = team.merge(team[["game_id", "team", "pts", "poss", "tov"]], left_on=["game_id", "opp"],
+                      right_on=["game_id", "team"], suffixes=("", "_o"))
+    both["pace"] = (both.poss + both.poss_o) / 2 * 240 / both.minutes
+    target = f"{SEASON}g020"
+    row = built[(built.game_id == target)].iloc[0]
+    opp_games = both[(both.team == row.opponent) & (both.date < game_date(target).date())]
+    assert row.opp_allowed_pts == pytest.approx(opp_games.pts_o.mean())     # what teams scored against them
+    assert row.opp_forced_tov == pytest.approx(opp_games.tov_o.mean())
+    assert row.opp_own_tov == pytest.approx(opp_games.tov.mean())
+    assert row.opp_pace == pytest.approx(opp_games.pace.mean())
+    my_games = both[(both.team == row.team) & (both.date < game_date(target).date())]
+    assert row.team_win_pct == pytest.approx((my_games.pts > my_games.pts_o).mean())
+
+
+def test_prior_season_age_and_shrunk_shooting(built):
+    p10 = player(built, 10)
+    assert (p10.prior_gp == 60).all() and p10.prior_pts_p36.iloc[0] == pytest.approx(15 / 30 * 36)
+    assert player(built, 10, PREV).prior_pts_p36.iloc[0] == pytest.approx(10 / 30 * 36)   # season - 1, not - 2
+    assert (p10.age == 25).all()                          # this season's row
+    assert (player(built, 31).age == 26).all()            # no row this season: 25 last season + 1
+    assert player(built, 32).prior_gp.isna().all() and player(built, 32).age.isna().all()
+    prior_fg = (6 * 60 + F.LEAGUE_PRIOR_ATTEMPTS * F.LEAGUE_FG) / (12 * 60 + F.LEAGUE_PRIOR_ATTEMPTS)
+    assert p10.fg_pct_shrunk.iloc[0] == pytest.approx(prior_fg)       # no games yet: all prior
+    played = p10.iloc[:10][p10.iloc[:10].played == 1]
+    want = (played.fgm.sum() + F.FG_PRIOR_ATTEMPTS * prior_fg) / (played.fga.sum() + F.FG_PRIOR_ATTEMPTS)
+    assert p10.iloc[10].fg_pct_shrunk == pytest.approx(want)
+
+
+def test_splits_and_summary(built):
+    assert set(built[built.season == SEASON].split) == {"valid"}
+    assert set(built[built.season == PREV].split) == {"train"}
+    s = F.summary(built)
+    assert s["rows"] == len(built) and s["played_rows"] + s["missed_rows"] == len(built)
+    assert s["extended_rows"] == built.extended.sum() > 0

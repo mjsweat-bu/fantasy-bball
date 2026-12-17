@@ -36,6 +36,7 @@ from contextlib import contextmanager
 from fbb import config
 
 LOCAL_DIR = config.ROOT / "mlruns"
+CODE_DIRS = ("src", "sql", "analysis", "tests", "requirements.txt")
 NEON_S3_VARS = ("NEON_S3_ENDPOINT_URL", "NEON_S3_REGION", "NEON_S3_ACCESS_KEY_ID", "NEON_S3_SECRET_ACCESS_KEY")
 
 
@@ -104,10 +105,11 @@ def git_state(root=config.ROOT) -> dict[str, str]:
         except (OSError, subprocess.SubprocessError):
             return ""
         return out.stdout.strip() if out.returncode == 0 else ""
+    # dirty = uncommitted or untracked changes in the code that can produce a run (not notebooks or docs)
     return {
         "git_sha": git("rev-parse", "HEAD"),
         "git_branch": git("rev-parse", "--abbrev-ref", "HEAD"),
-        "git_dirty": str(bool(git("status", "--porcelain", "--untracked-files=no"))).lower(),
+        "git_dirty": str(bool(git("status", "--porcelain", "--", *CODE_DIRS))).lower(),
     }
 
 

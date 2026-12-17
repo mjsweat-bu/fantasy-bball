@@ -90,3 +90,16 @@ def test_local_round_trip(tmp_path, monkeypatch):
     assert got.data.tags["data_cutoff"] == "2026-12-16"
     assert run.info.artifact_uri.startswith((tmp_path / "mlruns" / "artifacts" / "unit-test").as_uri())
     assert mlflow.artifacts.load_text(f"{run.info.artifact_uri}/notes/hello.txt") == "hello"
+
+
+def test_git_state_counts_untracked_code_but_not_notebooks(tmp_path):
+    import subprocess
+    if subprocess.run(["git", "--version"], capture_output=True).returncode != 0:
+        pytest.skip("git not installed")
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    (tmp_path / "notebooks").mkdir()
+    (tmp_path / "notebooks" / "scratch.ipynb").write_text("{}")
+    assert tracking.git_state(tmp_path)["git_dirty"] == "false"
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "new_model.py").write_text("x = 1\n")
+    assert tracking.git_state(tmp_path)["git_dirty"] == "true"

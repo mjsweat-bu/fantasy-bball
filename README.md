@@ -233,6 +233,22 @@ with tracking.start_run("projections", run_name="baseline", data_cutoff="2026-12
 There's no always-on tracking server: the client writes straight to Postgres and the bucket, so the Neon
 compute can scale to zero between runs.
 
+#### Training data: `python -m fbb.ml.features`
+
+One row per player x team game, built from `core.player_games` as known before tip-off: availability
+(missed-game streak, share of recent games played), minutes and per-36 rates over several windows, shrunk
+FG%/FT%, last season's line, schedule (rest, back-to-backs), opponent pace and allowed stats, and rotation
+teammates sitting tonight. Every column, with the reason it's there, is in `FEATURES` in
+`src/fbb/ml/features.py`; labels are played, minutes and the box score.
+
+- Rows cover every game of a player's team during his stints with it, so games he sat are rows too. A rotation
+  player's last stint runs to the end of the season, so injuries he never returned from are included.
+- Splits by season: train 2022-2024, validate 2025, test 2026, later seasons live.
+- Output: `data/ml/features_v<N>.parquet` (git-ignored, about 25 s to build), logged as a run in the MLflow
+  experiment `features` with the file, its SHA-256, the feature catalog and blank rates. `--no-log` skips MLflow.
+- `tests/test_ml_features.py` guards against leakage: changing a game's box score, or dropping a player's later
+  games, must not move any feature for that game or earlier.
+
 ### Notebooks
 
 | Notebook | What it answers |

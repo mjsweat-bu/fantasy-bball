@@ -134,6 +134,8 @@ boto3==1.45.3
 cryptography==48.0.1
 gunicorn==26.2.0; platform_system != "Windows"
 waitress==3.0.2; platform_system == "Windows"
+# Parquet files (src/fbb/ml/features.py writes the training table with it)
+pyarrow==26.0.1
 # ESPN fantasy API client
 espn_api==1.0.1
 # NBA stats (stats.nba.com) game logs
