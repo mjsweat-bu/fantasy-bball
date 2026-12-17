@@ -28,8 +28,9 @@ Labels: played, minutes and the box score (FG% and FT% as makes and attempts). A
 0 minutes in, is played = 0 with a zero box score.
 
 Sources: core.player_games (stats.nba.com logs; the schedule is rebuilt from them, so ids and team codes
-never cross between ESPN and NBA), and data/nba_player_seasons.csv: last season's per-game line and this
-season's age (no current-season stats are read from it).
+never cross between ESPN and NBA), data/nba_player_seasons.csv: last season's per-game line and this
+season's age (no current-season stats are read from it), and raw.espn_players: each season's ESPN position
+(by espn_player_id; the value ESPN listed for that season, which can be from a load late in it).
 """
 from __future__ import annotations
 
@@ -41,7 +42,7 @@ import pandas as pd
 
 from fbb import config
 
-FEATURE_VERSION = 2
+FEATURE_VERSION = 3
 FIRST_SEASON = 2022                      # first season of NBA game logs in the database
 SPLITS = {2022: "train", 2023: "train", 2024: "train", 2025: "valid", 2026: "test"}   # later seasons: "live"
 AGES_CSV = config.ROOT / "data" / "nba_player_seasons.csv"
@@ -57,8 +58,11 @@ FG_PRIOR_ATTEMPTS = 100   # shrink this season's FG% toward last season's as if 
 FT_PRIOR_ATTEMPTS = 40    # same for FT%
 LEAGUE_FG, LEAGUE_FT = 0.47, 0.78   # last season's % is itself pulled toward these (and used without one)
 LEAGUE_PRIOR_ATTEMPTS = 50          # weight of the league average in last season's %
-ROTATION_MIN = 15         # minutes per game (recent) at or above this = a rotation player
+ROTATION_MIN = 10         # minutes per game (recent) at or above this = a rotation player
 FRESH_ABSENCE = 3         # a teammate's absence counts as "fresh" for his first 3 straight games out
+RETURN_MIN_ABSENCE = 3    # missing this many team games in a row makes his next game a "return"
+RETURN_WINDOW = 10        # games_since_return stops counting here ("long since back")
+POSITIONS = {"PG": 1, "SG": 2, "SF": 3, "PF": 4, "C": 5}   # guard-to-big scale, so a tree can split it
 
 _rates = {f"{s}_p36_{w}": f"{s.upper()} per 36 minutes, {d}"
           for s in RATE_STATS for w, d in (("l10", "last 10 games played"), ("szn", "this season so far"))}
@@ -72,6 +76,13 @@ FEATURES: dict[str, dict[str, str]] = {
         "days_since_played": "days since he last played this season",
         "games_played_szn": "games played this season so far; how much to trust the season averages",
     },
+    "return": {
+        "games_since_return": f"games played since he came back from his latest absence of {RETURN_MIN_ABSENCE}+ "
+                              f"team games this season as a rotation player (0 = still out or tonight would be the first game back; "
+                              f"capped at {RETURN_WINDOW}; blank = no such absence): minutes limits and rust",
+        "return_absence_len": "how many games that absence lasted (while still out: the streak so far); a 20-game "
+                              "injury ramps up slower than a 4-game one",
+    },
     "minutes": {
         "min_last": "minutes in his last game played",
         "min_avg3": "average minutes, last 3 games played",
@@ -84,6 +95,12 @@ FEATURES: dict[str, dict[str, str]] = {
         "min_trend": "min_avg5 - min_avg20: role growing (+) or shrinking (-)",
     },
     "rates": _rates,
+    "role": {
+        "usage_l10": "usage share, last 10 games played: his (FGA + 0.44 FTA + TO) over his team's while he was on "
+                     "the floor (NBA's USG%, as a fraction)",
+        "usage_szn": "usage share this season so far",
+        "position": "ESPN's default position that season, 1 = PG ... 5 = C",
+    },
     "shooting": {
         "fg_pct_shrunk": f"this season's FG%, pulled toward last season's ({FG_PRIOR_ATTEMPTS} FGA of weight)",
         "ft_pct_shrunk": f"this season's FT%, pulled toward last season's ({FT_PRIOR_ATTEMPTS} FTA of weight)",
@@ -140,6 +157,15 @@ def load_player_games(first=FIRST_SEASON, last=None) -> pd.DataFrame:
         WHERE season_type = 'Regular Season' AND season BETWEEN {int(first)} AND {int(last)}""")
 
 
+def load_positions() -> pd.DataFrame:
+    """ESPN's default position by ESPN player id and season, from each season's player pool."""
+    from fbb.db import read_sql
+    return read_sql("""
+        SELECT p.player_id AS espn_player_id, p.season, pos.slot_name AS position
+        FROM raw.espn_players p
+        JOIN ref.lineup_slots pos ON pos.slot_id = (p.payload #>> '{player,defaultPositionId}')::int - 1""")
+
+
 def load_player_seasons(path=AGES_CSV) -> pd.DataFrame:
     """Age and per-game line by player x season (cached from stats.nba.com by analysis/trade_eval.py)."""
     return pd.read_csv(path)
@@ -147,17 +173,21 @@ def load_player_seasons(path=AGES_CSV) -> pd.DataFrame:
 
 # ---------------------------------------------------------------------------------------------- building
 
-def build(pg: pd.DataFrame, player_seasons: pd.DataFrame) -> pd.DataFrame:
-    """The feature table from box scores and the player-season file. Pure: no database, no network."""
+def build(pg: pd.DataFrame, player_seasons: pd.DataFrame, positions: pd.DataFrame | None = None) -> pd.DataFrame:
+    """The feature table from box scores, the player-season file and positions (espn_player_id, position).
+    Pure: no database, no network. Without positions, `position` is blank."""
     pg = pg.copy()
     pg["game_date"] = pd.to_datetime(pg["game_date"])
     pg["minutes"] = pd.to_numeric(pg["minutes"], errors="coerce").fillna(0.0)
     pg = pg.sort_values(["nba_player_id", "season", "game_date", "game_id"], kind="stable").reset_index(drop=True)
     tg = team_games(pg)
     df = expected_games(pg, tg, stints(pg, tg))
+    df = add_team_totals(df, tg)
     df = add_player_history(df)
+    df = add_return(df)
     df = add_team_context(df, tg)
     df = add_prior_season(df, player_seasons)
+    df = add_position(df, positions)
     df["split"] = df["season"].map(SPLITS).fillna("live")
     return df[META + FEATURE_COLUMNS + LABELS].reset_index(drop=True)
 
@@ -265,6 +295,12 @@ def expected_games(pg: pd.DataFrame, tg: pd.DataFrame, st: pd.DataFrame) -> pd.D
     return df.drop(columns=["run", "first", "last", "start", "end"])
 
 
+def add_team_totals(df: pd.DataFrame, tg: pd.DataFrame) -> pd.DataFrame:
+    """His team's usage plays (FGA + 0.44 FTA + TO) and player-minutes in each game, for usage share."""
+    t = tg[["game_id", "team"]].assign(_tm_use=tg["fga"] + 0.44 * tg["fta"] + tg["tov"], _tm_min=tg["minutes"])
+    return df.merge(t, on=["game_id", "team"], how="left")
+
+
 def _asof(df: pd.DataFrame, post, keys):
     """State after each player's most recent game played *before* this row.
 
@@ -326,9 +362,61 @@ def add_player_history(df: pd.DataFrame) -> pd.DataFrame:
     for s in ("fgm", "fga", "ftm", "fta"):
         post[f"_{s}"] = csum(p[s])
     post["_shots_ewm"] = ewm("fga") + 0.44 * ewm("fta")
+    # usage share: his plays over the team's plays during his minutes (team minutes / 5 = game length)
+    use = p["fga"] + 0.44 * p["fta"] + p["tov"]
+    floor = p["minutes"] * p["_tm_use"] / (p["_tm_min"] / 5).where(p["_tm_min"] > 0)
+    post["usage_l10"] = rsum(use, 10) / rsum(floor, 10).where(lambda x: x > 0)
+    post["usage_szn"] = csum(use) / csum(floor).where(lambda x: x > 0)
     asof = _asof(df, post.reindex(df.index), keys)
     df[list(asof.columns)] = asof
     df["min_trend"] = df["min_avg5"] - df["min_avg20"]
+    return df
+
+
+def add_return(df: pd.DataFrame) -> pd.DataFrame:
+    """Games since he came back from his latest absence of RETURN_MIN_ABSENCE+ games, and its length.
+
+    Only for a rotation player going into the absence (min_ewm >= ROTATION_MIN). Known before tip-off:
+    while missed_streak is that long he is "still out or back tonight" (0, and the streak so far). Otherwise the count is carried from his last game played: the first game after such an
+    absence counts 1, each later game played adds 1. Sitting a game or two afterwards doesn't reset it.
+    Season-scoped, like missed_streak: a March injury isn't a return in October, and a player who joined a new
+    team out injured has no missed games before his debut (only head-extended players do). Serving must count
+    missed_streak over his team's games the same way.
+    """
+    keys = ["nba_player_id", "season"]
+    # a rotation player going in (min_ewm is as of his last game played, so from before the absence):
+    # runs of DNP-CDs for deep-bench players aren't injuries. Blank min_ewm = no game played yet this season;
+    # that long an absence before a first game exists only for head-extended (last season's rotation) players.
+    rotation = (df["min_ewm"] >= ROTATION_MIN) | df["min_ewm"].isna()
+    out = (df["missed_streak"] >= RETURN_MIN_ABSENCE) & rotation
+    p = df[df["played"] == 1]
+    starts = out[p.index]                                         # played rows that end an absence
+    block = starts.astype(int).groupby(_by(p, keys), sort=False).cumsum()
+    post = pd.DataFrame(index=p.index)
+    post["games_since_return"] = (p.groupby(keys + [block], sort=False).cumcount() + 1).where(block > 0)
+    post["return_absence_len"] = p["missed_streak"].where(starts).groupby([p[k] for k in keys] + [block],
+                                                                          sort=False).ffill()
+    asof = _asof(df, post.reindex(df.index), keys)
+    df["games_since_return"] = asof["games_since_return"].clip(upper=RETURN_WINDOW).where(~out, 0.0)
+    df["return_absence_len"] = asof["return_absence_len"].where(~out, df["missed_streak"])
+    return df
+
+
+def add_position(df: pd.DataFrame, positions: pd.DataFrame | None) -> pd.DataFrame:
+    """That season's ESPN position; for a season ESPN's pool lacks him, his nearest earlier one, else later one.
+    Slots outside POSITIONS (none so far) and players ESPN never listed (~1% of rows) stay blank."""
+    if positions is None:
+        df["position"] = np.nan
+        return df
+    pos = positions.assign(position=positions["position"].map(POSITIONS)).dropna(subset=["position"])
+    key = ["espn_player_id", "season"]
+    pos = pos.drop_duplicates(key).astype({"espn_player_id": float, "season": int})
+    rows = df[key].astype({"espn_player_id": float, "season": int}).drop_duplicates().dropna()
+    grid = (pd.concat([rows, pos[key]]).drop_duplicates().sort_values(key)
+              .merge(pos, on=key, how="left"))
+    by = grid.groupby("espn_player_id", sort=False)["position"]
+    grid["position"] = grid["position"].fillna(by.ffill()).fillna(by.bfill())
+    df["position"] = df[key].astype({"espn_player_id": float}).merge(grid, on=key, how="left")["position"].to_numpy()
     return df
 
 
@@ -422,6 +510,7 @@ def log_to_mlflow(df: pd.DataFrame, path) -> str:
         mlflow.log_params({"seasons": f"{df.season.min()}-{df.season.max()}", "ewm_halflife": EWM_HALFLIFE,
                            "fg_prior_attempts": FG_PRIOR_ATTEMPTS, "ft_prior_attempts": FT_PRIOR_ATTEMPTS,
                            "rotation_min": ROTATION_MIN, "fresh_absence": FRESH_ABSENCE,
+                           "return_min_absence": RETURN_MIN_ABSENCE, "return_window": RETURN_WINDOW,
                            "n_features": len(FEATURE_COLUMNS), "splits": str(SPLITS),
                            "parquet_sha256": file_sha256(path)})
         mlflow.log_metrics(summary(df))
@@ -441,7 +530,7 @@ def main(argv=None):
     p.add_argument("--out", type=Path, default=OUT_DIR / f"features_v{FEATURE_VERSION}.parquet",
                    help="Parquet file to write (default: data/ml/features_v<N>.parquet)")
     a = p.parse_args(argv)
-    df = build(load_player_games(), load_player_seasons())
+    df = build(load_player_games(), load_player_seasons(), load_positions())
     a.out.parent.mkdir(parents=True, exist_ok=True)
     df.to_parquet(a.out, index=False)
     print(f"{len(df):,} rows x {len(FEATURE_COLUMNS)} features -> {a.out}")

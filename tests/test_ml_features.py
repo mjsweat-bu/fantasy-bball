@@ -4,7 +4,7 @@ Two seasons, three teams. In the second (main) season:
   player 11  AAA -> BBB on day 12 (traded)            player 13  AAA -> BBB on day 8 -> back to AAA on day 16
   player 12  AAA, out days 5-13, then back            player 20  BBB, out the first 5 days (rotation last season)
   player 30  CCC rotation, out for good from day 20   player 33  CCC fringe (2-10 min), gone from day 20
-  player 23  BBB, a 0-minute box score on day 9
+  player 23  BBB, a 0-minute box score on day 9    player 22  BBB, two absences and a short sit (TWICE_OUT)
 """
 import datetime as dt
 
@@ -23,6 +23,8 @@ INJURED, OUT_DAYS = 12, range(5, 14)
 LATE_START, START_OUT = 20, range(0, 5)
 SEASON_ENDING, FRINGE, GONE_FROM = 30, 33, 20
 ZERO_MIN = (23, 9)
+TWICE = 22                                   # BBB: out, back, a short sit, out again; and out late last season
+TWICE_OUT = {PREV: list(range(24, 31)), SEASON: [*range(2, 10), 14, 15, *range(18, 27)]}
 
 
 def schedule(season):
@@ -50,6 +52,8 @@ def roster(team, day, season):
 
 
 def sits(p, day, season):
+    if p == TWICE:
+        return day in TWICE_OUT[season]
     if season == PREV:
         return False
     return ((p == INJURED and day in OUT_DAYS) or (p == LATE_START and day in START_OUT)
@@ -110,9 +114,20 @@ def make_player_seasons():
     return pd.DataFrame(rows)
 
 
+def make_positions():
+    """ESPN ids (nba id + 1000) by season. 31: never listed; 13: PF last season, SG now; 21: not listed this season."""
+    pos = ["PG", "SG", "SF", "C"]
+    rows = [dict(espn_player_id=p + 1000, season=season, position=pos[p % 4])
+            for season in (PREV, SEASON) for ps in BASE.values() for p in ps
+            if p != 31 and not (p == 21 and season == SEASON)]
+    out = pd.DataFrame(rows)
+    out.loc[(out.espn_player_id == 1013) & (out.season == PREV), "position"] = "PF"
+    return out
+
+
 @pytest.fixture(scope="module")
 def built():
-    return F.build(make_player_games(), make_player_seasons())
+    return F.build(make_player_games(), make_player_seasons(), make_positions())
 
 
 def player(df, pid, season=SEASON):
@@ -131,8 +146,9 @@ def frame_equal(a, b):
 
 def build_pair(changed_pg, ps=None):
     keys = ["game_id", "nba_player_id"]
-    a = F.build(make_player_games(), make_player_seasons()).sort_values(keys).reset_index(drop=True)
-    b = F.build(changed_pg, ps if ps is not None else make_player_seasons()).sort_values(keys).reset_index(drop=True)
+    a = F.build(make_player_games(), make_player_seasons(), make_positions()).sort_values(keys).reset_index(drop=True)
+    b = (F.build(changed_pg, ps if ps is not None else make_player_seasons(), make_positions())
+         .sort_values(keys).reset_index(drop=True))
     return a, b
 
 
@@ -362,3 +378,99 @@ def test_splits_and_summary(built):
     s = F.summary(built)
     assert s["rows"] == len(built) and s["played_rows"] + s["missed_rows"] == len(built)
     assert s["extended_rows"] == built.extended.sum() > 0
+
+
+# ------------------------------------------------------------------------------------------ v3: return, role
+
+def test_return_from_an_absence_by_hand(built):
+    inj = player(built, INJURED)
+    first_back = inj.index[(inj.played == 1) & (inj.played_prev == 0)][0]
+    n_missed = int(inj.loc[first_back, "missed_streak"])
+    assert n_missed >= F.RETURN_MIN_ABSENCE
+    before = inj.loc[:first_back - 1]
+    assert before[before.missed_streak < F.RETURN_MIN_ABSENCE].games_since_return.isna().all()   # none yet
+    still_out = inj.loc[:first_back][inj.loc[:first_back].missed_streak >= F.RETURN_MIN_ABSENCE]
+    assert (still_out.games_since_return == 0).all()                    # out, or back tonight: same before tip
+    assert (still_out.return_absence_len == still_out.missed_streak).all()
+    after = inj.loc[first_back + 1:]
+    expect = np.minimum(inj.loc[first_back:].played.cumsum().shift(1).loc[after.index], F.RETURN_WINDOW)
+    assert (after.games_since_return.to_numpy() == expect.to_numpy()).all()
+    assert (after.return_absence_len == n_missed).all()
+    assert after.games_since_return.iloc[0] == 1 and after.games_since_return.max() == F.RETURN_WINDOW
+
+
+def expected_return(rows):
+    """games_since_return / return_absence_len by a plain loop over one player-season's rows."""
+    out, count, length = [], None, None
+    for r in rows.itertuples():
+        absent = r.missed_streak >= F.RETURN_MIN_ABSENCE and (np.isnan(r.min_ewm) or r.min_ewm >= F.ROTATION_MIN)
+        out.append((0.0, r.missed_streak) if absent else
+                   (min(count, F.RETURN_WINDOW) if count else np.nan, length if count else np.nan))
+        if r.played == 1:
+            if absent:
+                count, length = 1, r.missed_streak
+            elif count:
+                count += 1
+    return pd.DataFrame(out, columns=["games_since_return", "return_absence_len"], index=rows.index)
+
+
+def test_return_matches_a_plain_loop(built):
+    for _, rows in built.sort_values("game_date").groupby(["nba_player_id", "season"]):
+        want = expected_return(rows)
+        for col in want:
+            assert frame_equal(rows[col], want[col]), (rows.nba_player_id.iloc[0], rows.season.iloc[0], col)
+    tw = player(built, TWICE)
+    g = tw.games_since_return
+    assert g.isna().iloc[0] and (g == 0).any() and (g > 0).any()
+    resets = (g == 0) & (g.shift(1) > 0)                              # a second absence starts over
+    assert resets.any()
+    lens = tw.loc[g == 1, "return_absence_len"]
+    assert lens.nunique() == 2                                        # each return keeps its own length
+    short = (tw.played == 0) & (tw.missed_streak.between(1, F.RETURN_MIN_ABSENCE - 1)) & (g > 0)
+    assert short.any()                                                # a 1-2 game sit doesn't reset the count
+    prev = player(built, TWICE, PREV)
+    assert (prev.games_since_return.dropna() > 0).any()               # he came back last season...
+    assert g.iloc[:2].isna().all()                                    # ...which doesn't carry into this one
+
+
+def test_deep_bench_sits_are_not_returns(built):
+    fringe = player(built, FRINGE)
+    assert fringe.games_since_return.isna().all()                     # 2-10 minutes: below ROTATION_MIN
+
+
+def test_no_return_without_a_long_absence(built):
+    assert player(built, 10).games_since_return.isna().all()            # never missed a game
+    zero = player(built, ZERO_MIN[0])                                   # one 0-minute game isn't an absence
+    assert zero.games_since_return.isna().all() and zero.return_absence_len.isna().all()
+    late = player(built, LATE_START)                                    # out on opening night counts
+    assert late.index[late.played == 1][0] >= F.RETURN_MIN_ABSENCE
+    first = late.index[late.played == 1][0]
+    assert late.loc[first, "games_since_return"] == 0
+    assert late.loc[first, "return_absence_len"] == first and late.loc[first + 1, "games_since_return"] == 1
+
+
+def test_usage_by_hand(built):
+    pg = make_player_games()
+    pg = pg[pg.season == SEASON]
+    team = pg.groupby(["game_id", "team"]).apply(
+        lambda g: pd.Series({"use": (g.fga + 0.44 * g.fta + g.tov).sum(), "min": g.minutes.sum()}),
+        include_groups=False).reset_index()
+    p = player(built, 21)
+    i = 15
+    played = p.loc[:i - 1][p.loc[:i - 1].played == 1].merge(team, on=["game_id", "team"])
+    use = played.fga + 0.44 * played.fta + played.tov
+    floor = played.minutes * played.use / (played["min"] / 5)
+    assert p.loc[i, "usage_szn"] == pytest.approx(use.sum() / floor.sum())
+    assert p.loc[i, "usage_l10"] == pytest.approx(use.tail(10).sum() / floor.tail(10).sum())
+    assert 0 < p.loc[i, "usage_l10"] < 1 and np.isnan(p.loc[0, "usage_l10"])
+
+
+def test_position(built):
+    assert (player(built, 10).position == F.POSITIONS["SF"]).all()      # 10 % 4 = 2 -> SF
+    assert (player(built, 23).position == F.POSITIONS["C"]).all()
+    assert player(built, 31).position.isna().all()                      # no ESPN position
+    assert (player(built, 13, PREV).position == F.POSITIONS["PF"]).all()  # that season's, not today's
+    assert (player(built, 13).position == F.POSITIONS["SG"]).all()
+    assert (player(built, 21).position == F.POSITIONS["SG"]).all()      # missing season: nearest earlier one
+    no_pos = F.build(make_player_games(), make_player_seasons())
+    assert no_pos.position.isna().all()
