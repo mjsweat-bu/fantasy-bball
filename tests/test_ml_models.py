@@ -166,22 +166,88 @@ def test_ablate_end_to_end(tmp_path, df):
     other.loc[other.index[::50], "extended"] = 1
     other.to_parquet(tmp_path / M.REFERENCE, index=False)
     other[~((other["extended"] == 1) & (other.index % 100 == 0))].to_parquet(tmp_path / "alt.parquet", index=False)
-    arms = {"full": (M.REFERENCE, ()), "alt": ("alt.parquet", ()), "no_race": (M.REFERENCE, ("race",))}
-    comps = [("alt", "alt vs full", "full", "alt"), ("race", "race with vs without", "no_race", "full")]
+    arms = {"full": (M.REFERENCE, ()), "alt": ("alt.parquet", ()), "no_race": (M.REFERENCE, ("race",)),
+            "iso": (M.REFERENCE, (), {"calibration": "isotonic"})}       # a third element goes to Composite
+    comps = [("alt", "alt vs full", "full", "alt"), ("race", "race with vs without", "no_race", "full"),
+             ("iso", "iso vs raw", "full", "iso")]
     import unittest.mock as um
-    with um.patch.object(M, "fit_arm", lambda d, drop=(), hgb=None: _fit_small(d, drop)):
+    with um.patch.object(M, "fit_arm", lambda d, drop=(), hgb=None, **opts: _fit_small(d, drop, **opts)):
         out = M.ablate(tmp_path, boot=20, log=False, arms=arms, comparisons=comps, save_dir=tmp_path / "out")
     (saved,) = (tmp_path / "out").iterdir()
     assert {f.name for f in saved.iterdir()} == {"summary.csv", "compare_alt.csv", "compare_race.csv",
-                                                 "valid_slices_full.csv", "valid_slices_alt.csv",
-                                                 "valid_slices_no_race.csv"}
+                                                 "compare_iso.csv", "valid_slices_full.csv", "valid_slices_alt.csv",
+                                                 "valid_slices_no_race.csv", "valid_slices_iso.csv"}
+    assert out["fitted"]["iso"].calibration == "isotonic" and out["fitted"]["full"].calibration == "none"
+    fig = M.reliability_figure(out["reports"])
+    assert len(fig.axes[0].lines) == 1 + len(arms)                        # the diagonal + one line per arm
     t = out["table"]
-    assert list(t["comparison"]) == ["alt vs full", "race with vs without"]
+    assert list(t["comparison"]) == ["alt vs full", "race with vs without", "iso vs raw"]
     assert t["score"].notna().all() and (t["lo"] <= t["score"]).all() and (t["score"] <= t["hi"]).all()
     assert out["results"]["alt vs full"].attrs["matched"] < out["results"]["race with vs without"].attrs["matched"]
 
 
-def _fit_small(d, drop):
-    model = M.Composite(M.feature_list(drop), hgb=SMALL).fit(d[d["split"] == "train"])
+def _fit_small(d, drop, **opts):
+    model = M.Composite(M.feature_list(drop), hgb=SMALL, **opts).fit(d[d["split"] == "train"])
     valid = d[d["split"] == "valid"]
     return model, valid.join(model.predict(valid).add_prefix("pred_"))
+
+
+# ---------------------------------------------------------------------------------------------- calibration
+
+@pytest.fixture(scope="module")
+def iso(df):
+    return M.fit_arm(df, hgb=SMALL, calibration="isotonic")
+
+
+def test_isotonic_changes_only_p_play(df, fitted, iso):
+    a, b = fitted[0], iso[0]
+    valid = df[df["split"] == "valid"]
+    raw = b.predict(valid, calibrated=False)
+    pd.testing.assert_frame_equal(raw, a.predict(valid))          # same seed: the same classifier and line
+    cal = b.predict(valid)
+    pd.testing.assert_frame_equal(cal.drop(columns="p_play"), raw.drop(columns="p_play"))
+    assert cal["p_play"].between(M.P_CLIP, 1 - M.P_CLIP).all()
+    assert not np.allclose(cal["p_play"], raw["p_play"])
+    order = np.argsort(raw["p_play"].to_numpy(), kind="stable")
+    assert (np.diff(cal["p_play"].to_numpy()[order]) >= -1e-12).all()   # a non-decreasing map of the raw value
+    assert a.params()["p_play_calibration"] == "none" and "isotonic" in b.params()["p_play_calibration"]
+
+
+def test_isotonic_is_fit_on_out_of_fold_predictions(df, iso):
+    from sklearn.ensemble import HistGradientBoostingClassifier
+    from sklearn.isotonic import IsotonicRegression
+
+    model = iso[0]
+    tr = df[df["split"] == "train"]
+    pop = E.p_play_rows(tr)
+    x = model.binner.transform(tr[model.features]).loc[pop, model.p_play_features]
+    y, season = tr.loc[pop, "played"].astype(int), tr.loc[pop, "season"]
+    oof = np.full(len(y), np.nan)
+    for s in (2023, 2024):                                         # each season scored by a model fit on the other
+        held = (season == s).to_numpy()
+        m = HistGradientBoostingClassifier(random_state=M.SEED, **SMALL).fit(x[~held], y[~held])
+        oof[held] = m.predict_proba(x[held])[:, 1]
+    grid = np.linspace(0, 1, 201)
+    fitted_map = model.models["p_play_cal"].predict(grid)
+    want = IsotonicRegression(y_min=0, y_max=1, out_of_bounds="clip").fit(oof, y).predict(grid)
+    np.testing.assert_allclose(fitted_map, want)
+    in_sample = IsotonicRegression(y_min=0, y_max=1, out_of_bounds="clip").fit(
+        model.models["p_play"].predict_proba(x)[:, 1], y).predict(grid)
+    assert not np.allclose(fitted_map, in_sample)                  # the final classifier's own fit isn't used
+
+
+def test_calibration_settings_are_checked(df):
+    with pytest.raises(ValueError, match="calibration must be"):
+        M.Composite(M.feature_list(), calibration="platt").fit(df[df["split"] == "train"])
+    one_season = df[(df["split"] == "train") & (df["season"] == 2023)]
+    with pytest.raises(ValueError, match="two training seasons"):
+        M.Composite(M.feature_list(), hgb=SMALL, calibration="isotonic").fit(one_season)
+
+
+def test_studies():
+    assert M.STUDIES["ablate"]["reference"] == "features_v4.parquet" and M.STUDIES["ablate"]["feature_version"] == 4
+    assert M.STUDIES["calibrate"]["reference"] == f"features_v{F.FEATURE_VERSION}.parquet"
+    assert M.STUDIES["calibrate"]["feature_version"] == F.FEATURE_VERSION
+    for st in M.STUDIES.values():
+        for key, _, a, b in st["comparisons"]:
+            assert {a, b} <= set(st["arms"]) | {"v0_bar"}
