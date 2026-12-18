@@ -238,8 +238,8 @@ compute can scale to zero between runs.
 One row per player x team game, built from `core.player_games` as known before tip-off: availability
 (missed-game streak, share of recent games played), minutes and per-36 rates over several windows, shrunk
 FG%/FT%, usage share and position, last season's line, schedule (rest, back-to-backs), opponent pace and
-allowed stats, games since returning from an absence (and how long it was), and rotation teammates sitting
-tonight. Every column, with the reason it's there, is in `FEATURES` in
+allowed stats, games since returning from an absence (and how long it was), conference standings and the
+playoff race (play-in margin, eliminated, clinched), and rotation teammates sitting tonight. Every column, with the reason it's there, is in `FEATURES` in
 `src/fbb/ml/features.py`; labels are played, minutes and the box score.
 
 - Rows cover every game of a player's team during his stints with it, so games he sat are rows too. A rotation

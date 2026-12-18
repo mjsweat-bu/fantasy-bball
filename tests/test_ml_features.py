@@ -15,6 +15,7 @@ import pytest
 from fbb.ml import features as F
 
 SEASON, PREV = 2025, 2024
+CONF = {"AAA": "East", "BBB": "East", "CCC": "East"}
 STARTS = {PREV: dt.date(2023, 10, 24), SEASON: dt.date(2024, 10, 22)}
 BASE = {"AAA": [10, 11, 12, 13], "BBB": [20, 21, 22, 23], "CCC": [30, 31, 32, 33]}
 TRADED, TRADE_DAY = 11, 12
@@ -127,7 +128,7 @@ def make_positions():
 
 @pytest.fixture(scope="module")
 def built():
-    return F.build(make_player_games(), make_player_seasons(), make_positions())
+    return F.build(make_player_games(), make_player_seasons(), make_positions(), CONF)
 
 
 def player(df, pid, season=SEASON):
@@ -146,8 +147,9 @@ def frame_equal(a, b):
 
 def build_pair(changed_pg, ps=None):
     keys = ["game_id", "nba_player_id"]
-    a = F.build(make_player_games(), make_player_seasons(), make_positions()).sort_values(keys).reset_index(drop=True)
-    b = (F.build(changed_pg, ps if ps is not None else make_player_seasons(), make_positions())
+    a = (F.build(make_player_games(), make_player_seasons(), make_positions(), CONF)
+         .sort_values(keys).reset_index(drop=True))
+    b = (F.build(changed_pg, ps if ps is not None else make_player_seasons(), make_positions(), CONF)
          .sort_values(keys).reset_index(drop=True))
     return a, b
 
@@ -166,8 +168,10 @@ def test_columns_match_the_catalog(built):
     assert not built.duplicated(["nba_player_id", "game_date"]).any()      # one game per player per date
 
 
-def test_no_peeking_at_the_game_itself():
+def test_no_peeking_at_the_game_itself(monkeypatch):
     """Rewrite one mid-season game's box score: no feature may change for that game or any earlier one."""
+    for name, v in (("PLAYIN_SPOTS", 1), ("DIRECT_SPOTS", 1), ("SEASON_GAMES", 20)):
+        monkeypatch.setattr(F, name, v)            # a 3-team race small enough for the flags to move
     target = f"{SEASON}g015"
     pg = make_player_games()
     hit = pg.game_id == target
@@ -365,8 +369,16 @@ def test_prior_season_age_and_shrunk_shooting(built):
     assert (p10.age == 25).all()                          # this season's row
     assert (player(built, 31).age == 26).all()            # no row this season: 25 last season + 1
     assert player(built, 32).prior_gp.isna().all() and player(built, 32).age.isna().all()
-    prior_fg = (6 * 60 + F.LEAGUE_PRIOR_ATTEMPTS * F.LEAGUE_FG) / (12 * 60 + F.LEAGUE_PRIOR_ATTEMPTS)
+    last = make_player_games()
+    last = last[(last.nba_player_id == 10) & (last.season == PREV)]        # last season's box scores, not the file
+    k = F.LEAGUE_PRIOR_ATTEMPTS
+    prior_fg = (last.fgm.sum() + k * F.LEAGUE_FG) / (last.fga.sum() + k)
     assert p10.fg_pct_shrunk.iloc[0] == pytest.approx(prior_fg)       # no games yet: all prior
+    prior_ft = (last.ftm.sum() + k * F.LEAGUE_FT) / (last.fta.sum() + k)
+    assert p10.ft_pct_shrunk.iloc[0] == pytest.approx(prior_ft)
+    # a season with no box scores loaded falls back to the file's per-game line
+    first = player(built, 10, PREV)
+    assert first.fg_pct_shrunk.iloc[0] == pytest.approx((6 * 60 + k * F.LEAGUE_FG) / (12 * 60 + k))
     played = p10.iloc[:10][p10.iloc[:10].played == 1]
     want = (played.fgm.sum() + F.FG_PRIOR_ATTEMPTS * prior_fg) / (played.fga.sum() + F.FG_PRIOR_ATTEMPTS)
     assert p10.iloc[10].fg_pct_shrunk == pytest.approx(want)
@@ -472,5 +484,109 @@ def test_position(built):
     assert (player(built, 13, PREV).position == F.POSITIONS["PF"]).all()  # that season's, not today's
     assert (player(built, 13).position == F.POSITIONS["SG"]).all()
     assert (player(built, 21).position == F.POSITIONS["SG"]).all()      # missing season: nearest earlier one
-    no_pos = F.build(make_player_games(), make_player_seasons())
+    no_pos = F.build(make_player_games(), make_player_seasons(), conferences=CONF)
     assert no_pos.position.isna().all()
+
+
+# ------------------------------------------------------------------------------------------ playoff race
+
+def expected_race(pg, season, spots, direct, season_games):
+    """Standings before each team game, by a plain loop over earlier dates (one conference)."""
+    games = (pg[pg.season == season].groupby(["game_id", "team"], as_index=False)
+             .agg(date=("game_date", "first"), result=("result", "first")))
+    teams = sorted(games.team.unique())
+    out = {}
+    for _, g in games.iterrows():
+        before = games[games.date < g.date]
+        w = {t: int((before[before.team == t].result == "W").sum()) for t in teams}
+        n = {t: int((before.team == t).sum()) for t in teams}
+        lost = {t: n[t] - w[t] for t in teams}
+        pct = {t: w[t] / n[t] if n[t] else np.nan for t in teams}
+        order = sorted(teams, key=lambda t: (-(pct[t] if n[t] else -1.0), -(w[t] - lost[t])))
+        me = g.team
+        known = [pct[t] for t in teams if n[t]]
+        rank = 1 + sum(p > pct[me] for p in known) if n[me] else np.nan
+        if not n[me]:
+            margin = np.nan
+        elif order.index(me) < spots:
+            o = order[spots]
+            margin = ((w[me] - w[o]) + (lost[o] - lost[me])) / 2
+        else:
+            o = order[spots - 1]
+            margin = -((w[o] - w[me]) + (lost[me] - lost[o])) / 2
+        left = {t: season_games - n[t] for t in teams}
+        rivals = [t for t in teams if t != me]
+        out[(g.game_id, me)] = (rank, margin,
+                                float(sum(w[t] > w[me] + left[me] for t in rivals) >= spots),
+                                float(sum(w[t] + left[t] >= w[me] for t in rivals) <= direct - 1))
+    return out
+
+
+def test_race_matches_a_plain_loop(monkeypatch):
+    # three made-up teams race in one conference ("", not in CONFERENCES): 1 play-in spot, 1 direct, 20 games
+    monkeypatch.setattr(F, "PLAYIN_SPOTS", 1)
+    monkeypatch.setattr(F, "DIRECT_SPOTS", 1)
+    monkeypatch.setattr(F, "SEASON_GAMES", 20)
+    pg = make_player_games()
+    df = F.build(pg, make_player_seasons(), make_positions(), CONF)
+    want = expected_race(pg, SEASON, spots=1, direct=1, season_games=20)
+    got = df[df.season == SEASON].drop_duplicates(["game_id", "team"])
+    assert len(got) == len(want)
+    cols = ["conf_rank", "playin_margin", "eliminated", "clinched_top6"]
+    for _, r in got.iterrows():
+        assert frame_equal(r[cols].astype(float), pd.Series(want[(r.game_id, r.team)], dtype=float)), r.game_id
+    late = got[got.game_date == got.game_date.max()]
+    assert late.eliminated.sum() + late.clinched_top6.sum() > 0      # the race is decided by the last day
+
+
+def test_race_ignores_games_earlier_the_same_day():
+    day1, day2 = pd.Timestamp("2025-01-01"), pd.Timestamp("2025-01-02")
+    tg = pd.DataFrame({"season": 2025, "team": ["BOS", "NYK", "BOS", "MIA", "NYK", "MIA"],
+                       "game_date": [day1, day1, day2, day2, day2, day2],
+                       "win": [1.0, 0.0, 1.0, 0.0, 1.0, 0.0]})
+    r = F.race(tg).set_index(["team", "game_date"])
+    assert np.isnan(r.loc[("BOS", day1), "conf_rank"])                  # nobody has played yet
+    assert r.loc[("BOS", day2), "conf_rank"] == 1 and r.loc[("NYK", day2), "conf_rank"] == 2
+    assert np.isnan(r.loc[("MIA", day2), "conf_rank"])                  # MIA's first game; day-2 results unseen
+
+
+def test_unknown_team_is_an_error():
+    tg = pd.DataFrame({"season": 2025, "team": ["BOS", "XYZ"], "game_date": pd.Timestamp("2025-01-01"),
+                       "win": [1.0, 0.0]})
+    with pytest.raises(ValueError, match="XYZ"):
+        F.race(tg)
+
+
+def test_conferences_cover_the_league():
+    assert sorted(set(F.CONFERENCES.values())) == ["East", "West"]
+    assert sum(v == "East" for v in F.CONFERENCES.values()) == 15 == sum(v == "West" for v in F.CONFERENCES.values())
+    assert {"PHI", "PHX", "BKN", "NOP"} <= set(F.CONFERENCES)          # stats.nba.com codes, not ESPN's PHL/PHO
+
+
+def test_race_by_hand(monkeypatch):
+    """Four East teams, 1 play-in spot, 2 direct spots, 4-game season; a West pair plays the same days.
+    Going into day 4: BOS 3-0, PHI 1-1, MIA 1-2, NYK 0-2 (games left 1, 2, 1, 2)."""
+    monkeypatch.setattr(F, "PLAYIN_SPOTS", 1)
+    monkeypatch.setattr(F, "DIRECT_SPOTS", 2)
+    monkeypatch.setattr(F, "SEASON_GAMES", 4)
+    days = pd.date_range("2025-01-01", periods=4)
+    east = [(0, "BOS", "NYK"), (0, "PHI", "MIA"), (1, "BOS", "PHI"), (1, "MIA", "NYK"), (2, "BOS", "MIA"),
+            (3, "BOS", "NYK"), (3, "MIA", "PHI")]                       # (day, winner, loser)
+    west = [(d, "DEN", "LAL") for d in range(4)]
+
+    def tg(games):
+        return pd.DataFrame([{"season": 2025, "team": t, "game_date": days[d], "win": float(t == w)}
+                             for d, w, l in games for t in (w, l)])
+
+    both = F.race(tg(east + west)).set_index(["team", "game_date"])
+    day4 = both.xs(days[3], level="game_date")
+    assert day4.loc[["BOS", "PHI", "MIA", "NYK"], "conf_rank"].tolist() == [1, 2, 3, 4]
+    # BOS is 1.5 games ahead of PHI (11th place's stand-in); the others trail BOS
+    assert day4.loc[["BOS", "PHI", "MIA", "NYK"], "playin_margin"].tolist() == [1.5, -1.5, -2.0, -2.5]
+    # MIA and NYK can't reach 3 wins; PHI can tie BOS at 3, and a tie keeps it alive
+    assert day4.loc[["BOS", "PHI", "MIA", "NYK"], "eliminated"].tolist() == [0, 0, 1, 1]
+    # only PHI can still reach BOS's 3 wins, so BOS is sure of a top-2 place; nobody else is
+    assert day4.loc[["BOS", "PHI", "MIA", "NYK"], "clinched_top6"].tolist() == [1, 0, 0, 0]
+    assert day4.loc["DEN", "conf_rank"] == 1 and day4.loc["LAL", "conf_rank"] == 2     # its own conference
+    east_only = F.race(tg(east)).set_index(["team", "game_date"])
+    assert frame_equal(both.loc[east_only.index], east_only)                          # West doesn't leak in

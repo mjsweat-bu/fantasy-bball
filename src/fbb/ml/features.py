@@ -31,6 +31,7 @@ Sources: core.player_games (stats.nba.com logs; the schedule is rebuilt from the
 never cross between ESPN and NBA), data/nba_player_seasons.csv: last season's per-game line and this
 season's age (no current-season stats are read from it), and raw.espn_players: each season's ESPN position
 (by espn_player_id; the value ESPN listed for that season, which can be from a load late in it).
+Conferences (for the `race` group) are the CONFERENCES table below, not data.
 """
 from __future__ import annotations
 
@@ -42,7 +43,7 @@ import pandas as pd
 
 from fbb import config
 
-FEATURE_VERSION = 3
+FEATURE_VERSION = 4
 FIRST_SEASON = 2022                      # first season of NBA game logs in the database
 SPLITS = {2022: "train", 2023: "train", 2024: "train", 2025: "valid", 2026: "test"}   # later seasons: "live"
 AGES_CSV = config.ROOT / "data" / "nba_player_seasons.csv"
@@ -63,6 +64,15 @@ FRESH_ABSENCE = 3         # a teammate's absence counts as "fresh" for his first
 RETURN_MIN_ABSENCE = 3    # missing this many team games in a row makes his next game a "return"
 RETURN_WINDOW = 10        # games_since_return stops counting here ("long since back")
 POSITIONS = {"PG": 1, "SG": 2, "SF": 3, "PF": 4, "C": 5}   # guard-to-big scale, so a tree can split it
+SEASON_GAMES = 82         # regular-season games per team
+PLAYIN_SPOTS = 10         # top 10 of a conference reach the play-in
+DIRECT_SPOTS = 6          # top 6 go straight to the playoffs
+CONFERENCES = {           # stats.nba.com team codes (core.player_games); a team not listed is an error
+    **dict.fromkeys(["ATL", "BOS", "BKN", "CHA", "CHI", "CLE", "DET", "IND", "MIA", "MIL", "NYK", "ORL", "PHI",
+                     "TOR", "WAS"], "East"),
+    **dict.fromkeys(["DAL", "DEN", "GSW", "HOU", "LAC", "LAL", "MEM", "MIN", "NOP", "OKC", "PHX", "POR", "SAC",
+                     "SAS", "UTA"], "West"),
+}
 
 _rates = {f"{s}_p36_{w}": f"{s.upper()} per 36 minutes, {d}"
           for s in RATE_STATS for w, d in (("l10", "last 10 games played"), ("szn", "this season so far"))}
@@ -126,6 +136,17 @@ FEATURES: dict[str, dict[str, str]] = {
         "team_win_pct": "his team's win share so far; bad teams sit veterans late in the season",
         "team_pace": "his team's possessions per 48 minutes so far",
     },
+    "race": {
+        "conf_rank": "his team's place in its conference by win share, from games before today (ties share a place)",
+        "playin_margin": f"games ahead of (+) the {PLAYIN_SPOTS + 1}th-place team, or behind (-) the "
+                         f"{PLAYIN_SPOTS}th, in its conference: how much the play-in race is still worth (places go "
+                         "by win share, so a team inside with fewer games played can show a small minus)",
+        "eliminated": f"1 = can't reach the top {PLAYIN_SPOTS} even by winning out ({PLAYIN_SPOTS} conference rivals "
+                      "already have more wins; tiebreakers ignored): a player who sits on such a team tends to "
+                      "stay out (shutdowns); healthy players don't sit more",
+        "clinched_top6": f"1 = sure of a top-{DIRECT_SPOTS} place (at most {DIRECT_SPOTS - 1} rivals can still reach "
+                         "its wins; tiebreakers ignored): stars rested before the playoffs",
+    },
     "opponent": {
         "opp_pace": "opponent's possessions per 48 so far; more possessions = more stats for everyone",
         "opp_allowed_pts": "points per game the opponent allows",
@@ -173,20 +194,22 @@ def load_player_seasons(path=AGES_CSV) -> pd.DataFrame:
 
 # ---------------------------------------------------------------------------------------------- building
 
-def build(pg: pd.DataFrame, player_seasons: pd.DataFrame, positions: pd.DataFrame | None = None) -> pd.DataFrame:
+def build(pg: pd.DataFrame, player_seasons: pd.DataFrame, positions: pd.DataFrame | None = None,
+          conferences: dict[str, str] | None = None) -> pd.DataFrame:
     """The feature table from box scores, the player-season file and positions (espn_player_id, position).
-    Pure: no database, no network. Without positions, `position` is blank."""
+    Pure: no database, no network. Without positions, `position` is blank. `conferences` (team -> conference)
+    defaults to CONFERENCES."""
     pg = pg.copy()
     pg["game_date"] = pd.to_datetime(pg["game_date"])
     pg["minutes"] = pd.to_numeric(pg["minutes"], errors="coerce").fillna(0.0)
     pg = pg.sort_values(["nba_player_id", "season", "game_date", "game_id"], kind="stable").reset_index(drop=True)
-    tg = team_games(pg)
+    tg = team_games(pg, conferences)
     df = expected_games(pg, tg, stints(pg, tg))
     df = add_team_totals(df, tg)
     df = add_player_history(df)
     df = add_return(df)
     df = add_team_context(df, tg)
-    df = add_prior_season(df, player_seasons)
+    df = add_prior_season(df, player_seasons, pg)
     df = add_position(df, positions)
     df["split"] = df["season"].map(SPLITS).fillna("live")
     return df[META + FEATURE_COLUMNS + LABELS].reset_index(drop=True)
@@ -204,7 +227,7 @@ def _prior_mean(s: pd.Series, by) -> pd.Series:
     return total / count.where(count > 0)
 
 
-def team_games(pg: pd.DataFrame) -> pd.DataFrame:
+def team_games(pg: pd.DataFrame, conferences: dict[str, str] | None = None) -> pd.DataFrame:
     """One row per team x game with box-score totals, the opponent's totals and as-of-tip-off team features."""
     sums = ["minutes", "pts", "reb", "oreb", "ast", "stl", "blk", "tov", "fg3m", "fga", "fta"]
     tg = (pg.groupby(["season", "game_id", "team"], as_index=False)
@@ -234,7 +257,62 @@ def team_games(pg: pd.DataFrame) -> pd.DataFrame:
     o = tg[["game_id", "team", "team_pace"] + [f"_{n}" for n in asof]].rename(
         columns={"team": "opponent", "team_pace": "opp_pace", **{f"_{n}": f"opp_{n}" for n in asof}})
     tg = tg.merge(o, on=["game_id", "opponent"], how="left")
+    tg = tg.merge(race(tg, conferences), on=["season", "team", "game_date"], how="left")
     return tg.drop(columns=[f"_{n}" for n in asof])
+
+
+def race(tg: pd.DataFrame, conferences: dict[str, str] | None = None) -> pd.DataFrame:
+    """Conference standings going into each team game day (games on earlier dates only), as race features.
+    One row per season x team x date the team played. A team missing from `conferences` (default CONFERENCES)
+    raises: lumped into a made-up conference its flags would be wrong without any sign of it."""
+    conferences = CONFERENCES if conferences is None else conferences
+    unknown = sorted(set(tg["team"]) - set(conferences))
+    if unknown:
+        raise ValueError(f"teams with no conference: {unknown}; add them to features.CONFERENCES")
+    out = []
+    for season, s in tg.groupby("season", sort=True):
+        teams = sorted(s["team"].unique())
+        dates = pd.DatetimeIndex(np.sort(s["game_date"].unique()))
+        wins = np.zeros((len(teams), len(dates)))
+        games = np.zeros((len(teams), len(dates)))
+        for i, team in enumerate(teams):
+            g = s[s["team"] == team].sort_values("game_date", kind="stable")
+            k = np.searchsorted(g["game_date"].to_numpy(), dates.to_numpy(), side="left")   # games before each date
+            wins[i] = np.r_[0.0, g["win"].cumsum().to_numpy()][k]
+            games[i] = k
+        played = {(t, d) for t, d in zip(s["team"], s["game_date"])}
+        conf = np.array([conferences[t] for t in teams])
+        for j, date in enumerate(dates):
+            for c in np.unique(conf):
+                idx = np.flatnonzero(conf == c)
+                w, n = wins[idx, j], games[idx, j]
+                lost, left = n - w, SEASON_GAMES - n
+                pct = np.where(n > 0, w / np.maximum(n, 1), np.nan)
+                rank = pd.Series(pct).rank(method="min", ascending=False).to_numpy()
+                # standings order: win share, then wins minus losses; teams without a game last
+                order = np.lexsort((-(w - lost), -np.nan_to_num(pct, nan=-1.0)))
+                pos = np.empty(len(idx), dtype=int)
+                pos[order] = np.arange(len(idx))
+                margin = np.full(len(idx), np.nan)
+                if len(idx) > PLAYIN_SPOTS:
+                    last_in, first_out = order[PLAYIN_SPOTS - 1], order[PLAYIN_SPOTS]
+                    inside = pos < PLAYIN_SPOTS
+                    margin = np.where(inside,
+                                      ((w - w[first_out]) + (lost[first_out] - lost)) / 2,
+                                      -((w[last_in] - w) + (lost - lost[last_in])) / 2)
+                    margin = np.where(n > 0, margin, np.nan)
+                for a, i in enumerate(idx):
+                    if (teams[i], date) not in played:
+                        continue
+                    rivals = np.arange(len(idx)) != a
+                    out.append({
+                        "season": season, "team": teams[i], "game_date": date, "conf_rank": rank[a],
+                        "playin_margin": margin[a],
+                        "eliminated": float((w[rivals] > w[a] + left[a]).sum() >= PLAYIN_SPOTS),
+                        "clinched_top6": float((w[rivals] + left[rivals] >= w[a]).sum() <= DIRECT_SPOTS - 1),
+                    })
+    cols = ["season", "team", "game_date", "conf_rank", "playin_margin", "eliminated", "clinched_top6"]
+    return pd.DataFrame(out, columns=cols)
 
 
 def _count_in_window(tg: pd.DataFrame, days: int) -> pd.Series:
@@ -423,8 +501,8 @@ def add_position(df: pd.DataFrame, positions: pd.DataFrame | None) -> pd.DataFra
 def add_team_context(df: pd.DataFrame, tg: pd.DataFrame) -> pd.DataFrame:
     """Schedule, team and opponent features, and the rotation teammates who start sitting tonight."""
     t = tg[["game_id", "team", "days_rest", "is_b2b", "team_games_last7", "team_game_no", "team_win_pct",
-            "team_pace", "opp_pace", "opp_allowed_pts", "opp_allowed_reb", "opp_allowed_ast", "opp_allowed_fg3m",
-            "opp_forced_tov", "opp_own_tov", "opp_own_fga"]]
+            "team_pace", "conf_rank", "playin_margin", "eliminated", "clinched_top6", "opp_pace", "opp_allowed_pts",
+            "opp_allowed_reb", "opp_allowed_ast", "opp_allowed_fg3m", "opp_forced_tov", "opp_own_tov", "opp_own_fga"]]
     df = df.merge(t, on=["game_id", "team"], how="left")
     df["is_home"] = df["is_home"].astype(float)
 
@@ -438,8 +516,9 @@ def add_team_context(df: pd.DataFrame, tg: pd.DataFrame) -> pd.DataFrame:
     return df
 
 
-def add_prior_season(df: pd.DataFrame, ps: pd.DataFrame) -> pd.DataFrame:
-    """This season's age and last season's per-game line; shrunk FG%/FT%."""
+def add_prior_season(df: pd.DataFrame, ps: pd.DataFrame, pg: pd.DataFrame | None = None) -> pd.DataFrame:
+    """This season's age and last season's per-game line; shrunk FG%/FT%. Last season's FG% and FT% come from
+    its box-score totals in `pg` when that season is there (exact), else from the file's rounded per-game line."""
     ps = ps.rename(columns={"PLAYER_ID": "nba_player_id"})
     last = ps.assign(season=ps["season"] + 1)       # last season's line, keyed by the season it's used in
     m = pd.DataFrame({"nba_player_id": last["nba_player_id"], "season": last["season"],
@@ -451,6 +530,14 @@ def add_prior_season(df: pd.DataFrame, ps: pd.DataFrame) -> pd.DataFrame:
     k = LEAGUE_PRIOR_ATTEMPTS
     m["_prior_fg"] = (last["FGM"] * last["GP"] + k * LEAGUE_FG) / (last["FGA"] * last["GP"] + k)
     m["_prior_ft"] = (last["FTM"] * last["GP"] + k * LEAGUE_FT) / (last["FTA"] * last["GP"] + k)
+    if pg is not None:
+        tot = pg.groupby(["nba_player_id", "season"], as_index=False)[["fgm", "fga", "ftm", "fta"]].sum()
+        tot = tot.assign(season=tot["season"] + 1)
+        tot["_box_fg"] = (tot["fgm"] + k * LEAGUE_FG) / (tot["fga"] + k)
+        tot["_box_ft"] = (tot["ftm"] + k * LEAGUE_FT) / (tot["fta"] + k)
+        m = m.merge(tot[["nba_player_id", "season", "_box_fg", "_box_ft"]], on=["nba_player_id", "season"], how="outer")
+        m["_prior_fg"] = m.pop("_box_fg").fillna(m["_prior_fg"])
+        m["_prior_ft"] = m.pop("_box_ft").fillna(m["_prior_ft"])
     df = df.merge(m, on=["nba_player_id", "season"], how="left")
 
     age = ps[["nba_player_id", "season", "AGE"]].rename(columns={"AGE": "age"})
@@ -511,6 +598,7 @@ def log_to_mlflow(df: pd.DataFrame, path) -> str:
                            "fg_prior_attempts": FG_PRIOR_ATTEMPTS, "ft_prior_attempts": FT_PRIOR_ATTEMPTS,
                            "rotation_min": ROTATION_MIN, "fresh_absence": FRESH_ABSENCE,
                            "return_min_absence": RETURN_MIN_ABSENCE, "return_window": RETURN_WINDOW,
+                           "playin_spots": PLAYIN_SPOTS, "direct_spots": DIRECT_SPOTS, "season_games": SEASON_GAMES,
                            "n_features": len(FEATURE_COLUMNS), "splits": str(SPLITS),
                            "parquet_sha256": file_sha256(path)})
         mlflow.log_metrics(summary(df))
