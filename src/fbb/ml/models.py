@@ -54,6 +54,16 @@ if it passes the coverage check; else neither (report, no pick). Everything but 
 every arm, so `score` must be exactly 0 (decide_minutes raises otherwise). Result (MLflow run ee30dc7d, 2026-12-18):
 "residual", now the default. Quantile HGB pinball -0.4% vs residual, CI [-0.0124, +0.0009] touches 0 (CQR the same);
 residual coverage 0.812, tails 0.099 / 0.089. The quantile models stopped at max_iter (100), so a sweep may revisit.
+`makes` (decision rule set 2026-12-18, before any run; decide_makes() applies it): make% "shrunk" (the feature
+table's fg/ft_pct_shrunk: this season's makes plus a fixed 100 FGA / 40 FTA of last season's league-shrunk %) vs
+"betabin" (empirical-Bayes beta-binomial on the same information: this season's makes and attempts before the game
+and last season's totals; a population Beta prior per ESPN position, last season's evidence added to it, and a drift
+strength for talent change between seasons, all fit by marginal likelihood on the training player-seasons). Current
+build, valid 2025 headline played rows, paired date x player bootstrap. Both arms share everything else, so every
+headline metric but the MAKE_METRICS must be identical (decide_makes raises otherwise). Per stat, independently
+(FG% via fgm, FT% via ftm): "betabin" iff the wse_<pct> difference (betabin - shrunk) is below 0 with its 95% CI
+upper bound below 0, AND the dev_<makes> and ev_dev_<makes> differences are below 0 (point estimates: no regression
+on the makes losses); else "shrunk" (a tie keeps the current, simpler estimate).
 The record is MLflow run 19e70a6b (2026-12-17), on the v4 builds with the earlier availability rows (min_ewm >= 10
 only). The arms still read the v4 files, but a re-run uses the current evaluate.p_play_rows (param p_play_pop),
 so its numbers differ slightly from that record.
@@ -414,6 +424,29 @@ def decide_minutes(out: dict) -> str:
     if coverage_ok(out["reports"]["residual"]):
         return "residual"
     return "neither"
+
+
+MAKE_STATS = {"fgm": "fg_pct", "ftm": "ft_pct"}       # makes -> the percentage category they set
+MAKE_METRICS = {f"wse_{p}" for p in MAKE_STATS.values()} | {f"{k}_{m}" for m in MAKE_STATS for k in ("dev", "ev_dev")}
+MAKES_KEY = "makes_betabin"                             # the makes study's comparison key (betabin vs shrunk)
+
+
+def decide_makes(out: dict) -> dict[str, str]:
+    """The makes study's rule (set 2026-12-18 before any run), per stat: "betabin" iff wse_<pct> diff (betabin -
+    shrunk) < 0 with the 95% CI upper bound < 0, and the dev_<makes> and ev_dev_<makes> diffs are < 0; else "shrunk".
+    Raises if any other headline metric differs between the arms (only make% may change)."""
+    name = next(n for n, k in out["keys"].items() if k == MAKES_KEY)
+    r = out["results"][name]
+    h = r[r["slice"] == "headline"].set_index("metric")
+    other = h.drop(index=[m for m in h.index if m in MAKE_METRICS or m == "score"])
+    if not len(other) or other["diff"].abs().max() > 1e-12:
+        raise ValueError("the makes arms differ outside make% (a non-makes headline metric moved)")
+    decision = {}
+    for mk, pct in MAKE_STATS.items():
+        wse, dev, ev = (h.loc[m] for m in (f"wse_{pct}", f"dev_{mk}", f"ev_dev_{mk}"))
+        win = wse["diff"] < 0 and wse["hi"] < 0 and dev["diff"] < 0 and ev["diff"] < 0
+        decision[mk] = "betabin" if win else "shrunk"
+    return decision
 
 
 DIAG_SLICES = ("headline", "min_10_15", "min_15plus", "missed_1-2", "teammates_out")

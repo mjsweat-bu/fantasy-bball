@@ -404,3 +404,28 @@ def test_minutes_study_end_to_end(tmp_path):
     assert (out["minutes_diag"].loc[out["minutes_diag"]["arm"] == "residual", "crossing"] == 0).all()
     (saved,) = (tmp_path / "out").iterdir()
     assert {"minutes_diagnostics.csv", "decision.txt"} <= {f.name for f in saved.iterdir()}
+
+
+# ---------------------------------------------------------------------------------------------- make%
+
+def _makes_cmp(fg=(-1e-3, -1e-4, -.01, -.01), ft=(-1e-3, -1e-4, -.01, -.01), other=0.0):
+    """A makes comparison table: per stat (wse diff, its CI upper bound, dev diff, ev_dev diff)."""
+    rows = [("score", -1e-4, -2e-4, 0.0), ("dev_pts", other, other, other), ("mae_minutes", 0.0, 0.0, 0.0)]
+    for (mk, pct), (wse, hi, dev, ev) in zip(M.MAKE_STATS.items(), (fg, ft)):
+        rows += [(f"wse_{pct}", wse, hi, wse - 1e-3), (f"dev_{mk}", dev, dev + .01, dev - .01),
+                 (f"ev_dev_{mk}", ev, ev + .01, ev - .01)]
+    t = pd.DataFrame([{"slice": "headline", "metric": m, "diff": d, "hi": hi, "lo": lo} for m, d, hi, lo in rows])
+    return {"keys": {"make% betabin vs shrunk": M.MAKES_KEY}, "results": {"make% betabin vs shrunk": t}}
+
+
+@pytest.mark.parametrize("fg, ft, want", [
+    ((-1e-3, -1e-4, -.01, -.01), (-1e-3, -1e-4, -.01, -.01), {"fgm": "betabin", "ftm": "betabin"}),
+    ((-1e-3, 1e-4, -.01, -.01), (-1e-3, -1e-4, -.01, -.01), {"fgm": "shrunk", "ftm": "betabin"}),   # FG CI touches 0
+    ((1e-3, 2e-3, -.01, -.01), (-1e-3, -1e-4, .01, -.01), {"fgm": "shrunk", "ftm": "shrunk"}),      # FT dev regresses
+    ((-1e-3, -1e-4, -.01, 1e-4), (-1e-3, -1e-4, -.01, -.01), {"fgm": "shrunk", "ftm": "betabin"}),  # FG ev_dev worse
+    ((0.0, 1e-4, 0.0, 0.0), (0.0, 1e-4, 0.0, 0.0), {"fgm": "shrunk", "ftm": "shrunk"}),             # a tie
+])
+def test_decide_makes(fg, ft, want):
+    assert M.decide_makes(_makes_cmp(fg, ft)) == want
+    with pytest.raises(ValueError, match="outside make%"):
+        M.decide_makes(_makes_cmp(fg, ft, other=1e-6))
