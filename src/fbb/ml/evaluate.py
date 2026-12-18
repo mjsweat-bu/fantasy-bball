@@ -8,6 +8,11 @@ Metrics (the agreed definition of "better"; every one is a loss, lower is better
 - wse_fg_pct, wse_ft_pct: squared error of the implied FG% (pred_fgm / pred_fga) and FT% on games played,
   weighted by attempts (accuracy on its own; dev_fgm mixes it with volume).
 - mae_minutes: mean absolute error of minutes on games played.
+- minutes distribution, when the model gives pred_minutes_p10 / _p50 / _p90 (MINUTES_Q), on games played:
+  pinball_minutes_p10 / _p50 / _p90 (quantile loss) and pinball_minutes, their mean (a loss). Not losses, for
+  diagnosis and the coverage check: cover_minutes_80 (share inside [p10, p90]), below_minutes_p10,
+  above_minutes_p90 and width_minutes_80. Minutes are whole numbers, so a row exactly on an endpoint counts half
+  inside and half outside (the three shares add up to 1).
 - pplay_logloss, pplay_brier: P(plays) on the availability rows: players with min_ewm >= P_PLAY_MIN_EWM
   (last season's minutes per game stand in before his first game this season; P_PLAY_POP), without the first
   row of a stint that wasn't head-extended (played by construction). pplay_ece and a reliability table come
@@ -52,6 +57,7 @@ WINDOW_END = {2022: "2022-04-10", 2023: "2023-03-19", 2024: "2024-03-17", 2025: 
               2026: "2026-03-15", 2027: "2027-03-14"}
 MISSED_BUCKETS = {"0": (0, 0), "1-2": (1, 2), "3-5": (3, 5), "6-15": (6, 15), "16plus": (16, np.inf)}
 LABELS = ["played", "minutes"] + COUNT_STATS
+MINUTES_Q = {"p10": 0.1, "p50": 0.5, "p90": 0.9}     # pred_minutes_<key> -> quantile level
 LOGGED_SLICES = ("headline",)   # slices logged as MLflow metrics; the full table goes in as a CSV artifact
 
 
@@ -134,6 +140,8 @@ def losses(s: pd.DataFrame) -> dict[str, tuple[np.ndarray, np.ndarray, np.ndarra
             out[f"wse_{pct}"] = (np.where(rows, err, 0.0) ** 2, rows, a)
     if "pred_minutes" in s:
         out["mae_minutes"] = (np.abs(s["minutes"].to_numpy(float) - s["pred_minutes"].to_numpy(float)), played, one)
+    if all(f"pred_minutes_{k}" in s for k in MINUTES_Q):
+        out.update(minutes_dist_losses(s["minutes"], {k: s[f"pred_minutes_{k}"] for k in MINUTES_Q}, played))
     if "pred_p_play" in s:
         pop = p_play_rows(s).to_numpy()
         y, p = s["played"].to_numpy(float), s["pred_p_play"].to_numpy(float)
@@ -142,6 +150,31 @@ def losses(s: pd.DataFrame) -> dict[str, tuple[np.ndarray, np.ndarray, np.ndarra
         for st in COUNT_STATS:
             if f"pred_{st}" in s:
                 out[f"ev_dev_{st}"] = (poisson_deviance(s[st], p * s[f"pred_{st}"].to_numpy(float)), pop, one)
+    return out
+
+
+def pinball(y, q_pred, q: float) -> np.ndarray:
+    """Per-row quantile (pinball) loss of a level-q prediction."""
+    d = np.asarray(y, float) - np.asarray(q_pred, float)
+    return np.maximum(q * d, (q - 1) * d)
+
+
+def minutes_dist_losses(y, preds: dict, rows: np.ndarray) -> dict:
+    """Pinball losses and [p10, p90] coverage (endpoint ties count half) for losses()."""
+    y = np.asarray(y, float)
+    one = np.ones(len(y))
+    out, pins = {}, []
+    for k, q in MINUTES_Q.items():
+        pins.append(pinball(y, preds[k], q))
+        out[f"pinball_minutes_{k}"] = (pins[-1], rows, one)
+    out["pinball_minutes"] = (np.mean(pins, axis=0), rows, one)
+    lo, hi = np.asarray(preds["p10"], float), np.asarray(preds["p90"], float)
+    below = (y < lo) + 0.5 * (y == lo)
+    above = (y > hi) + 0.5 * (y == hi)
+    out["below_minutes_p10"] = (below, rows, one)
+    out["above_minutes_p90"] = (above, rows, one)
+    out["cover_minutes_80"] = (1.0 - below - above, rows, one)
+    out["width_minutes_80"] = (hi - lo, rows, one)
     return out
 
 

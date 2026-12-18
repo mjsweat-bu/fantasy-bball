@@ -4,12 +4,18 @@
     python -m fbb.ml.models ablate --no-log      # print only
     python -m fbb.ml.models ablate --boot 200    # fewer bootstrap resamples (quicker, rougher intervals)
     python -m fbb.ml.models calibrate            # P(plays): raw vs isotonic on the current build, logged
+    python -m fbb.ml.models minutes              # minutes distribution: residual vs quantile HGB, logged
 
 Components of Composite, each fit on the training seasons only:
 - P(plays): HistGradientBoostingClassifier on the availability rows (fbb.ml.evaluate.p_play_rows). It never
   reads the same-day group (features.SAME_DAY_FEATURES, teammates out tonight): at serving that comes only
   from injury tags.
-- minutes | plays: HistGradientBoostingRegressor, squared error (the mean), on games played.
+- minutes | plays: HistGradientBoostingRegressor, squared error (the mean), on games played. The line uses this
+  mean. Composite.minutes_dist adds a distribution as extra outputs minutes_p10 / _p50 / _p90 (MINUTES_QCOLS):
+  "quantile": three quantile-loss regressors, sorted per row so they never cross; "quantile_cqr": the same with
+  p10 / p90 widened (or narrowed) by one offset per tail, fit on leave-one-season-out predictions (conformalized
+  quantile regression); "residual": the mean plus quantiles of leave-one-season-out residuals of the mean model,
+  within RESID_BINS bins of the out-of-fold prediction. All are clipped to [MIN_PLAYED, MAX_MINUTES].
 - rates: per stat in features.RATE_STATS, a Poisson-loss regressor on stat / minutes weighted by minutes
   (a Poisson rate with minutes as the exposure), on games played. The line is minutes x rate.
 - makes: fgm = fga x fg_pct_shrunk and ftm = fta x ft_pct_shrunk, the feature table's percentages shrunk
@@ -40,6 +46,12 @@ AND the headline pplay_logloss difference is below 0 (the raw model is already w
 is close to a coin flip); otherwise raw, which is simpler. Brier, ECE and the reliability tables are diagnosis.
 Also isotonic vs the v0 bar, for context. Result (MLflow run e72e56c2, 2026-12-18): isotonic lost on both, score
 +0.23% [+0.08, +0.39], log loss 0.3386 vs 0.3374, ECE 0.012 vs 0.008, so the default stays "none".
+`minutes` (decision rule set 2026-12-18, before any run; decide_minutes() applies it): residual, quantile and
+quantile_cqr minutes_dist on the current build, valid headline played rows. The coverage check: [p10, p90] coverage
+in COVER_OK and each tail share in TAIL_OK. Pick "quantile" iff its pinball_minutes is below residual's with the
+95% CI upper bound below 0 AND it passes the coverage check; else "quantile_cqr" by the same test; else "residual"
+if it passes the coverage check; else neither (report, no pick). Everything but minutes is fit identically in
+every arm, so `score` must be exactly 0 (decide_minutes raises otherwise).
 The record is MLflow run 19e70a6b (2026-12-17), on the v4 builds with the earlier availability rows (min_ewm >= 10
 only). The arms still read the v4 files, but a re-run uses the current evaluate.p_play_rows (param p_play_pop),
 so its numbers differ slightly from that record.
@@ -59,6 +71,15 @@ MAKES = {"fgm": ("fga", "fg_pct_shrunk", F.LEAGUE_FG), "ftm": ("fta", "ft_pct_sh
 OUTPUTS = ["p_play", "minutes"] + E.COUNT_STATS
 P_CLIP = 1e-3            # calibrated P(plays) stays inside [P_CLIP, 1 - P_CLIP]
 CALIBRATIONS = ("none", "isotonic")
+MINUTES_DISTS = ("none", "residual", "quantile", "quantile_cqr")
+MINUTES_Q = {f"minutes_{k}": q for k, q in E.MINUTES_Q.items()}
+MINUTES_QCOLS = list(MINUTES_Q)
+RESID_BINS = 10          # residual arm: bins of out-of-fold predicted minutes
+MIN_BIN_ROWS = 100       # ... a smaller bin uses the pooled residual quantiles
+MAX_MINUTES = 48.0
+MIN_PLAYED = 1.0         # quantiles are for games played: at least a minute
+COVER_OK = (0.77, 0.83)  # minutes study: [p10, p90] coverage accepted (target 0.80)
+TAIL_OK = (0.07, 0.13)   # ... and each tail share (target 0.10)
 REFERENCE = "features_v4.parquet"
 SAVE_DIR = F.OUT_DIR / "ablation"      # git-ignored (data/); results land here before MLflow
 ARMS = {    # name -> (feature file in data/ml, feature groups left out[, Composite keyword arguments])
@@ -79,12 +100,24 @@ CAL_COMPARISONS = [
     ("isotonic", "P(plays) isotonic vs raw", "raw", "isotonic"),
     ("vs_v0_bar", "isotonic model vs v0 bar", "v0_bar", "isotonic"),
 ]
+MIN_ARMS = {"residual": (CURRENT, (), {"minutes_dist": "residual"}),
+            "quantile": (CURRENT, (), {"minutes_dist": "quantile"}),
+            "quantile_cqr": (CURRENT, (), {"minutes_dist": "quantile_cqr"})}
+MIN_COMPARISONS = [("minutes_quantile", "minutes quantile HGB vs residual quantiles", "residual", "quantile"),
+                   ("minutes_quantile_cqr", "minutes quantile HGB + CQR vs residual quantiles", "residual",
+                    "quantile_cqr")]
 STUDIES = {  # name -> settings for ablate(); "ablate" is the 2026-12-17 record on the v4 builds
     "ablate": {"reference": REFERENCE, "arms": ARMS, "comparisons": COMPARISONS, "save_dir": SAVE_DIR,
-               "run_name": "phase3 ablation (default HGB)", "model_tag": "phase3-ablation", "feature_version": 4},
+               "run_name": "phase3 ablation (default HGB)", "model_tag": "phase3-ablation", "feature_version": 4,
+               "decide_on": "valid headline score"},
     "calibrate": {"reference": CURRENT, "arms": CAL_ARMS, "comparisons": CAL_COMPARISONS,
                   "save_dir": F.OUT_DIR / "calibration", "run_name": "phase3 P(plays) calibration",
-                  "model_tag": "phase3-calibration", "feature_version": F.FEATURE_VERSION},
+                  "model_tag": "phase3-calibration", "feature_version": F.FEATURE_VERSION,
+                  "decide_on": "valid headline score < 0 and pplay_logloss diff < 0"},
+    "minutes": {"reference": CURRENT, "arms": MIN_ARMS, "comparisons": MIN_COMPARISONS,
+                "save_dir": F.OUT_DIR / "minutes", "run_name": "phase3 minutes distribution",
+                "model_tag": "phase3-minutes", "feature_version": F.FEATURE_VERSION, "decide": "decide_minutes",
+                "decide_on": "valid headline pinball_minutes vs residual (CI < 0) + [p10, p90] coverage check"},
 }
 
 
@@ -129,12 +162,15 @@ class Binner:
 @dataclass
 class Composite:
     """P(plays) x minutes x rates. `hgb` holds extra keyword arguments for every HGB model (empty = defaults);
-    `calibration` is the P(plays) calibration, one of CALIBRATIONS."""
+    `calibration` is the P(plays) calibration, one of CALIBRATIONS; `minutes_dist` the minutes distribution, one of
+    MINUTES_DISTS ("none": no quantile outputs)."""
     features: list[str]
     hgb: dict = field(default_factory=dict)
     calibration: str = "none"
+    minutes_dist: str = "none"
     seed: int = SEED
     models: dict = field(default_factory=dict, repr=False)
+    fit_info: dict = field(default_factory=dict, repr=False)     # n_iter_ per model, OOF diagnostics
     binner: Binner = field(default_factory=Binner, repr=False)
 
     @property
@@ -149,6 +185,8 @@ class Composite:
 
         if self.calibration not in CALIBRATIONS:
             raise ValueError(f"calibration must be one of {CALIBRATIONS}, not {self.calibration!r}")
+        if self.minutes_dist not in MINUTES_DISTS:
+            raise ValueError(f"minutes_dist must be one of {MINUTES_DISTS}, not {self.minutes_dist!r}")
         self.binner = Binner().fit(df[self.features])
         xb = self.binner.transform(df[self.features])
         pop = E.p_play_rows(df)
@@ -162,6 +200,18 @@ class Composite:
             raise ValueError("a played row has no minutes")
         x = xb.loc[played.index]
         self.models["minutes"] = HistGradientBoostingRegressor(**self._kw()).fit(x, played["minutes"])
+        for k in ["minutes_resid", "minutes_cqr"] + MINUTES_QCOLS:
+            self.models.pop(k, None)
+        self.fit_info = {"n_iter.minutes": self.models["minutes"].n_iter_}
+        y, season = played["minutes"], played["season"]
+        if self.minutes_dist in ("quantile", "quantile_cqr"):
+            for k, q in MINUTES_Q.items():
+                self.models[k] = self._quantile_model(q).fit(x, y)
+                self.fit_info[f"n_iter.{k}"] = self.models[k].n_iter_
+        if self.minutes_dist == "quantile_cqr":
+            self.models["minutes_cqr"] = self._fit_cqr(x, y, season)
+        elif self.minutes_dist == "residual":
+            self.models["minutes_resid"] = self._fit_residual(x, y, season)
         for s in F.RATE_STATS:
             self.models[s] = HistGradientBoostingRegressor(loss="poisson", **self._kw()).fit(
                 x, played[s] / played["minutes"], sample_weight=played["minutes"])
@@ -182,6 +232,74 @@ class Composite:
             oof[held] = m.predict_proba(x[held])[:, 1]
         return IsotonicRegression(y_min=0.0, y_max=1.0, out_of_bounds="clip").fit(oof, y.to_numpy())
 
+    def _quantile_model(self, q: float):
+        from sklearn.ensemble import HistGradientBoostingRegressor
+
+        return HistGradientBoostingRegressor(loss="quantile", quantile=q, **self._kw())
+
+    def _oof(self, x: pd.DataFrame, y: pd.Series, season: pd.Series, make, what: str) -> np.ndarray:
+        """Leave-one-season-out predictions of the training rows by models from make(); n_iter_ into fit_info."""
+        seasons = sorted(season.unique())
+        if len(seasons) < 2:
+            raise ValueError(f"{what} needs at least two training seasons")
+        oof = np.full(len(y), np.nan)
+        for s in seasons:
+            held = (season == s).to_numpy()
+            m = make().fit(x[~held], y[~held])
+            oof[held] = m.predict(x[held])
+            self.fit_info[f"n_iter.oof_{what}.{s}"] = m.n_iter_
+        return oof
+
+    def _fit_residual(self, x: pd.DataFrame, y: pd.Series, season: pd.Series) -> dict:
+        """Residual quantiles of the minutes mean model: out-of-fold predictions (leave-one-season-out), cut into
+        RESID_BINS bins by quantiles of the OOF prediction; per bin the MINUTES_Q quantiles of minutes - OOF. A bin
+        with fewer than MIN_BIN_ROWS rows (ties can leave one empty) uses the pooled residual quantiles."""
+        from sklearn.ensemble import HistGradientBoostingRegressor
+
+        oof = np.clip(self._oof(x, y, season, lambda: HistGradientBoostingRegressor(**self._kw()), "mean"),
+                      0.0, MAX_MINUTES)
+        edges = np.unique(np.quantile(oof, np.linspace(0, 1, RESID_BINS + 1)[1:-1]))
+        b = np.searchsorted(edges, oof, side="right")
+        resid = y.to_numpy(float) - oof
+        levels = list(MINUTES_Q.values())
+        pooled = np.quantile(resid, levels)
+        table = np.array([np.quantile(resid[b == i], levels) if (b == i).sum() >= MIN_BIN_ROWS else pooled
+                          for i in range(len(edges) + 1)])
+        self.fit_info["oof_mae.mean"] = float(np.abs(resid).mean())
+        return {"edges": edges, "table": table}
+
+    def _fit_cqr(self, x: pd.DataFrame, y: pd.Series, season: pd.Series) -> dict:
+        """Conformalized quantile regression, one offset per tail: leave-one-season-out p10 / p90 predictions; lo is
+        the (1 - 0.1) quantile of p10 - minutes, hi the (1 - 0.1) quantile of minutes - p90 (asymmetric CQR, so each
+        tail targets its own share). p10 - lo and p90 + hi then have about 10% of OOF rows outside on each side."""
+        yv = y.to_numpy(float)
+        out = {}
+        for k, side in (("minutes_p10", "lo"), ("minutes_p90", "hi")):
+            q = MINUTES_Q[k]
+            oof = self._oof(x, y, season, lambda: self._quantile_model(q), k)
+            tail = min(q, 1 - q)
+            score = oof - yv if side == "lo" else yv - oof
+            out[side] = float(np.quantile(score, 1 - tail))
+            self.fit_info[f"cqr.{side}"] = out[side]
+            self.fit_info[f"oof_tail.{k}"] = float(((yv < oof) if side == "lo" else (yv > oof)).mean())
+        return out
+
+    def minutes_quantiles(self, x: pd.DataFrame, mean: np.ndarray, sort: bool = True) -> np.ndarray:
+        """rows x MINUTES_QCOLS from binned features x and the mean-minutes prediction. sort=False keeps the
+        quantile models' raw order (to measure crossing)."""
+        if "minutes_resid" in self.models:
+            r = self.models["minutes_resid"]
+            q = mean[:, None] + r["table"][np.searchsorted(r["edges"], mean, side="right")]
+        else:
+            q = np.column_stack([self.models[k].predict(x) for k in MINUTES_QCOLS])
+            if "minutes_cqr" in self.models:
+                c = self.models["minutes_cqr"]
+                q[:, 0] -= c["lo"]
+                q[:, 2] += c["hi"]
+        if sort:
+            q = np.sort(q, axis=1)
+        return np.clip(q, MIN_PLAYED, MAX_MINUTES)
+
     def predict(self, df: pd.DataFrame, calibrated: bool = True) -> pd.DataFrame:
         """p_play, minutes and the per-game line given he plays, one row per input row (same index).
         calibrated=False gives the classifier's own P(plays) even when a calibration was fit."""
@@ -191,12 +309,15 @@ class Composite:
         if calibrated and "p_play_cal" in self.models:
             p = np.clip(self.models["p_play_cal"].predict(p), P_CLIP, 1 - P_CLIP)
         out["p_play"] = p
-        out["minutes"] = np.clip(self.models["minutes"].predict(x), 0.0, 48.0)
+        out["minutes"] = np.clip(self.models["minutes"].predict(x), 0.0, MAX_MINUTES)
         for s in F.RATE_STATS:
             out[s] = out["minutes"] * self.models[s].predict(x)
         for mk, (att, pct, league) in MAKES.items():
             out[mk] = out[att] * df[pct].fillna(league).clip(0.0, 1.0)
-        return out[OUTPUTS]
+        if self.minutes_dist == "none":
+            return out[OUTPUTS]
+        out[MINUTES_QCOLS] = self.minutes_quantiles(x, out["minutes"].to_numpy(float))
+        return out[OUTPUTS + MINUTES_QCOLS]
 
     def params(self) -> dict:
         return {"model": "composite-hgb", "n_features": len(self.features),
@@ -205,6 +326,9 @@ class Composite:
                 "p_play_calibration": self.calibration if self.calibration == "none"
                 else f"{self.calibration} (leave-one-season-out, clip {P_CLIP:g})",
                 "minutes_loss": "squared_error", "rate_loss": "poisson",
+                "minutes_dist": {"residual": f"residual (leave-one-season-out, {RESID_BINS} bins)",
+                                 "quantile_cqr": "quantile_cqr (leave-one-season-out, one offset per tail)"
+                                 }.get(self.minutes_dist, self.minutes_dist),
                 "makes": "attempts x shrunk pct (feature table)", "prebinned": f"quantiles, {MAX_BINS} bins",
                 "early_stopping": str(self.hgb.get("early_stopping", "auto: on above 10k rows, random 10% of rows"))}
 
@@ -246,7 +370,79 @@ def summary_table(results: dict[str, pd.DataFrame]) -> pd.DataFrame:
         row = {"comparison": name, "score": r["diff"], "lo": r["lo"], "hi": r["hi"], "n": int(r["n"]),
                "b_better": bool(r["diff"] < 0), "ci_excludes_0": bool(r["hi"] < 0 or r["lo"] > 0)}
         row.update({f"d_ev_dev_{s}": h.get(f"ev_dev_{s}", np.nan) for s in E.COUNT_STATS})
-        row.update({k: h.get(k, np.nan) for k in ("pplay_logloss", "mae_minutes")})
+        row.update({k: h.get(k, np.nan) for k in ("pplay_logloss", "mae_minutes", "pinball_minutes",
+                                                   "cover_minutes_80")})
+        if "pinball_minutes" in h.index:
+            pr = cmp[(cmp["slice"] == "headline") & (cmp["metric"] == "pinball_minutes")].iloc[0]
+            row.update(pinball_lo=pr["lo"], pinball_hi=pr["hi"])
+        rows.append(row)
+    return pd.DataFrame(rows)
+
+
+def headline_value(report: dict, metric: str) -> float:
+    t = report["table"]
+    return float(t[(t["slice"] == "headline") & (t["metric"] == metric)]["mean"].iloc[0])
+
+
+def coverage_ok(report: dict) -> bool:
+    cover = headline_value(report, "cover_minutes_80")
+    tails = [headline_value(report, m) for m in ("below_minutes_p10", "above_minutes_p90")]
+    return COVER_OK[0] <= cover <= COVER_OK[1] and all(TAIL_OK[0] <= t <= TAIL_OK[1] for t in tails)
+
+
+def _beats_residual(out: dict, arm: str) -> bool:
+    """arm's headline pinball_minutes is below residual's, 95% CI upper bound below 0."""
+    name = next(n for n, k in out["keys"].items() if k == f"minutes_{arm}")
+    r = out["results"][name]
+    pin = r[(r["slice"] == "headline") & (r["metric"] == "pinball_minutes")].iloc[0]
+    return bool(pin["diff"] < 0 and pin["hi"] < 0)
+
+
+def decide_minutes(out: dict) -> str:
+    """The minutes study's rule (set 2026-12-18 before any run; quantile_cqr added before the first run, after
+    ml-review): "quantile" if it beats residual on pinball and passes the coverage check; else "quantile_cqr" on the
+    same test; else "residual" if it passes the coverage check; else "neither". Raises if the arms' lines differ
+    (score must be 0: only the minutes outputs may change)."""
+    for r in out["results"].values():
+        if abs(score_row(r)["diff"]) > 1e-12:
+            raise ValueError("the minutes arms differ outside the minutes distribution (score != 0)")
+    for arm in ("quantile", "quantile_cqr"):
+        if _beats_residual(out, arm) and coverage_ok(out["reports"][arm]):
+            return arm
+    if coverage_ok(out["reports"]["residual"]):
+        return "residual"
+    return "neither"
+
+
+DIAG_SLICES = ("headline", "min_10_15", "min_15plus", "missed_1-2", "teammates_out")
+DIAG_METRICS = ("cover_minutes_80", "below_minutes_p10", "above_minutes_p90", "width_minutes_80", "pinball_minutes")
+
+
+def minutes_diagnostics(out: dict, frames: dict, arms: dict) -> pd.DataFrame:
+    """Per arm with a minutes distribution, on the valid played headline rows: quantile crossing before sorting, the
+    share of rows exactly on p10 or p90, fit_info (n_iter_, OOF MAE, CQR offsets); and per slice the coverage
+    metrics, with the 95% CI on the headline."""
+    rows = []
+    for name, model in out["fitted"].items():
+        if model.minutes_dist == "none":
+            continue
+        df = frames[arms[name][0]]
+        v = df[(df["split"] == "valid") & (df["played"] == 1)]
+        v = v[E.headline_rows(v)]
+        x = model.binner.transform(v[model.features])
+        mean = np.clip(model.models["minutes"].predict(x), 0.0, MAX_MINUTES)
+        q = model.minutes_quantiles(x, mean, sort=False)
+        qs = model.minutes_quantiles(x, mean)
+        y = v["minutes"].to_numpy(float)
+        row = {"arm": name, "crossing": float((np.diff(q, axis=1) < 0).any(axis=1).mean()),
+               "endpoint_ties": float(((y == qs[:, 0]) | (y == qs[:, 2])).mean()), **model.fit_info}
+        t = out["reports"][name]["table"]
+        for sl in DIAG_SLICES:
+            for m in DIAG_METRICS:
+                hit = t[(t["slice"] == sl) & (t["metric"] == m)]
+                row[f"{sl}.{m}"] = float(hit["mean"].iloc[0]) if len(hit) else np.nan
+                if sl == "headline" and len(hit):
+                    row[f"{sl}.{m}_lo"], row[f"{sl}.{m}_hi"] = float(hit["lo"].iloc[0]), float(hit["hi"].iloc[0])
         rows.append(row)
     return pd.DataFrame(rows)
 
@@ -293,6 +489,14 @@ def ablate(features_dir=F.OUT_DIR, boot: int = E.BOOT, log: bool = True, arms=No
         print("\nHeadline metrics per arm (valid):")
         print(pd.concat({k: E.headline_table({"valid": r})["valid"] for k, r in reports.items()}, axis=1).to_string())
     out = {"fitted": fitted, "reports": reports, "results": results, "table": table, "keys": keys}
+    if any(m.minutes_dist != "none" for m in fitted.values()):
+        out["minutes_diag"] = minutes_diagnostics(out, frames, arms)
+        with pd.option_context("display.width", 200, "display.max_columns", 30):
+            print("\nMinutes distribution diagnostics (valid played headline rows unless the column names a slice):")
+            print(out["minutes_diag"].round(4).T.to_string())
+    if st.get("decide"):
+        out["decision"] = globals()[st["decide"]](out)
+        print(f"\nDecision ({st['decide']}, rule set before the run): {out['decision']}")
     if save_dir is not None:
         print("Saved:", save(out, save_dir))
     if log:
@@ -315,6 +519,10 @@ def save(out: dict, save_dir) -> str:
         cmp.to_csv(d / f"compare_{out['keys'][name]}.csv", index=False)
     for name, rep in out["reports"].items():
         rep["table"].to_csv(d / f"valid_slices_{name}.csv", index=False)
+    if "minutes_diag" in out:
+        out["minutes_diag"].to_csv(d / "minutes_diagnostics.csv", index=False)
+    if "decision" in out:
+        (d / "decision.txt").write_text(out["decision"] + "\n")
     return str(d)
 
 
@@ -346,7 +554,7 @@ def log_ablation(out: dict, arms: dict, features_dir, boot: int, ref: pd.DataFra
     cutoff = pd.Timestamp(ref["game_date"].max()).date().isoformat()
     common = {"data_cutoff": cutoff, "feature_version": st["feature_version"]}
     with tracking.start_run("projections", run_name=st["run_name"],
-                            tags={"model": st["model_tag"], "decide_on": "valid headline score"},
+                            tags={"model": st["model_tag"], "decide_on": st["decide_on"]},
                             **common) as parent:
         mlflow.log_params({"boot": boot, "reference": st["reference"], "p_play_min_ewm": E.P_PLAY_MIN_EWM,
                            "p_play_pop": E.P_PLAY_POP,
@@ -358,15 +566,26 @@ def log_ablation(out: dict, arms: dict, features_dir, boot: int, ref: pd.DataFra
                 mlflow.log_params({**model.params(), "features": fname, "dropped_groups": ",".join(drop) or "none",
                                    "parquet_sha256": F.file_sha256(features_dir / fname), "boot": boot})
                 mlflow.log_metrics(E.metrics_dict(rep, "valid"))
+                if model.fit_info:
+                    mlflow.log_metrics({f"fit.{k}": float(v) for k, v in model.fit_info.items()})
                 mlflow.log_text(rep["table"].to_csv(index=False), "eval/valid_slices.csv")
                 mlflow.log_text(rep["calibration"].to_csv(index=False), "eval/valid_calibration.csv")
         for name, cmp in out["results"].items():
             r, k = score_row(cmp), out["keys"][name]
             key = f"valid.headline.score_{k}"
             mlflow.log_metrics({key: r["diff"], f"{key}_lo": r["lo"], f"{key}_hi": r["hi"]})
+            pin = cmp[(cmp["slice"] == "headline") & (cmp["metric"] == "pinball_minutes")]
+            if len(pin):
+                p = pin.iloc[0]
+                key = f"valid.headline.pinball_minutes_diff_{k}"
+                mlflow.log_metrics({key: p["diff"], f"{key}_lo": p["lo"], f"{key}_hi": p["hi"]})
             mlflow.log_text(cmp.to_csv(index=False), f"compare/{k}.csv")
         mlflow.log_text(out["table"].to_csv(index=False), "compare/summary.csv")
         mlflow.log_figure(reliability_figure(out["reports"]), "eval/valid_reliability.png")
+        if "minutes_diag" in out:
+            mlflow.log_text(out["minutes_diag"].to_csv(index=False), "eval/minutes_diagnostics.csv")
+        if "decision" in out:
+            mlflow.set_tag("decision", out["decision"])
     return parent.info.run_id
 
 
@@ -377,7 +596,8 @@ def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = p.add_subparsers(dest="cmd", required=True)
     helps = {"ablate": "feature/build comparisons with default HGB settings (v4 builds)",
-             "calibrate": "P(plays) raw vs isotonic on the current build"}
+             "calibrate": "P(plays) raw vs isotonic on the current build",
+             "minutes": "minutes distribution: residual vs quantile HGB on the current build"}
     for name, h in helps.items():
         sp = sub.add_parser(name, help=h)
         sp.add_argument("--no-log", action="store_true", help="don't log to MLflow")

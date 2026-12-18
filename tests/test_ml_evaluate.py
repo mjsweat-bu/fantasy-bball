@@ -24,6 +24,8 @@ def make_scored(n=4000, seed=0, season=2025):
     for s, m in mu.items():
         df[s] = np.where(df.played == 1, rng.poisson(m), 0)
         df[f"pred_{s}"] = m
+    for k, z in (("p10", -1.28), ("p50", 0.0), ("p90", 1.28)):         # a minutes distribution around the mean
+        df[f"pred_minutes_{k}"] = np.clip(mu["minutes"] + z * np.sqrt(mu["minutes"]), 0, None)
     return df
 
 
@@ -180,3 +182,20 @@ def test_every_metric_name_is_legal_in_mlflow():
     validation = pytest.importorskip("mlflow.utils.validation")
     for key in E.metrics_dict(E.evaluate(make_scored(), boot=20), "valid", slices_logged=None):
         validation._validate_metric_name(key)
+
+
+def test_minutes_distribution_losses():
+    y = np.array([10.0, 20.0, 30.0, 25.0])
+    pred = {"p10": np.array([12.0, 15.0, 20.0, 25.0]), "p50": np.array([15.0, 20.0, 25.0, 30.0]),
+            "p90": np.array([18.0, 20.0, 28.0, 35.0])}
+    out = E.minutes_dist_losses(y, pred, np.ones(4, bool))
+    np.testing.assert_allclose(out["pinball_minutes_p10"][0], [0.9 * 2, 0.1 * 5, 0.1 * 10, 0.0])
+    np.testing.assert_allclose(out["pinball_minutes_p90"][0], [0.1 * 8, 0.0, 0.9 * 2, 0.1 * 10])
+    np.testing.assert_allclose(out["below_minutes_p10"][0], [1, 0, 0, 0.5])       # y on p10 counts half
+    np.testing.assert_allclose(out["above_minutes_p90"][0], [0, 0.5, 1, 0])
+    np.testing.assert_allclose(out["cover_minutes_80"][0], [0, 0.5, 0, 0.5])
+    np.testing.assert_allclose(out["below_minutes_p10"][0] + out["above_minutes_p90"][0]
+                               + out["cover_minutes_80"][0], 1)
+    np.testing.assert_allclose(out["width_minutes_80"][0], [6, 5, 8, 10])
+    from sklearn.metrics import mean_pinball_loss
+    assert np.isclose(out["pinball_minutes_p10"][0].mean(), mean_pinball_loss(y, pred["p10"], alpha=0.1))

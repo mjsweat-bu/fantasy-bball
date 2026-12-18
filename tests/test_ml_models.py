@@ -251,3 +251,155 @@ def test_studies():
     for st in M.STUDIES.values():
         for key, _, a, b in st["comparisons"]:
             assert {a, b} <= set(st["arms"]) | {"v0_bar"}
+
+
+# ---------------------------------------------------------------------------------------------- minutes distribution
+
+@pytest.fixture(scope="module", params=["quantile", "residual", "quantile_cqr"])
+def mdist(df, request):
+    return M.fit_arm(df, hgb=SMALL, minutes_dist=request.param)
+
+
+def test_minutes_dist_adds_sorted_quantiles_and_changes_nothing_else(df, fitted, mdist):
+    model, scored = mdist
+    valid = df[df["split"] == "valid"]
+    pred = model.predict(valid)
+    assert list(pred.columns) == M.OUTPUTS + M.MINUTES_QCOLS
+    pd.testing.assert_frame_equal(pred[M.OUTPUTS], fitted[0].predict(valid))    # the line is the same model
+    q = pred[M.MINUTES_QCOLS].to_numpy()
+    assert (np.diff(q, axis=1) >= 0).all() and (q >= M.MIN_PLAYED).all() and (q <= M.MAX_MINUTES).all()
+    assert (q[:, 2] - q[:, 0]).mean() > 1                                       # a real spread, not a point
+    t = E.evaluate(scored, boot=0)["table"]
+    assert {"pinball_minutes", "cover_minutes_80", "width_minutes_80"} <= set(t["metric"])
+    assert model.params()["minutes_dist"].startswith(model.minutes_dist)
+    assert model.fit_info["n_iter.minutes"] >= 1
+    if model.minutes_dist != "residual":
+        assert all(model.fit_info[f"n_iter.{k}"] >= 1 for k in M.MINUTES_QCOLS)
+
+
+def test_residual_quantiles_come_from_out_of_fold_residuals(df, mdist):
+    from sklearn.ensemble import HistGradientBoostingRegressor
+
+    model = mdist[0]
+    if model.minutes_dist != "residual":
+        pytest.skip("residual arm only")
+    tr = df[(df["split"] == "train") & (df["played"] == 1)]
+    x = model.binner.transform(tr[model.features])
+    oof = np.full(len(tr), np.nan)
+    for s in (2023, 2024):
+        held = (tr["season"] == s).to_numpy()
+        m = HistGradientBoostingRegressor(random_state=M.SEED, **SMALL).fit(x[~held], tr["minutes"][~held])
+        oof[held] = np.clip(m.predict(x[held]), 0, M.MAX_MINUTES)
+    r = model.models["minutes_resid"]
+    b = np.searchsorted(r["edges"], oof, side="right")
+    resid = tr["minutes"].to_numpy() - oof
+    levels = list(M.MINUTES_Q.values())
+    counts = np.bincount(b, minlength=len(r["table"]))
+    for i, n in enumerate(counts):                                # small bins fall back to the pooled quantiles
+        want = np.quantile(resid[b == i], levels) if n >= M.MIN_BIN_ROWS else np.quantile(resid, levels)
+        np.testing.assert_allclose(r["table"][i], want)
+    assert (counts >= M.MIN_BIN_ROWS).any()
+    assert len(r["table"]) == len(r["edges"]) + 1 <= M.RESID_BINS
+
+
+def test_minutes_dist_settings_are_checked(df):
+    with pytest.raises(ValueError, match="minutes_dist must be"):
+        M.Composite(M.feature_list(), minutes_dist="gamma").fit(df[df["split"] == "train"])
+    one_season = df[(df["split"] == "train") & (df["season"] == 2023)]
+    for dist in ("residual", "quantile_cqr"):
+        with pytest.raises(ValueError, match="two training seasons"):
+            M.Composite(M.feature_list(), hgb=SMALL, minutes_dist=dist).fit(one_season)
+
+
+def _report(cover, below, above):
+    rows = [("headline", "cover_minutes_80", cover), ("headline", "below_minutes_p10", below),
+            ("headline", "above_minutes_p90", above)]
+    return {"table": pd.DataFrame(rows, columns=["slice", "metric", "mean"])}
+
+
+OK, BAD = (0.80, 0.10, 0.10), (0.85, 0.075, 0.075)
+WIN, TIE = (-0.1, -0.01), (-0.1, 0.01)       # pinball diff vs residual and its CI upper bound
+
+
+@pytest.mark.parametrize("q, q_cov, c, c_cov, r_cov, want", [
+    (WIN, OK, WIN, OK, OK, "quantile"),
+    (TIE, OK, WIN, OK, OK, "quantile_cqr"),                       # quantile's CI touches 0
+    (WIN, BAD, WIN, OK, OK, "quantile_cqr"),                      # quantile wins pinball but misses coverage
+    (WIN, (0.80, 0.06, 0.14), TIE, OK, (0.79, 0.11, 0.10), "residual"),   # a tail out of range; cqr ties
+    (WIN, BAD, WIN, BAD, (0.76, 0.12, 0.12), "neither"),
+])
+def test_decide_minutes(q, q_cov, c, c_cov, r_cov, want):
+    def cmp(diff, hi, score=0.0):
+        return pd.DataFrame([{"slice": "headline", "metric": "pinball_minutes", "diff": diff, "lo": diff - .05, "hi": hi},
+                             {"slice": "headline", "metric": "score", "diff": score, "lo": 0, "hi": 0}])
+    out = {"keys": {"a": "minutes_quantile", "b": "minutes_quantile_cqr"}, "results": {"a": cmp(*q), "b": cmp(*c)},
+           "reports": {"quantile": _report(*q_cov), "quantile_cqr": _report(*c_cov), "residual": _report(*r_cov)}}
+    assert M.decide_minutes(out) == want
+    out["results"]["b"] = cmp(*c, score=1e-4)
+    with pytest.raises(ValueError, match="score != 0"):
+        M.decide_minutes(out)
+
+
+def test_residual_bins_survive_ties_and_lookup_matches_fit():
+    m = M.Composite(["f"], hgb=SMALL)
+    m.fit_info = {}
+    y = pd.Series(np.r_[np.full(300, 5.0), np.arange(1, 701) % 40 + 1.0])
+    season = pd.Series(np.r_[np.full(500, 2023), np.full(500, 2024)])
+    x = pd.DataFrame({"f": np.r_[np.zeros(300), np.linspace(1, 9, 700)]})
+    import unittest.mock as um
+    oof = np.r_[np.zeros(300), np.linspace(1, 30, 700)]          # 30% tie at the minimum: bin 0 is empty
+    with um.patch.object(M.Composite, "_oof", lambda self, *a, **k: oof.copy()):
+        r = m._fit_residual(x, y, season)
+    assert np.isfinite(r["table"]).all()
+    resid = y.to_numpy() - oof
+    np.testing.assert_allclose(r["table"][0], np.quantile(resid, list(M.MINUTES_Q.values())))   # pooled fallback
+    m.models["minutes_resid"] = r
+    b = np.searchsorted(r["edges"], oof, side="right")
+    i = int(np.bincount(b).argmax())
+    on_edge = r["edges"][i - 1:i] if i else r["edges"][:1]       # a value exactly on an edge uses the fit's bin
+    q = m.minutes_quantiles(None, on_edge, sort=False)
+    want = np.clip(on_edge[:, None] + r["table"][np.searchsorted(r["edges"], on_edge, side="right")],
+                   M.MIN_PLAYED, M.MAX_MINUTES)
+    np.testing.assert_allclose(q, want)
+    j = np.searchsorted(r["edges"], on_edge, side="right")[0]
+    assert ((oof == on_edge[0]) <= (b == j)).all()               # fit put rows equal to that edge in the same bin
+
+
+def test_cqr_offsets_come_from_out_of_fold_tails(df, mdist):
+    model = mdist[0]
+    if model.minutes_dist != "quantile_cqr":
+        pytest.skip("quantile_cqr arm only")
+    tr = df[(df["split"] == "train") & (df["played"] == 1)]
+    x = model.binner.transform(tr[model.features])
+    y = tr["minutes"].to_numpy()
+    want = {}
+    for k, side in (("minutes_p10", "lo"), ("minutes_p90", "hi")):
+        oof = np.full(len(tr), np.nan)
+        for s in (2023, 2024):
+            held = (tr["season"] == s).to_numpy()
+            m = model._quantile_model(M.MINUTES_Q[k]).fit(x[~held], y[~held])
+            oof[held] = m.predict(x[held])
+        want[side] = np.quantile(oof - y if side == "lo" else y - oof, 0.9)
+    assert model.models["minutes_cqr"] == pytest.approx(want)
+    valid = df[df["split"] == "valid"]
+    xv = model.binner.transform(valid[model.features])
+    raw = np.column_stack([model.models[k].predict(xv) for k in M.MINUTES_QCOLS])
+    raw[:, 0] -= want["lo"]
+    raw[:, 2] += want["hi"]
+    np.testing.assert_allclose(model.predict(valid)[M.MINUTES_QCOLS].to_numpy(),
+                               np.clip(np.sort(raw, axis=1), M.MIN_PLAYED, M.MAX_MINUTES))
+
+
+def test_minutes_study_end_to_end(tmp_path):
+    d = make_features(seed=2)
+    d.to_parquet(tmp_path / M.CURRENT, index=False)
+    import unittest.mock as um
+    with um.patch.object(M, "fit_arm", lambda d, drop=(), hgb=None, **opts: _fit_small(d, drop, **opts)):
+        out = M.ablate(tmp_path, boot=20, log=False, study="minutes", save_dir=tmp_path / "out")
+    assert out["decision"] in ("quantile", "residual", "neither")
+    assert out["table"]["score"].abs().max() < 1e-12                  # only minutes differ between the arms
+    assert set(out["minutes_diag"]["arm"]) == {"residual", "quantile", "quantile_cqr"}
+    assert {"endpoint_ties", "n_iter.minutes", "headline.cover_minutes_80_lo"} <= set(out["minutes_diag"])
+    assert (out["minutes_diag"].loc[out["minutes_diag"]["arm"] == "residual", "crossing"] == 0).all()
+    (saved,) = (tmp_path / "out").iterdir()
+    assert {"minutes_diagnostics.csv", "decision.txt"} <= {f.name for f in saved.iterdir()}

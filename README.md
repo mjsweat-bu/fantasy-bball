@@ -301,7 +301,13 @@ to HGB's quantile bins, which keeps the minutes-weighted fits fast.
 ```bash
 python -m fbb.ml.models ablate             # build/feature comparisons with default settings, logged to `projections`
 python -m fbb.ml.models ablate --no-log --boot 200
+python -m fbb.ml.models calibrate          # P(plays): raw vs isotonic (leave-one-season-out) on the current build
+python -m fbb.ml.models minutes            # minutes distribution: residual vs quantile HGB vs quantile + CQR
 ```
+
+`Composite(minutes_dist=...)` adds a minutes distribution as `minutes_p10` / `_p50` / `_p90` (the line still uses the
+mean): quantile-loss HGB, the same widened by conformalized quantile regression, or the mean plus leave-one-season-out
+residual quantiles. `fbb.ml.evaluate` scores it with pinball loss and [p10, p90] coverage.
 
 `ablate` fits one model per arm on 2022-24 and compares them on 2025 with `compare(ref=features_v4)`: rotation
 cutoff 15 vs 10, teammates-out with vs without (an upper bound: box scores in training, tags at serving), race
