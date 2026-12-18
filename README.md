@@ -247,11 +247,47 @@ playoff race (play-in margin, eliminated, clinched), and rotation teammates sitt
 - Splits by season: train 2022-2024, validate 2025, test 2026, later seasons live.
 - Output: `data/ml/features_v<N>.parquet` (git-ignored, about 25 s to build), logged as a run in the MLflow
   experiment `features` with the file, its SHA-256, the feature catalog and blank rates. `--no-log` skips MLflow.
+- `--rotation-min R` sets the rotation cutoff for stint extensions, returns and teammates out (default 10);
+  `--fresh-min F` sets it for teammates out only. Such builds get `_rot<R>` / `_fresh<F>` in the file name, both
+  values are logged, and `python -m fbb.ml.baseline --features <file>` scores a build.
 - `tests/test_ml_features.py` guards against leakage: changing a game's box score, or dropping a player's later
   games, must not move any feature for that game or earlier.
 - `python analysis/feature_report.py` writes feature diagnostics as JSON to `data/ml/feature_page/` (git-ignored):
   each feature's spread and signal, opponent and schedule effects, a roster's games, and the rotation cutoff
   rebuilt at several values. Needs the full `requirements.txt` (sklearn, pyarrow) and the database.
+
+#### Baseline and evaluation: `python -m fbb.ml.baseline`
+
+`v0` is the lineup tool's projection rebuilt from game logs, as the bar any model must beat: the same blend
+as `daily_lineup.per_game_line` (this season, last 15 days, last season) and, since injury tags have no
+history, P(plays) from the share of recent team games played. ESPN projections have no history either, so v0
+comes in two versions: `none` drops that term, `prior` puts last season's line in its place. A model has to
+beat the better of the two on each metric. P(plays) has three naive versions, fit on train: `share` (recent
+share of games played, shrunk), `prev` (by whether he played the team's previous game) and `streak` (by games
+missed in a row); the bar uses whichever has the lowest log loss on the validation season, and all three are logged.
+
+```bash
+python -m fbb.ml.baseline                  # score train + valid, log one run per version (experiment `projections`)
+python -m fbb.ml.baseline --no-log --boot 200
+python -m fbb.ml.baseline --include-test   # the test season too (keep it for the final comparison)
+```
+
+`fbb.ml.evaluate` scores any model's predictions (`pred_<column>` next to the feature table):
+- Poisson deviance per counting stat (makes and attempts separately, so FG%/FT% follow), minutes MAE, both on
+  games played; P(plays) log loss, Brier score and calibration on rotation players (10+ recent minutes).
+- `ev_dev_<stat>`: deviance of P(plays) x line on the availability rows, games missed counted as 0 (the number a
+  lineup decision uses). `wse_fg_pct` / `wse_ft_pct`: error of the implied FG%/FT%, weighted by attempts.
+- Selection score (`compare` only, fixed before any ablation): the relative change in `ev_dev`, averaged over the
+  9 categories (FG% and FT% each the mean of their makes and attempts). Negative = b better; the rest is diagnosis.
+- Headline numbers on rows that exist when a projection is made, inside the fantasy season: not added by a
+  stint extension, dated by the league's last scoring day. Slices: extension rows, missed-game streak,
+  10-15 vs 15+ minutes, April, playoff-race flags, teammates out, season.
+- 95% intervals from two cluster bootstraps, over game dates and over players, keeping the wider bound at each
+  end. `compare(a, b, ref=...)` gives paired differences on the rows of a reference build, and raises if a or b
+  is missing a headline row.
+- The model is logged as an MLflow pyfunc (`fbb.ml.pyfunc`); loading it needs this repo's `fbb` package.
+- Tests: `tests/test_ml_baseline.py` checks v0 against `per_game_line` and for leakage; `tests/test_ml_evaluate.py`
+  checks the metrics, the bootstrap and `compare`.
 
 ### Notebooks
 

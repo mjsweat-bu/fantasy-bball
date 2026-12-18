@@ -590,3 +590,18 @@ def test_race_by_hand(monkeypatch):
     assert day4.loc["DEN", "conf_rank"] == 1 and day4.loc["LAL", "conf_rank"] == 2     # its own conference
     east_only = F.race(tg(east)).set_index(["team", "game_date"])
     assert frame_equal(both.loc[east_only.index], east_only)                          # West doesn't leak in
+
+
+def test_rotation_cutoff_is_a_build_setting(built):
+    """rotation_min: default = ROTATION_MIN; a cutoff nobody reaches drops every extension.
+    fresh_min moves only the teammates-out group."""
+    args = (make_player_games(), make_player_seasons(), make_positions(), CONF)
+    pd.testing.assert_frame_equal(F.build(*args, rotation_min=F.ROTATION_MIN), built)
+    none = F.build(*args, rotation_min=100)
+    assert none.extended.sum() == 0 and built.extended.sum() > 0 and len(none) < len(built)
+    fresh = F.build(*args, fresh_min=100)
+    same = [c for c in fresh.columns if c not in F.SAME_DAY_FEATURES]
+    pd.testing.assert_frame_equal(fresh[same], built[same])
+    assert (fresh[F.SAME_DAY_FEATURES] == 0).all().all() and (built["out_min_tonight"] > 0).any()
+    assert F.build_suffix(F.ROTATION_MIN, F.ROTATION_MIN) == ""
+    assert F.build_suffix(15, 15) == " rot15" and F.build_suffix(10, 15) == " fresh15"
