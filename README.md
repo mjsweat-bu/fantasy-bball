@@ -306,6 +306,7 @@ python -m fbb.ml.models ablate --no-log --boot 200
 python -m fbb.ml.models calibrate          # P(plays): raw vs isotonic (leave-one-season-out) on the current build
 python -m fbb.ml.models minutes            # minutes distribution: residual vs quantile HGB vs quantile + CQR
 python -m fbb.ml.models makes              # make%: fixed shrink vs beta-binomial
+python -m fbb.ml.models makes --loso       # make%: leave-one-season-out check of the prior (no HGB, not logged, CSV in data/ml/makes/)
 ```
 
 `Composite(minutes_dist=...)` adds a minutes distribution as `minutes_p10` / `_p50` / `_p90` (the line still uses the

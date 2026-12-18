@@ -6,6 +6,7 @@
     python -m fbb.ml.models calibrate            # P(plays): raw vs isotonic on the current build, logged
     python -m fbb.ml.models minutes              # minutes distribution: residual vs quantile HGB, logged
     python -m fbb.ml.models makes                # make%: shrunk vs beta-binomial, logged
+    python -m fbb.ml.models makes --loso         # make% leave-one-season-out check (no HGB, not logged)
 
 Components of Composite, each fit on the training seasons only:
 - P(plays): HistGradientBoostingClassifier on the availability rows (fbb.ml.evaluate.p_play_rows). It never
@@ -73,6 +74,9 @@ on the makes losses); else "shrunk" (a tie keeps the current, simpler estimate).
 below 0, CIs of the last three touch 0); score -0.004% (noise: 2 of 18 ev_dev terms). Fitted drift strengths 597 FGA
 and 191 FTA (the fixed shrink uses 100 / 40), so last season counts for more; the gain is largest early in the season
 and for players without a last season. Every study now adds the make% inputs (add_make_history) to its frames.
+Reproduced exactly from the clean commit (run f585c735). `makes --loso` (makes_loso, no HGB): the same comparison
+with each training season held out (prior fit on the other two); betabin's wse is lower in every held-out season
+for both stats (-0.4% to -0.7%); only 2023 FT%'s CI touches 0.
 The record is MLflow run 19e70a6b (2026-12-17), on the v4 builds with the earlier availability rows (min_ewm >= 10
 only). The arms still read the v4 files, but a re-run uses the current evaluate.p_play_rows (param p_play_pop)
 and the current Composite defaults (betabin make%), so its numbers (fgm/ftm too) differ slightly from that record.
@@ -686,11 +690,83 @@ def makes_diagnostics(out: dict, frames: dict, reference: str) -> tuple[pd.DataF
         prior_rows.append({"stat": mk, "kappa0": pr["kappa0"], "kappa1": pr["kappa1"], "shrunk_k": kf,
                            **{f"mu_pos{g}": m for g, m in pr["mu"].items()}, "mu_pooled": pr["mu_pooled"],
                            "loglik": pr["loglik"], "loglik_pooled": pr["loglik_pooled"], "n_player_seasons": pr["n"],
+                           "converged": pr["converged"], "converged_pooled": pr["converged_pooled"],
                            "valid_k_median_last_season": float(np.median(k[has_prev])) if has_prev.any() else np.nan,
                            "valid_k_no_last_season": float(np.median(k[~has_prev])) if (~has_prev).any() else np.nan,
                            "valid_share_no_last_season": float((~has_prev).mean()),
                            "shrunk_rebuilt_share": float((rebuilt - v[pct]).abs().lt(1e-9).mean())})
     return pd.DataFrame(rows), pd.DataFrame(prior_rows)
+
+
+_STUDY_DEFAULT = object()
+
+
+def loso_folds(seasons) -> dict[int, tuple[int, ...]]:
+    """The makes_loso folds over the seasons present: each training season held out in turn (prior fit on the other
+    training seasons), and the validation season (fit on every training season, as the makes study)."""
+    seasons = sorted(int(s) for s in seasons)
+    train = [s for s in seasons if F.SPLITS.get(s) == "train"]
+    folds = {s: tuple(t for t in train if t != s) for s in train if len(train) > 1}
+    folds.update({s: tuple(train) for s in seasons if F.SPLITS.get(s) == "valid"})
+    return folds
+
+
+def makes_loso(df: pd.DataFrame, folds: dict | None = None, boot: int = E.BOOT) -> pd.DataFrame:
+    """Leave-one-season-out make% check, no HGB (the makes study only scores 2025). Per fold (held-out season ->
+    seasons the make prior is fit on; default loso_folds) and stat: the prior from the fit seasons' player-season
+    totals (fit_make_prior, as Composite.fit), then betabin vs shrunk attempt-weighted squared error of the make%
+    on the held-out season's headline played rows with attempts (evaluate's wse_<pct>), the difference (betabin -
+    shrunk, negative = betabin better) and its 95% CI from the date x player bootstrap over those rows. df needs the
+    MAKE_HISTORY columns. Caveat: a held-out middle season's totals still enter the fit as the next season's
+    last-season inputs (its makes are covariates there, never targets)."""
+    folds = loso_folds(df["season"].unique()) if folds is None else folds
+    rows = []
+    for held, fit_on in folds.items():
+        v = df[(df["season"] == held) & (df["played"] == 1)]
+        v = v[E.headline_rows(v)].reset_index(drop=True)
+        rs = E.resamples(v, boot=boot)
+        for mk, (att, pct, league) in MAKES.items():
+            t = player_season_totals(df[df["season"].isin(fit_on)], mk)
+            pr = fit_make_prior(t["made"], t["att"], t["prev_m"], t["prev_a"], t["group"])
+            h = MAKE_HISTORY[mk]
+            a = v[att].to_numpy(float)
+            has = a > 0
+            y = v[mk].to_numpy(float) / np.where(has, a, 1.0)
+            bb = betabin_pct(pr, _prior_group(v["position"]), v[h["szn_m"]], v[h["szn_a"]], v[h["prev_m"]],
+                             v[h["prev_a"]])
+            sh = v[pct].fillna(league).clip(0.0, 1.0).to_numpy(float)
+            every = np.ones(len(v), bool)
+            se_b, se_s = np.where(has, bb - y, 0.0) ** 2, np.where(has, sh - y, 0.0) ** 2
+            means, counts, reps = E._boot([(se_b, has, a, every), (se_s, has, a, every), (se_b - se_s, has, a, every)],
+                                          rs)
+            lo, hi = E._interval(reps)
+            lo, hi = (lo[2], hi[2]) if len(lo) else (np.nan, np.nan)
+            rows.append({"held_out": held, "fit_on": ",".join(map(str, fit_on)), "stat": mk, "pct": MAKE_STATS[mk],
+                         "rows": int(counts[0]), "kappa0": pr["kappa0"], "kappa1": pr["kappa1"],
+                         "converged": pr["converged"], "wse_shrunk": means[1], "wse_betabin": means[0],
+                         "wse_diff": means[2], "lo": lo, "hi": hi, "rel_diff": means[2] / means[1]})
+    return pd.DataFrame(rows)
+
+
+def run_makes_loso(features_dir=F.OUT_DIR, boot: int = E.BOOT, save_dir=_STUDY_DEFAULT) -> pd.DataFrame:
+    """makes_loso on the current build (the makes study's reference), printed and saved as loso-<time>.csv in the
+    makes study's folder (save_dir=None: don't save)."""
+    st = STUDIES["makes"]
+    save_dir = st["save_dir"] if save_dir is _STUDY_DEFAULT else save_dir
+    df = add_make_history(load(features_dir / st["reference"]), F.load_player_seasons())
+    out = makes_loso(df, boot=boot)
+    with pd.option_context("display.width", 220, "display.max_columns", 30):
+        print("make% leave-one-season-out: betabin - shrunk attempt-weighted squared error on the held-out season's "
+              "headline played rows (negative = betabin better), 95% CI from the date x player bootstrap:")
+        print(out.round(6).to_string(index=False))
+    if save_dir is not None:
+        from pathlib import Path
+
+        Path(save_dir).mkdir(parents=True, exist_ok=True)
+        path = Path(save_dir) / f"loso-{pd.Timestamp.now().strftime('%Y%m%d-%H%M%S')}.csv"
+        out.to_csv(path, index=False)
+        print("Saved:", path)
+    return out
 
 
 DIAG_SLICES = ("headline", "min_10_15", "min_15plus", "missed_1-2", "teammates_out")
@@ -724,9 +800,6 @@ def minutes_diagnostics(out: dict, frames: dict, arms: dict) -> pd.DataFrame:
                     row[f"{sl}.{m}_lo"], row[f"{sl}.{m}_hi"] = float(hit["lo"].iloc[0]), float(hit["hi"].iloc[0])
         rows.append(row)
     return pd.DataFrame(rows)
-
-
-_STUDY_DEFAULT = object()
 
 
 def ablate(features_dir=F.OUT_DIR, boot: int = E.BOOT, log: bool = True, arms=None, comparisons=None,
@@ -911,7 +984,12 @@ def main(argv=None):
         sp.add_argument("--no-log", action="store_true", help="don't log to MLflow")
         sp.add_argument("--boot", type=int, default=E.BOOT, help="bootstrap resamples (dates x players)")
         sp.add_argument("--features-dir", type=Path, default=F.OUT_DIR)
+    sub.choices["makes"].add_argument("--loso", action="store_true",
+                                      help="only the leave-one-season-out make%% check (no HGB, not logged)")
     a = p.parse_args(argv)
+    if getattr(a, "loso", False):
+        run_makes_loso(a.features_dir, boot=a.boot)
+        return
     ablate(a.features_dir, boot=a.boot, log=not a.no_log, study=a.cmd)
 
 

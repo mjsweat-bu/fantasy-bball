@@ -584,8 +584,61 @@ def test_makes_study_end_to_end(tmp_path):
     assert set(out["decision"]) == {"fgm", "ftm"} and set(out["decision"].values()) <= set(M.MAKE_PCTS)
     assert {"headline", "last_season", "szn_att_0"} <= set(out["makes_diag"]["slice"])
     assert (out["make_prior"]["shrunk_rebuilt_share"] >= 0).all()
+    assert set(out["make_prior"]["converged"]) <= {0, 1} and "converged_pooled" in out["make_prior"]
     t = out["table"].set_index("comparison").loc["make% beta-binomial vs shrunk"]
     assert t["mae_minutes"] == 0 and t["d_ev_dev_fga"] == 0 and t["wse_fg_pct"] != 0
     (saved,) = (tmp_path / "out").iterdir()
     assert {"makes_diag.csv", "make_prior.csv", "decision.txt", "compare_makes_betabin.csv"} <= {
         f.name for f in saved.iterdir()}
+
+
+def test_loso_folds():
+    assert M.loso_folds([2025, 2022, 2023, 2024, 2026]) == {
+        2022: (2023, 2024), 2023: (2022, 2024), 2024: (2022, 2023), 2025: (2022, 2023, 2024)}   # test never scored
+    assert M.loso_folds([2023, 2024, 2025]) == {2023: (2024,), 2024: (2023,), 2025: (2023, 2024)}
+    assert M.loso_folds([2024, 2025]) == {2025: (2024,)}                    # one training season: nothing to hold out
+
+
+def test_makes_loso_by_hand(hist_df, bb):
+    out = M.makes_loso(hist_df, boot=50)
+    assert list(zip(out["held_out"], out["stat"])) == [(s, mk) for s in (2023, 2024, 2025) for mk in ("fgm", "ftm")]
+    for _, r in out.iterrows():
+        mk = r["stat"]
+        att, pct, league = M.MAKES[mk]
+        fit_on = [int(x) for x in r["fit_on"].split(",")]
+        assert r["held_out"] not in fit_on
+        t = M.player_season_totals(hist_df[hist_df["season"].isin(fit_on)], mk)
+        pr = M.fit_make_prior(t["made"], t["att"], t["prev_m"], t["prev_a"], t["group"])
+        assert r["kappa0"] == pytest.approx(pr["kappa0"]) and r["converged"] in (0, 1)
+        v = hist_df[(hist_df["season"] == r["held_out"]) & (hist_df["played"] == 1) & (hist_df[att] > 0)]
+        v = v[E.headline_rows(v)]
+        h = M.MAKE_HISTORY[mk]
+        y = v[mk] / v[att]
+        bb_pct = M.betabin_pct(pr, M._prior_group(v["position"]), v[h["szn_m"]], v[h["szn_a"]], v[h["prev_m"]],
+                               v[h["prev_a"]])
+        sh_pct = v[pct].fillna(league).clip(0, 1)
+        wse = {m: float((v[att] * (p - y) ** 2).sum() / v[att].sum()) for m, p in (("b", bb_pct), ("s", sh_pct))}
+        assert r["rows"] == len(v)
+        assert r["wse_betabin"] == pytest.approx(wse["b"]) and r["wse_shrunk"] == pytest.approx(wse["s"])
+        assert r["wse_diff"] == pytest.approx(wse["b"] - wse["s"]) and r["lo"] <= r["hi"]
+    # the validation fold is the makes study's own fit: same prior as Composite.fit on the training seasons
+    v25 = out[(out["held_out"] == 2025) & (out["stat"] == "ftm")].iloc[0]
+    assert v25["kappa1"] == pytest.approx(bb[0].models["make_prior"]["ftm"]["kappa1"])
+
+
+def test_run_makes_loso_saves(tmp_path, df):
+    import unittest.mock as um
+
+    df.to_parquet(tmp_path / M.CURRENT, index=False)
+    with um.patch.object(F, "load_player_seasons", lambda: PS.iloc[:0]):
+        out = M.run_makes_loso(tmp_path, boot=10, save_dir=tmp_path / "out")
+    (saved,) = (tmp_path / "out").iterdir()
+    assert saved.name.startswith("loso-") and len(pd.read_csv(saved)) == len(out) == 6
+
+
+def test_main_makes_loso_dispatch(monkeypatch):
+    calls = []
+    monkeypatch.setattr(M, "run_makes_loso", lambda *a, **k: calls.append("loso"))
+    monkeypatch.setattr(M, "ablate", lambda *a, **k: calls.append("ablate"))
+    M.main(["makes", "--loso", "--boot", "0"])
+    assert calls == ["loso"]
