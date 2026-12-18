@@ -316,13 +316,20 @@ python -m fbb.ml.models minutes            # minutes distribution: residual vs q
 python -m fbb.ml.models makes              # make%: fixed shrink vs beta-binomial
 python -m fbb.ml.models makes --loso       # make%: leave-one-season-out check of the prior (no HGB, not logged, CSV in data/ml/makes/)
 python -m fbb.ml.models stopping           # early stopping: held-out players vs sklearn's random 10% of rows
+python -m fbb.ml.models refit              # final fit: refit at a fixed n_iter (no stopping) vs grouped stopping
 ```
 
-Every HGB fit early-stops on the same held-out players (`Composite(stopping="grouped")`, 10% of the training
-players, drawn with the seed). Their rows are left out of every HGB fit; the feature binning and the make% prior
-(not an HGB) still use them. sklearn's default holds out random rows, so a player's near-duplicate games land on both
-sides and the validation loss is optimistic. Each fit's `n_iter_`, best iteration and loss gap are logged, with a
-hash of the held-out player ids. `--stopping auto` (on every study but `stopping`) reproduces the earlier runs.
+Every HGB fit picks its number of trees by early stopping on the same held-out players (10% of the training
+players, drawn with the seed), then (`Composite(stopping="refit")`, the default) is refit on all of its rows, the
+held-out players included, with early stopping off and `max_iter = ceil(1.1 x the stopped n_iter)` (`refit_mult`,
+`--refit-mult`). The leave-one-season-out fits do the same inside each fold, so out-of-fold predictions are built like
+the final model. `stopping="grouped"` keeps the early-stopped model and leaves the held-out players out of every HGB
+fit (the feature binning and the make% prior, not an HGB, still use them). sklearn's default holds out random rows,
+so a player's near-duplicate games land on both sides and the validation loss is optimistic. Each fit's stopped and
+final `n_iter_`, best iteration and loss gap are logged, with a hash of the held-out player ids. `n_iter_` includes sklearn's 10
+patience trees after the best iteration, and the refit count is not capped at `max_iter`. `--stopping grouped`
+reproduces the runs from 77141b5 through 6a28213 (e.g. 0dc6a1f4) and `--stopping auto` the ones before (on every study
+but `stopping` and `refit`).
 
 `Composite(minutes_dist=...)` adds a minutes distribution as `minutes_p10` / `_p50` / `_p90` (the line still uses the
 mean): quantile-loss HGB, the same widened by conformalized quantile regression, or the mean plus leave-one-season-out
