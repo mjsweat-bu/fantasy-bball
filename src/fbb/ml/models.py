@@ -51,7 +51,9 @@ quantile_cqr minutes_dist on the current build, valid headline played rows. The 
 in COVER_OK and each tail share in TAIL_OK. Pick "quantile" iff its pinball_minutes is below residual's with the
 95% CI upper bound below 0 AND it passes the coverage check; else "quantile_cqr" by the same test; else "residual"
 if it passes the coverage check; else neither (report, no pick). Everything but minutes is fit identically in
-every arm, so `score` must be exactly 0 (decide_minutes raises otherwise).
+every arm, so `score` must be exactly 0 (decide_minutes raises otherwise). Result (MLflow run ee30dc7d, 2026-12-18):
+"residual", now the default. Quantile HGB pinball -0.4% vs residual, CI [-0.0124, +0.0009] touches 0 (CQR the same);
+residual coverage 0.812, tails 0.099 / 0.089. The quantile models stopped at max_iter (100), so a sweep may revisit.
 The record is MLflow run 19e70a6b (2026-12-17), on the v4 builds with the earlier availability rows (min_ewm >= 10
 only). The arms still read the v4 files, but a re-run uses the current evaluate.p_play_rows (param p_play_pop),
 so its numbers differ slightly from that record.
@@ -167,7 +169,7 @@ class Composite:
     features: list[str]
     hgb: dict = field(default_factory=dict)
     calibration: str = "none"
-    minutes_dist: str = "none"
+    minutes_dist: str = "residual"
     seed: int = SEED
     models: dict = field(default_factory=dict, repr=False)
     fit_info: dict = field(default_factory=dict, repr=False)     # n_iter_ per model, OOF diagnostics

@@ -176,7 +176,8 @@ def test_ablate_end_to_end(tmp_path, df):
     (saved,) = (tmp_path / "out").iterdir()
     assert {f.name for f in saved.iterdir()} == {"summary.csv", "compare_alt.csv", "compare_race.csv",
                                                  "compare_iso.csv", "valid_slices_full.csv", "valid_slices_alt.csv",
-                                                 "valid_slices_no_race.csv", "valid_slices_iso.csv"}
+                                                 "valid_slices_no_race.csv", "valid_slices_iso.csv",
+                                                 "minutes_diagnostics.csv"}     # default minutes_dist "residual"
     assert out["fitted"]["iso"].calibration == "isotonic" and out["fitted"]["full"].calibration == "none"
     fig = M.reliability_figure(out["reports"])
     assert len(fig.axes[0].lines) == 1 + len(arms)                        # the diagonal + one line per arm
@@ -265,7 +266,7 @@ def test_minutes_dist_adds_sorted_quantiles_and_changes_nothing_else(df, fitted,
     valid = df[df["split"] == "valid"]
     pred = model.predict(valid)
     assert list(pred.columns) == M.OUTPUTS + M.MINUTES_QCOLS
-    pd.testing.assert_frame_equal(pred[M.OUTPUTS], fitted[0].predict(valid))    # the line is the same model
+    pd.testing.assert_frame_equal(pred[M.OUTPUTS], fitted[0].predict(valid)[M.OUTPUTS])   # the same line
     q = pred[M.MINUTES_QCOLS].to_numpy()
     assert (np.diff(q, axis=1) >= 0).all() and (q >= M.MIN_PLAYED).all() and (q <= M.MAX_MINUTES).all()
     assert (q[:, 2] - q[:, 0]).mean() > 1                                       # a real spread, not a point
