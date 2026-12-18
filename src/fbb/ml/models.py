@@ -34,9 +34,12 @@ fbb.ml.evaluate.compare(ref=features_v4). The decision is the selection `score` 
 - race with vs without.
 - the full model vs the v0 bar, for context.
 
-`calibrate` (decision rule set 2026-12-18, before the run): the same comparison on the current build, raw vs
-isotonic P(plays) with everything else equal; isotonic is kept if the valid headline `score` is below 0. Log
-loss, Brier, ECE and the reliability tables are diagnosis. Also isotonic vs the v0 bar, for context.
+`calibrate` (decision rule set 2026-12-18, before any result was seen): the same comparison on the current build,
+raw vs isotonic P(plays) with everything else equal; isotonic is kept only if the valid headline `score` is below 0
+AND the headline pplay_logloss difference is below 0 (the raw model is already well calibrated, so `score` alone
+is close to a coin flip); otherwise raw, which is simpler. Brier, ECE and the reliability tables are diagnosis.
+Also isotonic vs the v0 bar, for context. Result (MLflow run e72e56c2, 2026-12-18): isotonic lost on both, score
++0.23% [+0.08, +0.39], log loss 0.3386 vs 0.3374, ECE 0.012 vs 0.008, so the default stays "none".
 The record is MLflow run 19e70a6b (2026-12-17), on the v4 builds with the earlier availability rows (min_ewm >= 10
 only). The arms still read the v4 files, but a re-run uses the current evaluate.p_play_rows (param p_play_pop),
 so its numbers differ slightly from that record.
