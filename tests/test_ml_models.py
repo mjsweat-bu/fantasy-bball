@@ -3,9 +3,11 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from fbb.ml import evaluate as E
-from fbb.ml import features as F
-from fbb.ml import models as M
+pytest.importorskip("sklearn")    # not in the slim cloud install (requirements-analysis.txt)
+
+from fbb.ml import evaluate as E  # noqa: E402
+from fbb.ml import features as F  # noqa: E402
+from fbb.ml import models as M  # noqa: E402
 
 SMALL = {"max_iter": 15}     # quick fits; the shape of the code path is what's under test
 
@@ -104,19 +106,30 @@ def test_fit_reads_training_rows_only(df):
     v = noisy["split"] == "valid"
     noisy.loc[v, "pts"] = 999                       # valid labels can't reach the fit
     noisy.loc[v, "played"] = 1 - noisy.loc[v, "played"]
+    noisy.loc[v, "min_ewm"] += 100                  # nor valid features (the Binner's cut points)
+    noisy.loc[v, "usage_l10"] *= 50
     b, _ = M.fit_arm(noisy, hgb=SMALL)
+    assert not np.array_equal(a.binner.cuts["min_ewm"], M.Binner().fit(noisy[M.feature_list()]).cuts["min_ewm"])
+    np.testing.assert_array_equal(a.binner.cuts["min_ewm"], b.binner.cuts["min_ewm"])
     x = df[df["split"] == "valid"]
     pd.testing.assert_frame_equal(a.predict(x), b.predict(x))
 
 
 def test_fit_is_seeded(df):
+    """Early stopping holds out random rows (on by default above 10k rows): the seed fixes them."""
     x = df[df["split"] == "valid"]
-    a, _ = M.fit_arm(df, hgb=SMALL)
-    b, _ = M.fit_arm(df, hgb=SMALL)
+    hgb = {**SMALL, "early_stopping": True, "validation_fraction": 0.3}
+    a, _ = M.fit_arm(df, hgb=hgb)
+    b, _ = M.fit_arm(df, hgb=hgb)
     pd.testing.assert_frame_equal(a.predict(x), b.predict(x))
+    train = df[df["split"] == "train"]
+    c = M.Composite(M.feature_list(), hgb=hgb, seed=1).fit(train)
+    assert not np.allclose(a.predict(x)["pts"], c.predict(x)["pts"])
 
 
 def test_binner_matches_hgb_bins_and_keeps_nan():
+    # _BinMapper is private sklearn API: if a version bump breaks this import, re-check that Binner still
+    # bins as HGB does before changing the test
     from sklearn.ensemble._hist_gradient_boosting.binning import _BinMapper
     rng = np.random.default_rng(3)
     x = pd.DataFrame({"many": rng.normal(size=5000), "few": rng.integers(0, 7, 5000).astype(float)})
@@ -134,12 +147,24 @@ def test_binner_matches_hgb_bins_and_keeps_nan():
 
 
 def test_rate_model_uses_minutes_as_exposure(df):
-    played = df[(df["split"] == "train") & (df["played"] == 1)]
-    model = M.Composite(M.feature_list(), hgb=SMALL).fit(df[df["split"] == "train"])
-    pred = model.predict(played)
-    # Poisson fit with minutes as weights: predicted totals match actual totals on the training rows
-    ratio = pred["pts"].sum() / played["pts"].sum()
-    assert 0.9 < ratio < 1.1
+    """Points per minute fall with minutes (a fixed part per game), and minutes are noise to the features. The
+    exposure-weighted rate (sum pts / sum minutes) gets the totals right; an unweighted mean of pts / minutes
+    overweights short nights and overshoots."""
+    from sklearn.ensemble import HistGradientBoostingRegressor
+
+    rng = np.random.default_rng(5)
+    train = df[df["split"] == "train"].copy()
+    played = train["played"] == 1
+    mins = rng.uniform(1, 40, len(train))
+    train["minutes"] = np.where(played, mins, 0.0)
+    train["pts"] = np.where(played, rng.poisson(0.3 * mins + 4), 0)
+    model = M.Composite(M.feature_list(), hgb=SMALL).fit(train)
+    p = train[played]
+    ratio = model.predict(p)["pts"].sum() / p["pts"].sum()
+    assert 0.95 < ratio < 1.05
+    xb = model.binner.transform(p[model.features])
+    unweighted = HistGradientBoostingRegressor(loss="poisson", random_state=0, **SMALL).fit(xb, p["pts"] / p["minutes"])
+    assert (model.predict(p)["minutes"] * unweighted.predict(xb)).sum() / p["pts"].sum() > 1.2
 
 
 def test_ablate_end_to_end(tmp_path, df):
@@ -149,10 +174,14 @@ def test_ablate_end_to_end(tmp_path, df):
     other.to_parquet(tmp_path / M.REFERENCE, index=False)
     other[~((other["extended"] == 1) & (other.index % 100 == 0))].to_parquet(tmp_path / "alt.parquet", index=False)
     arms = {"full": (M.REFERENCE, ()), "alt": ("alt.parquet", ()), "no_race": (M.REFERENCE, ("race",))}
-    comps = [("alt vs full", "full", "alt"), ("race with vs without", "no_race", "full")]
+    comps = [("alt", "alt vs full", "full", "alt"), ("race", "race with vs without", "no_race", "full")]
     import unittest.mock as um
     with um.patch.object(M, "fit_arm", lambda d, drop=(), hgb=None: _fit_small(d, drop)):
-        out = M.ablate(tmp_path, boot=20, log=False, arms=arms, comparisons=comps)
+        out = M.ablate(tmp_path, boot=20, log=False, arms=arms, comparisons=comps, save_dir=tmp_path / "out")
+    (saved,) = (tmp_path / "out").iterdir()
+    assert {f.name for f in saved.iterdir()} == {"summary.csv", "compare_alt.csv", "compare_race.csv",
+                                                 "valid_slices_full.csv", "valid_slices_alt.csv",
+                                                 "valid_slices_no_race.csv"}
     t = out["table"]
     assert list(t["comparison"]) == ["alt vs full", "race with vs without"]
     assert t["score"].notna().all() and (t["lo"] <= t["score"]).all() and (t["score"] <= t["hi"]).all()

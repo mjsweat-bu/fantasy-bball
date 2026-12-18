@@ -13,8 +13,8 @@ Components of Composite, each fit on the training seasons only:
   (a Poisson rate with minutes as the exposure), on games played. The line is minutes x rate.
 - makes: fgm = fga x fg_pct_shrunk and ftm = fta x ft_pct_shrunk, the feature table's percentages shrunk
   toward last season (league average when blank). A fitted beta-binomial comes with tuning.
-Missing values go to the trees as NaN (HGB routes them). Features are pre-binned (Binner, quantiles of the
-training rows, as HGB bins them without weights): sklearn 1.9 bins weighted data with one weighted-percentile
+Missing values go to the trees as NaN (HGB routes them). Features are pre-binned (Binner: quantiles of all
+training rows, close to HGB's own unweighted bins, which use a subsample of each model's rows): sklearn 1.9 bins weighted data with one weighted-percentile
 call per cut point (~40 s per rate model on any row count); at most 255 distinct values per column takes HGB's
 exact midpoint path instead, so the weighted rate models fit in seconds. Isotonic calibration of P(plays) and the minutes
 quantiles come after these comparisons.
@@ -43,17 +43,18 @@ SEED = 0
 MAKES = {"fgm": ("fga", "fg_pct_shrunk", F.LEAGUE_FG), "ftm": ("fta", "ft_pct_shrunk", F.LEAGUE_FT)}
 OUTPUTS = ["p_play", "minutes"] + E.COUNT_STATS
 REFERENCE = "features_v4.parquet"
+SAVE_DIR = F.OUT_DIR / "ablation"      # git-ignored (data/); results land here before MLflow
 ARMS = {    # name -> (feature file in data/ml, feature groups left out)
     "full": (REFERENCE, ()),
     "rot15": ("features_v4_rot15.parquet", ()),
     "no_teammates_out": (REFERENCE, ("teammates_out",)),
     "no_race": (REFERENCE, ("race",)),
 }
-COMPARISONS = [  # (name, a, b): score < 0 means b is better
-    ("rotation cutoff 15 vs 10", "full", "rot15"),
-    ("teammates_out with vs without (upper bound)", "no_teammates_out", "full"),
-    ("race with vs without", "no_race", "full"),
-    ("full model vs v0 bar", "v0_bar", "full"),
+COMPARISONS = [  # (key, name, a, b): score < 0 means b is better; key names the MLflow metric and files
+    ("rot15", "rotation cutoff 15 vs 10", "full", "rot15"),
+    ("teammates_out", "teammates_out with vs without (upper bound)", "no_teammates_out", "full"),
+    ("race", "race with vs without", "no_race", "full"),
+    ("vs_v0_bar", "full model vs v0 bar", "v0_bar", "full"),
 ]
 
 
@@ -69,8 +70,9 @@ MAX_BINS = 255           # HGB's default max_bins
 
 @dataclass
 class Binner:
-    """Per column: HGB's unweighted quantile cut points from the rows given; transform maps a value to its bin
-    number (x <= cut[i] -> bin i, HGB's rule), NaN stays NaN."""
+    """Per column: quantile cut points from the rows given, computed as HGB does without weights (midpoints of the
+    distinct values when there are at most MAX_BINS of them); transform maps a value to its bin number
+    (x <= cut[i] -> bin i, HGB's rule), NaN stays NaN."""
     cuts: dict = field(default_factory=dict)
 
     def fit(self, x: pd.DataFrame) -> "Binner":
@@ -144,7 +146,8 @@ class Composite:
         return {"model": "composite-hgb", "n_features": len(self.features),
                 "n_features_p_play": len(self.p_play_features), "seed": self.seed,
                 "hgb": str(self.hgb or "defaults"), "minutes_loss": "squared_error", "rate_loss": "poisson",
-                "makes": "attempts x shrunk pct (feature table)", "prebinned": f"quantiles, {MAX_BINS} bins"}
+                "makes": "attempts x shrunk pct (feature table)", "prebinned": f"quantiles, {MAX_BINS} bins",
+                "early_stopping": str(self.hgb.get("early_stopping", "auto: on above 10k rows, random 10% of rows"))}
 
 
 # ---------------------------------------------------------------------------------------------- ablation
@@ -162,19 +165,12 @@ def fit_arm(df: pd.DataFrame, drop_groups=(), hgb: dict | None = None) -> tuple[
 
 
 def v0_bar_scored(df: pd.DataFrame) -> pd.DataFrame:
-    """The v0 bar rebuilt as fbb.ml.baseline does (per-stat pick on valid means), validation rows scored."""
+    """The v0 bar (fbb.ml.baseline.build_bar, as logged by fbb.ml.baseline), validation rows scored."""
     from fbb.ml import baseline as B
 
     x = B.inputs(df, F.load_player_seasons())
-    train, valid = df["split"] == "train", df["split"] == "valid"
-    v0s, reports = {}, {}
-    for projection in B.PROJECTIONS:
-        v0 = B.V0(projection=projection).fit(df[train], x[train])
-        choice = B.p_play_choice(df, x, v0)
-        v0.p_play_method = choice.loc[choice["logloss"].idxmin(), "method"]
-        v0s[projection] = v0
-        reports[projection] = {"valid": E.evaluate(B.scored(df[valid], v0.predict(x[valid])), boot=0)}
-    bar = B.V0Bar.from_reports(v0s, reports)
+    *_, bar = B.build_bar(df, x, splits=("valid",), boot=0)
+    valid = df["split"] == "valid"
     return B.scored(df[valid], bar.predict(x[valid]))
 
 
@@ -196,7 +192,8 @@ def summary_table(results: dict[str, pd.DataFrame]) -> pd.DataFrame:
     return pd.DataFrame(rows)
 
 
-def ablate(features_dir=F.OUT_DIR, boot: int = E.BOOT, log: bool = True, arms=None, comparisons=None) -> dict:
+def ablate(features_dir=F.OUT_DIR, boot: int = E.BOOT, log: bool = True, arms=None, comparisons=None,
+           save_dir=SAVE_DIR) -> dict:
     import time
 
     arms = ARMS if arms is None else arms
@@ -210,10 +207,11 @@ def ablate(features_dir=F.OUT_DIR, boot: int = E.BOOT, log: bool = True, arms=No
         fitted[name], scored[name] = fit_arm(frames[fname], drop)
         reports[name] = E.evaluate(scored[name], boot=boot)
         print(f"{name}: fit + evaluate {time.time() - t:.0f}s")
-    if any("v0_bar" in c[1:] for c in comparisons):
+    if any("v0_bar" in c[2:] for c in comparisons):
         scored["v0_bar"] = v0_bar_scored(ref)
-    results = {}
-    for name, a, b in comparisons:
+    results, keys = {}, {}
+    for key, name, a, b in comparisons:
+        keys[name] = key
         t = time.time()
         results[name] = E.compare(scored[a], scored[b], ref=ref_valid, boot=boot, allow_unmatched_headline=False)
         print(f"compare {name}: {time.time() - t:.0f}s, matched {results[name].attrs['matched']:,} rows")
@@ -226,10 +224,30 @@ def ablate(features_dir=F.OUT_DIR, boot: int = E.BOOT, log: bool = True, arms=No
         print(table[["comparison"] + [c for c in table if c.startswith("d_ev_dev_")]].round(4).to_string(index=False))
         print("\nHeadline metrics per arm (valid):")
         print(pd.concat({k: E.headline_table({"valid": r})["valid"] for k, r in reports.items()}, axis=1).to_string())
-    out = {"fitted": fitted, "reports": reports, "results": results, "table": table}
+    out = {"fitted": fitted, "reports": reports, "results": results, "table": table, "keys": keys}
+    if save_dir is not None:
+        print("Saved:", save(out, save_dir))
     if log:
-        print("MLflow parent run:", log_ablation(out, arms, features_dir, boot, ref))
+        try:
+            print("MLflow parent run:", log_ablation(out, arms, features_dir, boot, ref))
+        except Exception as e:      # the results are saved; don't lose them to a tracking-store error
+            print(f"MLflow logging failed ({type(e).__name__}: {e}); results kept in memory"
+                  + (f" and in {save_dir}" if save_dir is not None else ""))
     return out
+
+
+def save(out: dict, save_dir) -> str:
+    """The summary, each comparison and each arm's slice table as CSV in a new timestamped folder."""
+    from pathlib import Path
+
+    d = Path(save_dir) / pd.Timestamp.now().strftime("%Y%m%d-%H%M%S")
+    d.mkdir(parents=True, exist_ok=True)
+    out["table"].to_csv(d / "summary.csv", index=False)
+    for name, cmp in out["results"].items():
+        cmp.to_csv(d / f"compare_{out['keys'][name]}.csv", index=False)
+    for name, rep in out["reports"].items():
+        rep["table"].to_csv(d / f"valid_slices_{name}.csv", index=False)
+    return str(d)
 
 
 def log_ablation(out: dict, arms: dict, features_dir, boot: int, ref: pd.DataFrame) -> str:
@@ -253,17 +271,13 @@ def log_ablation(out: dict, arms: dict, features_dir, boot: int, ref: pd.DataFra
                 mlflow.log_metrics(E.metrics_dict(rep, "valid"))
                 mlflow.log_text(rep["table"].to_csv(index=False), "eval/valid_slices.csv")
                 mlflow.log_text(rep["calibration"].to_csv(index=False), "eval/valid_calibration.csv")
-        for i, (name, cmp) in enumerate(out["results"].items()):
-            r = score_row(cmp)
-            key = f"valid.headline.score_{i}"
+        for name, cmp in out["results"].items():
+            r, k = score_row(cmp), out["keys"][name]
+            key = f"valid.headline.score_{k}"
             mlflow.log_metrics({key: r["diff"], f"{key}_lo": r["lo"], f"{key}_hi": r["hi"]})
-            mlflow.log_text(cmp.to_csv(index=False), f"compare/{i}_{_slug(name)}.csv")
+            mlflow.log_text(cmp.to_csv(index=False), f"compare/{k}.csv")
         mlflow.log_text(out["table"].to_csv(index=False), "compare/summary.csv")
     return parent.info.run_id
-
-
-def _slug(s: str) -> str:
-    return "".join(c if c.isalnum() else "_" for c in s.lower()).strip("_")
 
 
 def main(argv=None):
