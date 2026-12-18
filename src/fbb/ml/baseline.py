@@ -295,6 +295,28 @@ def bar_table(reports: dict[str, dict], split: str = "valid") -> pd.DataFrame:
     return best[["slice", "metric", "version", "mean", "lo", "hi", "n"]].reset_index(drop=True)
 
 
+def build_bar(df: pd.DataFrame, x: pd.DataFrame, splits=("train", "valid"), boot: int | None = None):
+    """Fit both v0 versions on the training rows, pick the P(plays) method and each stat's version on valid.
+
+    Returns (versions, reports: version -> split -> evaluate() report, P(plays) method table, V0Bar). The picks
+    read only means, so boot=0 gives the same bar quicker (fbb.ml.models does that); "valid" must be in splits.
+    """
+    from fbb.ml import evaluate as E
+
+    boot = E.BOOT if boot is None else boot
+    train = df["split"] == "train"
+    v0s, reports, choice = {}, {}, None
+    for projection in PROJECTIONS:
+        v0 = V0(projection=projection).fit(df[train], x[train])
+        if choice is None:                                 # P(plays) doesn't depend on the line version
+            choice = p_play_choice(df, x, v0)
+        v0.p_play_method = choice.loc[choice["logloss"].idxmin(), "method"]
+        s = scored(df, v0.predict(x))
+        v0s[projection] = v0
+        reports[projection] = {sp: E.evaluate(s[s["split"] == sp], boot=boot) for sp in splits}
+    return v0s, reports, choice, V0Bar.from_reports(v0s, reports)
+
+
 def main(argv=None):
     import argparse
     from pathlib import Path
@@ -312,23 +334,13 @@ def main(argv=None):
     df = df[df["split"] != "live"].reset_index(drop=True)
     x = inputs(df, F.load_player_seasons())
     splits = ["train", "valid"] + (["test"] if a.include_test else [])
-    train = df["split"] == "train"
-    v0s, reports = {}, {}
-    choice = None
-    for projection in PROJECTIONS:
-        v0 = V0(projection=projection).fit(df[train], x[train])
-        if choice is None:                                 # P(plays) doesn't depend on the line version
-            choice = p_play_choice(df, x, v0)
-            print("P(plays) methods on valid headline availability rows:\n" + choice.round(4).to_string(index=False))
-        v0.p_play_method = choice.loc[choice["logloss"].idxmin(), "method"]
-        s = scored(df, v0.predict(x))
-        v0s[projection] = v0
-        reports[projection] = {sp: E.evaluate(s[s["split"] == sp], boot=a.boot) for sp in splits}
+    v0s, reports, choice, bar = build_bar(df, x, splits, boot=a.boot)
+    print("P(plays) methods on valid headline availability rows:\n" + choice.round(4).to_string(index=False))
+    for projection, v0 in v0s.items():
         print(f"\nv0 projection={projection}  p_play={v0.p_play_method}  shrink={v0.shrink}  "
               f"base_rate={v0.base_rate:.3f}")
         print(E.headline_table(reports[projection]).to_string())
     table = bar_table(reports)
-    bar = V0Bar.from_reports(v0s, reports)
     s = scored(df, bar.predict(x))
     reports["bar"] = {sp: E.evaluate(s[s["split"] == sp], boot=a.boot) for sp in splits}
     print(f"\nv0 bar (per-stat pick on valid: {bar.pick})")

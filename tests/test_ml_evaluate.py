@@ -167,12 +167,13 @@ def test_two_way_bootstrap_widens_the_interval():
 
 def test_metrics_dict_names():
     rep = E.evaluate(make_scored(), boot=50)
-    m = E.metrics_dict(rep, "valid", slices_logged=["headline"])
+    m = E.metrics_dict(rep, "valid")
     assert "valid.headline.dev_pts" in m and "valid.headline.dev_pts_lo" in m and "valid.pplay_ece" in m
-    assert not any(".april." in k for k in m)
+    assert {k.split(".")[1] for k in m if k != "valid.pplay_ece"} == {"headline"}     # headline only by default
+    assert any(".all." in k for k in E.metrics_dict(rep, "valid", slices_logged=None))
 
 
 def test_every_metric_name_is_legal_in_mlflow():
     validation = pytest.importorskip("mlflow.utils.validation")
-    for key in E.metrics_dict(E.evaluate(make_scored(), boot=20), "valid"):
+    for key in E.metrics_dict(E.evaluate(make_scored(), boot=20), "valid", slices_logged=None):
         validation._validate_metric_name(key)

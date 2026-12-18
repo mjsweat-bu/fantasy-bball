@@ -185,6 +185,16 @@ def test_fit_shrink_ignores_the_chosen_method(built, x):
     assert B.V0(p_play_method="streak").fit(built[tr], x[tr]).shrink == B.V0().fit(built[tr], x[tr]).shrink
 
 
+def test_build_bar_pick_needs_no_bootstrap(built, x):
+    """fbb.ml.models rebuilds the bar with boot=0: the picks read only means, so they match the logged bar's."""
+    df = built.assign(split=np.where(built.season == T.PREV, "train", "valid"))
+    *_, quick = B.build_bar(df, x, splits=("valid",), boot=0)
+    _, reports, choice, full = B.build_bar(df, x, splits=("train", "valid"), boot=20)
+    assert quick.pick == full.pick and set(reports["none"]) == {"train", "valid"}
+    assert set(choice["method"]) == set(B.P_PLAY_METHODS)
+    pd.testing.assert_frame_equal(quick.predict(x), full.predict(x))
+
+
 def test_bar_takes_each_stat_from_the_better_version(built, x):
     tr = built.season == T.PREV
     v = {p: B.V0(projection=p).fit(built[tr], x[tr]) for p in B.PROJECTIONS}

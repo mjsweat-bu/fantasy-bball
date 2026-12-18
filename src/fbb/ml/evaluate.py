@@ -50,6 +50,7 @@ WINDOW_END = {2022: "2022-04-10", 2023: "2023-03-19", 2024: "2024-03-17", 2025: 
               2026: "2026-03-15", 2027: "2027-03-14"}
 MISSED_BUCKETS = {"0": (0, 0), "1-2": (1, 2), "3-5": (3, 5), "6-15": (6, 15), "16plus": (16, np.inf)}
 LABELS = ["played", "minutes"] + COUNT_STATS
+LOGGED_SLICES = ("headline",)   # slices logged as MLflow metrics; the full table goes in as a CSV artifact
 
 
 # ---------------------------------------------------------------------------------------------- rows
@@ -327,8 +328,12 @@ def compare(a: pd.DataFrame, b: pd.DataFrame, ref: pd.DataFrame | None = None, b
     return out
 
 
-def metrics_dict(report: dict, split: str, slices_logged=None) -> dict[str, float]:
-    """MLflow metrics: <split>.<slice>.<metric> (and _lo/_hi for the headline), plus <split>.pplay_ece."""
+def metrics_dict(report: dict, split: str, slices_logged=LOGGED_SLICES) -> dict[str, float]:
+    """MLflow metrics: <split>.<slice>.<metric> (and _lo/_hi for the headline), plus <split>.pplay_ece.
+
+    Only the slices in slices_logged (default: the headline); None logs every slice. Each metric is a separate
+    write to the tracking store, so log the full table as a CSV artifact instead (about 700 metrics per split
+    took minutes over the network)."""
     t = report["table"]
     if slices_logged is not None:
         t = t[t["slice"].isin(slices_logged)]

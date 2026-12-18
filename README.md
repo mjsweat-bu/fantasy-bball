@@ -282,12 +282,30 @@ python -m fbb.ml.baseline --include-test   # the test season too (keep it for th
 - Headline numbers on rows that exist when a projection is made, inside the fantasy season: not added by a
   stint extension, dated by the league's last scoring day. Slices: extension rows, missed-game streak,
   10-15 vs 15+ minutes, April, playoff-race flags, teammates out, season.
-- 95% intervals from two cluster bootstraps, over game dates and over players, keeping the wider bound at each
-  end. `compare(a, b, ref=...)` gives paired differences on the rows of a reference build, and raises if a or b
-  is missing a headline row.
+- 95% intervals from a two-way cluster bootstrap over game dates and players at once. `compare(a, b, ref=...)`
+  gives paired differences on the rows of a reference build, and raises if a or b is missing a headline row.
+- MLflow metrics are the headline slice only (`metrics_dict`); the full slice table is logged as a CSV artifact.
 - The model is logged as an MLflow pyfunc (`fbb.ml.pyfunc`); loading it needs this repo's `fbb` package.
 - Tests: `tests/test_ml_baseline.py` checks v0 against `per_game_line` and for leakage; `tests/test_ml_evaluate.py`
   checks the metrics, the bootstrap and `compare`.
+
+#### Models: `python -m fbb.ml.models`
+
+The projection model has the simulator's shape, line = P(plays) x minutes x per-minute rates, all
+HistGradientBoosting: a classifier for P(plays) (never reading the teammates-out features, which at serving
+come only from injury tags), a regressor for minutes on games played, and a Poisson-loss rate per counting stat
+with minutes as the exposure. Makes are attempts x the feature table's shrunk FG%/FT%. Features are pre-binned
+to HGB's quantile bins, which keeps the minutes-weighted fits fast.
+
+```bash
+python -m fbb.ml.models ablate             # build/feature comparisons with default settings, logged to `projections`
+python -m fbb.ml.models ablate --no-log --boot 200
+```
+
+`ablate` fits one model per arm on 2022-24 and compares them on 2025 with `compare(ref=features_v4)`: rotation
+cutoff 15 vs 10, teammates-out with vs without (an upper bound: box scores in training, tags at serving), race
+group with vs without, and the full model vs the v0 bar. Results are saved to `data/ml/ablation/` (git-ignored)
+before they are logged as one parent run with a nested run per arm. Tests: `tests/test_ml_models.py`.
 
 ### Notebooks
 
