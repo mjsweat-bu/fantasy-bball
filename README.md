@@ -240,7 +240,15 @@ One row per player x team game, built from `core.player_games` as known before t
 FG%/FT%, usage share and position, last season's line, schedule (rest, back-to-backs), opponent pace and
 allowed stats, games since returning from an absence (and how long it was), conference standings and the
 playoff race (play-in margin, eliminated, clinched), and rotation teammates sitting tonight. Every column, with the reason it's there, is in `FEATURES` in
-`src/fbb/ml/features.py`; labels are played, minutes and the box score.
+`src/fbb/ml/features.py`; labels are played, minutes and the box score. Since `FEATURE_VERSION` 6 the table also
+carries the make% inputs (`MAKE_INPUTS`, not tree features): `mk_szn_fgm/fga/ftm/fta`, this season's makes and
+attempts before the game, and `mk_prev_*`, last season's totals (2022's from the per-game file). They're built from
+the whole history, so rows for a few dates must be taken from a full build (building on a date-filtered
+slice would give zero attempts).
+
+- Position: each season's ESPN position from that season's player pool. Past seasons were all fetched on
+  2026-11-13 (end-of-period labels); the current season's pool is replaced by every load, so its rows carry the
+  in-season position as of the latest load, which is what serving reads. A season with no pool raises.
 
 - Rows cover every game of a player's team during his stints with it, so games he sat are rows too. A rotation
   player's last stint runs to the end of the season, so injuries he never returned from are included.

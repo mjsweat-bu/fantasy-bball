@@ -171,7 +171,9 @@ def game_date(gid):
 # ------------------------------------------------------------------------------------------ leakage
 
 def test_columns_match_the_catalog(built):
-    assert list(built.columns) == F.META + F.FEATURE_COLUMNS + F.LABELS
+    assert list(built.columns) == F.META + F.INPUT_COLUMNS + F.LABELS
+    assert not set(F.MAKE_INPUT_COLUMNS) & set(F.FEATURE_COLUMNS)          # make% inputs aren't tree features
+    assert "`mk_szn_fga`" in F.catalog_markdown()
     assert len(set(F.FEATURE_COLUMNS)) == len(F.FEATURE_COLUMNS)
     assert set(F.SAME_DAY_FEATURES) <= set(F.FEATURE_COLUMNS)
     assert "| availability | `played_prev` |" in F.catalog_markdown(built)
@@ -191,7 +193,7 @@ def test_no_peeking_at_the_game_itself(monkeypatch):
     pg.loc[hit, "result"] = pg.loc[hit, "result"].map({"W": "L", "L": "W"})
     a, b = build_pair(pg)
     upto = a.game_date <= game_date(target)
-    for col in F.FEATURE_COLUMNS:
+    for col in F.INPUT_COLUMNS:
         assert frame_equal(a.loc[upto, col], b.loc[upto, col]), f"{col} sees game {target}"
     assert not frame_equal(a.loc[a.game_id == target, "pts"], b.loc[b.game_id == target, "pts"])
     assert not frame_equal(a.loc[~upto, "min_avg5"], b.loc[~upto, "min_avg5"])
@@ -206,7 +208,7 @@ def test_who_sits_tonight_moves_only_the_same_day_group(base):
     assert len(b_pg) == len(pg) - 1
     a, b = build_pair(b_pg, base=base)
     upto = a.game_date <= game_date(target)
-    for col in set(F.FEATURE_COLUMNS) - set(F.SAME_DAY_FEATURES):
+    for col in set(F.INPUT_COLUMNS) - set(F.SAME_DAY_FEATURES):
         assert frame_equal(a.loc[upto, col], b.loc[upto, col]), col
     mates = (b.game_id == target) & (b.team == "BBB") & (b.nba_player_id != scratched)
     assert (b.loc[mates, "out_min_tonight"] > a.loc[mates, "out_min_tonight"]).all()
@@ -220,7 +222,7 @@ def test_later_games_dont_change_earlier_rows(base):
     a, b = build_pair(pg[~later], base=base)
     before = a.game_date < pd.Timestamp(cut)
     assert len(a) == len(b)                                   # his later games are still rows (played = 0)
-    for col in F.META[:-1] + F.FEATURE_COLUMNS:               # all but `extended`, which is about the future
+    for col in F.META[:-1] + F.INPUT_COLUMNS:                 # all but `extended`, which is about the future
         if col in ("split", "team", "opponent", "player_name", "game_id"):
             assert (a.loc[before, col] == b.loc[before, col]).all(), col
         elif col != "game_date":
@@ -233,7 +235,7 @@ def test_only_past_seasons_stats_are_read_from_the_csv(base):
     for col in ["GP", "MIN", "PTS", "REB", "AST", "FGM", "FGA", "FTM", "FTA"]:
         ps.loc[now, col] = ps.loc[now, col] * 7 + 3
     a, b = build_pair(make_player_games(), ps, base=base)
-    for col in F.FEATURE_COLUMNS:
+    for col in F.INPUT_COLUMNS:
         assert frame_equal(a[col], b[col]), col
 
 
@@ -496,6 +498,59 @@ def test_position(built):
     assert (player(built, 21).position == F.POSITIONS["SG"]).all()      # missing season: nearest earlier one
     no_pos = F.build(make_player_games(), make_player_seasons(), conferences=CONF)
     assert no_pos.position.isna().all()
+
+
+def test_a_season_without_a_player_pool_is_an_error():
+    pos = make_positions()
+    with pytest.raises(ValueError, match=r"no ESPN player pool .*\[2025\]"):
+        F.build(make_player_games(), make_player_seasons(), pos[pos.season != SEASON], CONF)
+
+
+def test_positions_asof_reports_the_current_pool():
+    pos = make_positions().assign(fetched_at=pd.Timestamp("2024-12-01 03:00", tz="UTC"))
+    assert F.positions_asof(pos, SEASON).startswith("2024-12-01T03:00")
+    assert F.positions_asof(pos, 2030) == "none" and F.positions_asof(None) == "unknown"
+
+
+# ------------------------------------------------------------------------------------------ make% inputs
+
+def test_make_history_is_as_of_before_the_game(built):
+    """Tonight's game excluded, reset at the season boundary; the first game has 0 this season and last season's
+    totals (box scores when that season is loaded, else the file's per-game line x GP)."""
+    pg = make_player_games()
+    for pid in (10, 12, 22):
+        p = player(built, pid)
+        last = pg[(pg.nba_player_id == pid) & (pg.season == PREV)]
+        for c in F.MAKE_BOX:
+            assert p.loc[0, f"mk_szn_{c}"] == 0                                    # season opener: nothing yet
+            assert (p[f"mk_szn_{c}"] == p[c].cumsum() - p[c]).all()               # earlier rows only, missed = 0
+            assert (p[f"mk_prev_{c}"] == last[c].sum()).all()                      # last season's box-score total
+        first = player(built, pid, PREV)                                           # no earlier logs: the file
+        assert (first.mk_prev_fgm == 6.0 * 60).all() and (first.mk_prev_fta == 2.0 * 60).all()
+        assert first.loc[0, "mk_szn_fga"] == 0 and first.mk_szn_fga.iloc[-1] > 0
+    assert player(built, 32, PREV).mk_prev_fga.isna().all()                       # no history anywhere: blank
+    assert (player(built, 32).mk_prev_fga == pg[(pg.nba_player_id == 32) & (pg.season == PREV)].fga.sum()).all()
+
+
+def test_make_history_agrees_with_the_shrunk_pct(built):
+    """fg/ft_pct_shrunk use the same running totals: backing last season's % out of them with mk_szn_* gives one
+    value per player-season (a lag or a missing game would make it drift)."""
+    for pct, m, a, k in (("fg_pct_shrunk", "fgm", "fga", F.FG_PRIOR_ATTEMPTS),
+                         ("ft_pct_shrunk", "ftm", "fta", F.FT_PRIOR_ATTEMPTS)):
+        prior = (built[pct] * (built[f"mk_szn_{a}"] + k) - built[f"mk_szn_{m}"]) / k
+        spread = prior.groupby([built.nba_player_id, built.season]).transform(lambda x: x.max() - x.min())
+        assert (spread < 1e-9).all(), pct
+
+
+def test_make_history_travels_with_the_rows(built):
+    """The bug v6 fixes: the columns come from the whole history, so the later rows alone (what serving scores)
+    carry the same values as in the full table, and a rebuild from those rows alone would not."""
+    late = built[built.game_date >= game_date(f"{SEASON}g020")]
+    full = built.set_index(PAIR_KEYS).loc[late.set_index(PAIR_KEYS).index, F.MAKE_INPUT_COLUMNS]
+    pd.testing.assert_frame_equal(late.set_index(PAIR_KEYS)[F.MAKE_INPUT_COLUMNS], full)
+    assert (late.mk_szn_fga > 0).mean() > 0.9
+    rebuilt = F.add_make_history(late.drop(columns=F.MAKE_INPUT_COLUMNS), make_player_seasons())
+    assert not frame_equal(rebuilt.mk_szn_fga, late.mk_szn_fga)          # earlier rows missing: wrong, hence v6
 
 
 # ------------------------------------------------------------------------------------------ playoff race

@@ -44,7 +44,7 @@ def make_features(n_players=30, n_games=30, seed=0, extra_rows=0):
         df[s] = np.where(df["played"] == 1, rng.poisson(rate * mins), 0)
     df["fgm"] = rng.binomial(df["fga"], 0.47)
     df["ftm"] = rng.binomial(df["fta"], 0.78)
-    return M.add_make_history(df)                    # make% inputs, as every study adds them
+    return F.add_make_history(df)                    # make% inputs, as features.build adds them (v6)
 
 
 @pytest.fixture(scope="module")
@@ -612,7 +612,7 @@ PS = pd.DataFrame({"PLAYER_ID": [2, 1], "season": [2024, 2023], "GP": [10, 50],
 
 def test_add_make_history_is_as_of_before_the_game():
     df = _history_frame()
-    h = M.add_make_history(df, PS)
+    h = F.add_make_history(df, PS)
     assert list(h.index) == list(df.index) and h["fgm"].equals(df["fgm"])        # rows keep their order
     key = h.set_index(["nba_player_id", "game_date"])
     p1 = key.loc[1].sort_index()
@@ -623,12 +623,12 @@ def test_add_make_history_is_as_of_before_the_game():
     p2 = key.loc[2].sort_index()
     np.testing.assert_array_equal(p2["mk_szn_fga"], [0, 3])
     np.testing.assert_array_equal(p2["mk_prev_fgm"], [25.0, 25.0])                # no 2024 rows: the file's line
-    assert M.add_make_history(df)["mk_prev_fga"].isna().sum() == 5                # without the file: blank
+    assert F.add_make_history(df)["mk_prev_fga"].isna().sum() == 5                # without the file: blank
     # no peeking: changing a game's box score moves no history column of that game or an earlier one
     moved = df.copy()
     i = moved.index[(moved["nba_player_id"] == 1) & (moved["game_date"] == "2024-11-04")][0]
     moved.loc[i, ["fgm", "fga", "ftm", "fta"]] = [9, 9, 9, 9]
-    h2 = M.add_make_history(moved, PS)
+    h2 = F.add_make_history(moved, PS)
     upto = (df["season"] == 2025) & (df["nba_player_id"] == 1) & (df["game_date"] <= "2024-11-04")
     pd.testing.assert_frame_equal(h.loc[upto, M.MAKE_HISTORY_COLS], h2.loc[upto, M.MAKE_HISTORY_COLS])
     assert not h.loc[~upto & (df["season"] == 2025) & (df["nba_player_id"] == 1), "mk_szn_fgm"].equals(
@@ -721,6 +721,36 @@ def test_make_pct_settings_are_checked(df, hist_df):
         model.predict(hist_df[hist_df["split"] == "valid"])
     with pytest.raises(ValueError, match="change the fit"):
         M.reuse_arm(model, hist_df, calibration="isotonic")
+
+
+def test_missing_make_history_raises_never_zero(bb, hist_df):
+    """No silent fallback: a frame without the make% inputs raises at fit, predict and in the studies."""
+    valid = hist_df[hist_df["split"] == "valid"]
+    for drop in (M.MAKE_HISTORY_COLS, ["mk_prev_fga"], ["mk_szn_ftm"]):
+        with pytest.raises(ValueError, match="MAKE_HISTORY"):
+            bb[0].predict(valid.drop(columns=drop))
+        with pytest.raises(ValueError, match="MAKE_HISTORY"):
+            M.require_make_history(valid.drop(columns=drop))
+    assert M.require_make_history(valid) is valid
+    assert not hasattr(M, "add_make_history")
+    shrunk = M.reuse_arm(bb[0], hist_df, make_pct="shrunk")[0]
+    shrunk.predict(valid.drop(columns=M.MAKE_HISTORY_COLS))                     # shrunk doesn't need them
+
+
+def test_partial_frame_predicts_like_the_full_frame(bb, hist_df):
+    """Serving scores a few dates: the later rows alone give the same line as the full frame (makes included)."""
+    valid = hist_df[hist_df["split"] == "valid"]
+    late = valid[valid["game_date"] >= valid["game_date"].quantile(0.8)]
+    assert (late["mk_szn_fga"] > 0).all()
+    pd.testing.assert_frame_equal(bb[0].predict(late), bb[0].predict(valid).loc[late.index])
+
+
+def test_studies_refuse_frames_without_make_history(tmp_path, df):
+    df.drop(columns=M.MAKE_HISTORY_COLS).to_parquet(tmp_path / M.CURRENT, index=False)
+    with pytest.raises(ValueError, match="MAKE_HISTORY"):
+        M.run_makes_loso(tmp_path, boot=10, save_dir=None)
+    with pytest.raises(ValueError, match="MAKE_HISTORY"):
+        M.ablate(tmp_path, boot=0, log=False, study="makes", save_dir=None)
 
 
 def test_makes_study_end_to_end(tmp_path):

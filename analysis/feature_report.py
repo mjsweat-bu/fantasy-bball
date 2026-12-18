@@ -10,7 +10,7 @@ Effects are measured on the training seasons (2022-2024), on players averaging 1
 The roster and rotation-cutoff sections read the database (core.rosters, box scores) and rebuild the
 feature table at several cutoffs, so the full run takes a few minutes.
 
-    python analysis/feature_report.py --parquet data/ml/features_v5.parquet --run <mlflow run id> [--team 4]
+    python analysis/feature_report.py --parquet data/ml/features_v6.parquet --run <mlflow run id> [--team 4]
 """
 import argparse
 import json
@@ -26,7 +26,7 @@ from fbb.ml import evaluate as E  # noqa: E402
 from fbb.ml import features as F  # noqa: E402
 
 ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-ap.add_argument("--parquet", default="data/ml/features_v5.parquet", help="feature table, relative to the repo root")
+ap.add_argument("--parquet", default="data/ml/features_v6.parquet", help="feature table, relative to the repo root")
 ap.add_argument("--run", default="", help="MLflow run id of that feature build, noted in each file")
 ap.add_argument("--out", default="data/ml/feature_page", help="output folder, relative to the repo root")
 ap.add_argument("--team", type=int, default=4, help="fantasy team_id whose roster gets the game-by-game section")

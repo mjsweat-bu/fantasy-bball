@@ -24,13 +24,22 @@ feature moves for that game or any earlier one. Windows of "last N games" count 
 stay inside one season, and are empty (NaN) until he has played one; the models handle NaN, and `prior_*`
 columns (last season) carry the early-season signal.
 
+Make% inputs (MAKE_INPUTS, v6): this season's makes and attempts before the game and last season's totals, for
+the beta-binomial make% in fbb.ml.models. They are as-of columns like the features, but not tree features: the
+models read them by name. Built here, from the whole history, so a frame of a few rows (serving) carries them.
+
 Labels: played, minutes and the box score (FG% and FT% as makes and attempts). A game he missed, or logged
 0 minutes in, is played = 0 with a zero box score.
 
 Sources: core.player_games (stats.nba.com logs; the schedule is rebuilt from them, so ids and team codes
 never cross between ESPN and NBA), data/nba_player_seasons.csv: last season's per-game line and this
 season's age (no current-season stats are read from it), and raw.espn_players: each season's ESPN position
-(by espn_player_id; the value ESPN listed for that season, which can be from a load late in it).
+(by espn_player_id). Train/serve difference: every past season's pool was fetched on 2026-11-13, so its position is
+ESPN's end-of-period label for that season, read back after the fact; the current season's pool is replaced by every
+load (fbb.ingest), so its rows carry the in-season position as of the latest load, which is what serving reads (all of
+a player's current-season rows move together if ESPN reclassifies him). load_positions returns each season's
+fetched_at, and build raises when a season in the frame has no pool at all (it would otherwise take every player's
+label from another season without a sign of it).
 Conferences (for the `race` group) are the CONFERENCES table below, not data.
 """
 from __future__ import annotations
@@ -43,7 +52,7 @@ import pandas as pd
 
 from fbb import config
 
-FEATURE_VERSION = 5
+FEATURE_VERSION = 6        # v6: make% inputs (MAKE_INPUTS) moved into the table; features as in v5
 FIRST_SEASON = 2022                      # first season of NBA game logs in the database
 SPLITS = {2022: "train", 2023: "train", 2024: "train", 2025: "valid", 2026: "test"}   # later seasons: "live"
 AGES_CSV = config.ROOT / "data" / "nba_player_seasons.csv"
@@ -165,6 +174,19 @@ FEATURES: dict[str, dict[str, str]] = {
 FEATURE_COLUMNS = [c for group in FEATURES.values() for c in group]
 SAME_DAY_FEATURES = list(FEATURES["teammates_out"])    # known at lineup time only through injury tags
 
+# Inputs of the beta-binomial make% (fbb.ml.models.betabin_pct), as of before the game. Not tree features: the trees
+# read FEATURE_COLUMNS, the make% prior reads these by name.
+MAKE_BOX = ["fgm", "fga", "ftm", "fta"]
+MAKE_INPUTS: dict[str, str] = {
+    **{f"mk_szn_{c}": f"{c.upper()} this season before the game (sum over his earlier rows; games missed count 0)"
+       for c in MAKE_BOX},
+    **{f"mk_prev_{c}": f"{c.upper()} last season, total: his rows' box scores when that season is in the logs, else "
+                       f"the player-season file's per-game line x GP (2022's last season); blank without one"
+       for c in MAKE_BOX},
+}
+MAKE_INPUT_COLUMNS = list(MAKE_INPUTS)
+INPUT_COLUMNS = FEATURE_COLUMNS + MAKE_INPUT_COLUMNS   # every as-of column a model reads
+
 
 # ---------------------------------------------------------------------------------------------- loading
 
@@ -180,14 +202,16 @@ def load_player_games(first=FIRST_SEASON, last=None) -> pd.DataFrame:
 
 
 def load_positions() -> pd.DataFrame:
-    """ESPN's default position by ESPN player id and season, from each season's player pool.
+    """ESPN's default position by ESPN player id and season, from each season's player pool, with the pool's
+    fetched_at.
 
-    Caveat: every historical season of raw.espn_players was fetched on 2026-11-13, so past seasons carry ESPN's
-    later (post-hoc) labels, not the label of that season; at serving use the in-season ESPN position. A test that
-    lagged positions one season moved the makes study by <3% of its gain (ml-reviewer, 2026-12-18)."""
+    The current season's pool is replaced by every load (fbb.ingest), so its positions are in-season, as of the latest
+    load: the same values serving reads. Every past season was fetched on 2026-11-13, so past seasons carry ESPN's
+    end-of-period (post-hoc) labels, not what ESPN showed during that season. A test that lagged positions one season
+    moved the makes study by <3% of its gain (ml-reviewer, 2026-12-18)."""
     from fbb.db import read_sql
     return read_sql("""
-        SELECT p.player_id AS espn_player_id, p.season, pos.slot_name AS position
+        SELECT p.player_id AS espn_player_id, p.season, pos.slot_name AS position, p.fetched_at
         FROM raw.espn_players p
         JOIN ref.lineup_slots pos ON pos.slot_id = (p.payload #>> '{player,defaultPositionId}')::int - 1""")
 
@@ -219,9 +243,10 @@ def build(pg: pd.DataFrame, player_seasons: pd.DataFrame, positions: pd.DataFram
     df = add_return(df, rotation_min)
     df = add_team_context(df, tg, fresh_min)
     df = add_prior_season(df, player_seasons, pg)
+    df = add_make_history(df, player_seasons)
     df = add_position(df, positions)
     df["split"] = df["season"].map(SPLITS).fillna("live")
-    return df[META + FEATURE_COLUMNS + LABELS].reset_index(drop=True)
+    return df[META + INPUT_COLUMNS + LABELS].reset_index(drop=True)
 
 
 def _by(df, keys):
@@ -493,10 +518,15 @@ def add_return(df: pd.DataFrame, rotation_min: float | None = None) -> pd.DataFr
 
 def add_position(df: pd.DataFrame, positions: pd.DataFrame | None) -> pd.DataFrame:
     """That season's ESPN position; for a season ESPN's pool lacks him, his nearest earlier one, else later one.
-    Slots outside POSITIONS (none so far) and players ESPN never listed (~1% of rows) stay blank."""
+    Slots outside POSITIONS (none so far) and players ESPN never listed (~1% of rows) stay blank. A season of the
+    frame with no pool at all raises (e.g. a new season before its first load): filling it from other seasons would
+    give every player a stale label silently."""
     if positions is None:
         df["position"] = np.nan
         return df
+    missing = sorted(set(df["season"].astype(int)) - set(positions["season"].astype(int)))
+    if missing:
+        raise ValueError(f"no ESPN player pool (positions) for seasons {missing}: load them (fbb.ingest) first")
     pos = positions.assign(position=positions["position"].map(POSITIONS)).dropna(subset=["position"])
     key = ["espn_player_id", "season"]
     pos = pos.drop_duplicates(key).astype({"espn_player_id": float, "season": int})
@@ -569,6 +599,36 @@ def add_prior_season(df: pd.DataFrame, ps: pd.DataFrame, pg: pd.DataFrame | None
     return df
 
 
+def add_make_history(df: pd.DataFrame, player_seasons: pd.DataFrame | None = None) -> pd.DataFrame:
+    """MAKE_INPUTS, as of before each row's game: this season's makes and attempts in his earlier rows (games missed
+    have a zero box score, so a running sum over the player-season minus the row itself), and last season's totals:
+    from the frame's own rows when it holds his last season, else the file's per-game line x GP, else blank. Needs
+    the whole history in `df` (build passes every row); rows keep their order. Before v6 this lived in
+    fbb.ml.models and ran on whatever frame a model got, so a partial frame silently gave 0 attempts."""
+    keys = ["nba_player_id", "season"]
+    order = df.sort_values(keys + ["game_date"], kind="stable").index
+    s = df.loc[order]
+    out = df.copy()
+    for c in MAKE_BOX:
+        v = s[c].fillna(0)
+        out.loc[order, f"mk_szn_{c}"] = (v.groupby([s[k] for k in keys], sort=False).cumsum() - v).to_numpy()
+    tot = df.groupby(keys, as_index=False)[MAKE_BOX].sum()
+    tot = tot.assign(season=tot["season"] + 1).rename(columns={c: f"mk_prev_{c}" for c in MAKE_BOX})
+    if player_seasons is not None:
+        ps = player_seasons.rename(columns={"PLAYER_ID": "nba_player_id"})
+        csv = pd.DataFrame({"nba_player_id": ps["nba_player_id"], "season": ps["season"] + 1,
+                            **{f"_csv_{c}": ps[c.upper()] * ps["GP"] for c in MAKE_BOX}})
+        tot = tot.merge(csv, on=keys, how="outer")
+        for c in MAKE_BOX:
+            tot[f"mk_prev_{c}"] = tot[f"mk_prev_{c}"].fillna(tot.pop(f"_csv_{c}"))
+    prev = out[keys].merge(tot, on=keys, how="left")
+    if len(prev) != len(out):
+        raise ValueError("duplicate player-season rows in the player-season file")
+    for c in MAKE_BOX:
+        out[f"mk_prev_{c}"] = prev[f"mk_prev_{c}"].to_numpy()
+    return out
+
+
 # ---------------------------------------------------------------------------------------------- reporting
 
 def summary(df: pd.DataFrame) -> dict[str, float]:
@@ -584,7 +644,8 @@ def summary(df: pd.DataFrame) -> dict[str, float]:
 def catalog_markdown(df: pd.DataFrame | None = None) -> str:
     """The feature list as a Markdown table, with how often each is blank when df is given."""
     lines = [f"# Features v{FEATURE_VERSION}", "", "| group | feature | what and why | blank |", "|---|---|---|---|"]
-    for group, feats in FEATURES.items():
+    groups = {**FEATURES, "make_history (make% inputs, not tree features)": MAKE_INPUTS}
+    for group, feats in groups.items():
         for name, why in feats.items():
             blank = f"{df[name].isna().mean():.1%}" if df is not None else ""
             lines.append(f"| {group} | `{name}` | {why} | {blank} |")
@@ -609,7 +670,17 @@ def build_suffix(rotation_min: float, fresh_min: float) -> str:
     return "".join(f" {x}" for x in parts)
 
 
-def log_to_mlflow(df: pd.DataFrame, path, rotation_min: float | None = None, fresh_min: float | None = None) -> str:
+def positions_asof(positions: pd.DataFrame | None, season: int | None = None) -> str:
+    """When the pool behind a season's positions was fetched (default: the current season), for the build's log."""
+    season = config.current_season() if season is None else season
+    if positions is None or "fetched_at" not in positions:
+        return "unknown"
+    got = pd.to_datetime(positions.loc[positions["season"] == season, "fetched_at"], utc=True)
+    return got.max().isoformat() if len(got) else "none"
+
+
+def log_to_mlflow(df: pd.DataFrame, path, rotation_min: float | None = None, fresh_min: float | None = None,
+                  positions: pd.DataFrame | None = None) -> str:
     """One run in experiment `features`: the Parquet file and its hash, the catalog, blank rates, row counts."""
     import mlflow
     from fbb.ml import tracking
@@ -625,14 +696,16 @@ def log_to_mlflow(df: pd.DataFrame, path, rotation_min: float | None = None, fre
                            "rotation_min": rotation_min, "fresh_min": fresh_min, "fresh_absence": FRESH_ABSENCE,
                            "return_min_absence": RETURN_MIN_ABSENCE, "return_window": RETURN_WINDOW,
                            "playin_spots": PLAYIN_SPOTS, "direct_spots": DIRECT_SPOTS, "season_games": SEASON_GAMES,
-                           "n_features": len(FEATURE_COLUMNS), "splits": str(SPLITS),
+                           "n_features": len(FEATURE_COLUMNS), "n_make_inputs": len(MAKE_INPUT_COLUMNS),
+                           "splits": str(SPLITS),
+                           f"positions_fetched_{config.current_season()}": positions_asof(positions),
                            "parquet_sha256": file_sha256(path)})
         mlflow.log_metrics(summary(df))
         mlflow.log_input(mlflow.data.from_pandas(df, source=str(path), name=f"features_v{FEATURE_VERSION}"),
                          context="training")
         mlflow.log_artifact(str(path))
         mlflow.log_text(catalog_markdown(df), "catalog.md")
-        mlflow.log_text(df[FEATURE_COLUMNS].isna().mean().round(4).to_csv(header=["blank_share"]), "blank_rates.csv")
+        mlflow.log_text(df[INPUT_COLUMNS].isna().mean().round(4).to_csv(header=["blank_share"]), "blank_rates.csv")
     return run.info.run_id
 
 
@@ -650,15 +723,16 @@ def main(argv=None):
     a = p.parse_args(argv)
     fresh = a.rotation_min if a.fresh_min is None else a.fresh_min
     a.out = a.out or OUT_DIR / f"features_v{FEATURE_VERSION}{build_suffix(a.rotation_min, fresh).replace(' ', '_')}.parquet"
-    df = build(load_player_games(), load_player_seasons(), load_positions(), rotation_min=a.rotation_min,
-               fresh_min=fresh)
+    positions = load_positions()
+    df = build(load_player_games(), load_player_seasons(), positions, rotation_min=a.rotation_min, fresh_min=fresh)
     a.out.parent.mkdir(parents=True, exist_ok=True)
     df.to_parquet(a.out, index=False)
-    print(f"{len(df):,} rows x {len(FEATURE_COLUMNS)} features -> {a.out}")
+    print(f"{len(df):,} rows x {len(FEATURE_COLUMNS)} features + {len(MAKE_INPUT_COLUMNS)} make% inputs -> {a.out}")
+    print(f"  positions for {config.current_season()}: pool fetched {positions_asof(positions)}")
     for k, v in summary(df).items():
         print(f"  {k}: {v:,}")
     if not a.no_log:
-        print("MLflow run:", log_to_mlflow(df, a.out, a.rotation_min, fresh))
+        print("MLflow run:", log_to_mlflow(df, a.out, a.rotation_min, fresh, positions))
 
 
 if __name__ == "__main__":

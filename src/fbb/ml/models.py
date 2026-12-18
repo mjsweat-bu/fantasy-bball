@@ -24,8 +24,10 @@ Components of Composite, each fit on the training seasons only:
 - makes: fgm = fga x make% and ftm = fta x make%. Composite.make_pct picks the make% per stat (one of MAKE_PCTS,
   or a dict {"fgm": ..., "ftm": ...}): "shrunk" = the feature table's fg/ft_pct_shrunk (this season's makes plus a
   fixed 100 FGA / 40 FTA of last season's %, league average when blank); "betabin" = the empirical-Bayes
-  beta-binomial posterior mean (fit_make_prior / betabin_pct), which needs the MAKE_HISTORY columns that
-  add_make_history() adds to the frame (season-to-date makes and attempts before the game, last season's totals).
+  beta-binomial posterior mean (fit_make_prior / betabin_pct), which reads the MAKE_HISTORY columns from the feature
+  table (features.MAKE_INPUTS, v6+: season-to-date makes and attempts before the game, last season's totals). A frame
+  without them raises (require_make_history); they are never rebuilt from the frame's own rows, which at serving
+  (a few dates) would silently give 0 attempts.
 Missing values go to the trees as NaN (HGB routes them). Features are pre-binned (Binner: quantiles of all
 training rows, close to HGB's own unweighted bins, which use a subsample of each model's rows): sklearn 1.9 bins weighted data with one weighted-percentile
 call per cut point (~40 s per rate model on any row count); at most 255 distinct values per column takes HGB's
@@ -84,7 +86,8 @@ on the makes losses); else "shrunk" (a tie keeps the current, simpler estimate).
 -0.00037 [-0.00061, -0.00014] (-0.8%); dev_fgm -0.0036, dev_ftm -0.0009, ev_dev_fgm -0.0011, ev_dev_ftm -0.0004 (all
 below 0, CIs of the last three touch 0); score -0.004% (noise: 2 of 18 ev_dev terms). Fitted drift strengths 597 FGA
 and 191 FTA (the fixed shrink uses 100 / 40), so last season counts for more; the gain is largest early in the season
-and for players without a last season. Every study now adds the make% inputs (add_make_history) to its frames.
+and for players without a last season. Since features v6 the make% inputs come from the feature table (before, every
+study rebuilt them with add_make_history; v6 equals that on every 2022-26 row).
 Reproduced exactly from the clean commit (run f585c735). `makes --loso` (makes_loso, no HGB): the same comparison
 with each training season held out (prior fit on the other two); betabin's wse is lower in every held-out season
 for both stats (-0.4% to -0.7%); only 2023 FT%'s CI touches 0.
@@ -99,6 +102,8 @@ Reproduced from the clean commit 77141b5: run 0dc6a1f4 (summary.csv identical to
 The record is MLflow run 19e70a6b (2026-12-17), on the v4 builds with the earlier availability rows (min_ewm >= 10
 only). The arms still read the v4 files, but a re-run uses the current evaluate.p_play_rows (param p_play_pop)
 and the current Composite defaults (betabin make%), so its numbers (fgm/ftm too) differ slightly from that record.
+The v4 files predate the make% inputs (features v6), so a re-run raises until the arms point at v6 builds
+(e.g. `python -m fbb.ml.features --rotation-min 10 --no-log` for the 10-minute arm).
 """
 from __future__ import annotations
 
@@ -116,6 +121,8 @@ MAKE_PCTS = ("shrunk", "betabin")
 MAKE_HISTORY = {mk: {"szn_m": f"mk_szn_{mk}", "szn_a": f"mk_szn_{att}", "prev_m": f"mk_prev_{mk}",
                      "prev_a": f"mk_prev_{att}"} for mk, (att, *_) in MAKES.items()}
 MAKE_HISTORY_COLS = [c for cols in MAKE_HISTORY.values() for c in cols.values()]
+if set(MAKE_HISTORY_COLS) != set(F.MAKE_INPUT_COLUMNS):
+    raise ImportError("models.MAKE_HISTORY_COLS and features.MAKE_INPUT_COLUMNS disagree")
 KAPPA_BOUNDS = (2.0, 1e5)   # beta prior strengths (pseudo-attempts) searched in this range
 MU_BOUNDS = (0.05, 0.98)    # ... and per-position prior means
 MAKE_STATS = {"fgm": "fg_pct", "ftm": "ft_pct"}       # makes -> the percentage category they set
@@ -268,32 +275,15 @@ class Binner:
 
 # ---------------------------------------------------------------------------------------------- make%
 
-def add_make_history(df: pd.DataFrame, player_seasons: pd.DataFrame | None = None) -> pd.DataFrame:
-    """MAKE_HISTORY columns, as of before each row's game: this season's makes and attempts in his earlier rows
-    (games missed have a zero box score, so a running sum over the player-season minus the row itself), and last
-    season's totals: from the frame's own rows when it holds his last season, else the file's per-game line x GP
-    (features.load_player_seasons, as features.add_prior_season does), else blank. Rows keep their order."""
-    keys = ["nba_player_id", "season"]
-    order = df.sort_values(keys + ["game_date"], kind="stable").index
-    s = df.loc[order]
-    out = df.copy()
-    box = [c for mk, (att, *_) in MAKES.items() for c in (mk, att)]
-    for c in box:
-        v = s[c].fillna(0)
-        out.loc[order, f"mk_szn_{c}"] = (v.groupby([s[k] for k in keys], sort=False).cumsum() - v).to_numpy()
-    tot = df.groupby(keys, as_index=False)[box].sum()
-    tot = tot.assign(season=tot["season"] + 1).rename(columns={c: f"mk_prev_{c}" for c in box})
-    if player_seasons is not None:
-        ps = player_seasons.rename(columns={"PLAYER_ID": "nba_player_id"})
-        csv = pd.DataFrame({"nba_player_id": ps["nba_player_id"], "season": ps["season"] + 1,
-                            **{f"_csv_{c}": ps[c.upper()] * ps["GP"] for c in box}})
-        tot = tot.merge(csv, on=keys, how="outer")
-        for c in box:
-            tot[f"mk_prev_{c}"] = tot[f"mk_prev_{c}"].fillna(tot.pop(f"_csv_{c}"))
-    prev = out[keys].merge(tot, on=keys, how="left")
-    for c in box:
-        out[f"mk_prev_{c}"] = prev[f"mk_prev_{c}"].to_numpy()
-    return out
+def require_make_history(df: pd.DataFrame, what: str = "make_pct 'betabin'") -> pd.DataFrame:
+    """df unchanged if it has the MAKE_HISTORY columns (features v6+), else ValueError. They are as-of columns built
+    from the whole history by features.build; rebuilding them from a frame's own rows would silently give 0
+    attempts whenever earlier rows are missing (serving a few dates), so there is no fallback."""
+    missing = [c for c in MAKE_HISTORY_COLS if c not in df]
+    if missing:
+        raise ValueError(f"{what} needs the MAKE_HISTORY columns {missing}: a feature table from features v6+ "
+                         f"(python -m fbb.ml.features) carries them")
+    return df
 
 
 def _prior_group(position) -> np.ndarray:
@@ -454,8 +444,8 @@ class Composite:
         self._check_stopping()
         methods = self.make_methods()
         has_history = set(MAKE_HISTORY_COLS) <= set(df.columns)
-        if "betabin" in methods.values() and not has_history:
-            raise ValueError("make_pct 'betabin' needs the MAKE_HISTORY columns (models.add_make_history)")
+        if "betabin" in methods.values():
+            require_make_history(df)
         if not df.index.is_unique:
             raise ValueError("fit needs a frame with a unique index")
         self.fit_info = {}
@@ -512,10 +502,8 @@ class Composite:
         if method == "shrunk":
             return df[pct].fillna(league).clip(0.0, 1.0).to_numpy(float)
         if "make_prior" not in self.models:
-            raise ValueError("make_pct 'betabin': no prior was fit (fit on a frame from models.add_make_history)")
-        missing = [c for c in MAKE_HISTORY[mk].values() if c not in df]
-        if missing:
-            raise ValueError(f"make_pct 'betabin' needs {missing} (models.add_make_history)")
+            raise ValueError("make_pct 'betabin': no prior was fit (fit on a frame with the MAKE_HISTORY columns)")
+        require_make_history(df)
         h = MAKE_HISTORY[mk]
         return betabin_pct(self.models["make_prior"][mk], _prior_group(df["position"]), df[h["szn_m"]], df[h["szn_a"]],
                            df[h["prev_m"]], df[h["prev_a"]])
@@ -890,7 +878,7 @@ def run_makes_loso(features_dir=F.OUT_DIR, boot: int = E.BOOT, save_dir=_STUDY_D
     makes study's folder (save_dir=None: don't save)."""
     st = STUDIES["makes"]
     save_dir = st["save_dir"] if save_dir is _STUDY_DEFAULT else save_dir
-    df = add_make_history(load(features_dir / st["reference"]), F.load_player_seasons())
+    df = require_make_history(load(features_dir / st["reference"]), "makes --loso")
     out = makes_loso(df, boot=boot)
     with pd.option_context("display.width", 220, "display.max_columns", 30):
         print("make% leave-one-season-out: betabin - shrunk attempt-weighted squared error on the held-out season's "
@@ -969,8 +957,13 @@ def ablate(features_dir=F.OUT_DIR, boot: int = E.BOOT, log: bool = True, arms=No
     save_dir = st["save_dir"] if save_dir is _STUDY_DEFAULT else save_dir
     reference = st["reference"]
     frames = {f: load(features_dir / f) for f in {v[0] for v in arms.values()} | {reference}}
-    ps = F.load_player_seasons()       # make% inputs as of each game (the default make_pct "betabin" needs them)
-    frames = {f: add_make_history(d, ps) for f, d in frames.items()}
+    try:
+        frames = {f: require_make_history(d, f"{study}: {f}") for f, d in frames.items()}   # make% inputs (v6+)
+    except ValueError as e:
+        if study != "ablate":
+            raise
+        raise ValueError(f"{e}. The ablate study is the v4 record (MLflow 19e70a6b); re-running it needs ARMS / "
+                         "REFERENCE pointed at v6 builds at both rotation cutoffs, not just a new default build") from None
     ref = frames[reference]
     ref_valid = ref[ref["split"] == "valid"]
     fitted, scored, reports, shared = {}, {}, {}, {}
