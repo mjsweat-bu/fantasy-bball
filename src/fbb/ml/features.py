@@ -180,7 +180,11 @@ def load_player_games(first=FIRST_SEASON, last=None) -> pd.DataFrame:
 
 
 def load_positions() -> pd.DataFrame:
-    """ESPN's default position by ESPN player id and season, from each season's player pool."""
+    """ESPN's default position by ESPN player id and season, from each season's player pool.
+
+    Caveat: every historical season of raw.espn_players was fetched on 2026-11-13, so past seasons carry ESPN's
+    later (post-hoc) labels, not the label of that season; at serving use the in-season ESPN position. A test that
+    lagged positions one season moved the makes study by <3% of its gain (ml-reviewer, 2026-12-18)."""
     from fbb.db import read_sql
     return read_sql("""
         SELECT p.player_id AS espn_player_id, p.season, pos.slot_name AS position

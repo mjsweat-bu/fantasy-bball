@@ -5,6 +5,7 @@
     python -m fbb.ml.models ablate --boot 200    # fewer bootstrap resamples (quicker, rougher intervals)
     python -m fbb.ml.models calibrate            # P(plays): raw vs isotonic on the current build, logged
     python -m fbb.ml.models minutes              # minutes distribution: residual vs quantile HGB, logged
+    python -m fbb.ml.models makes                # make%: shrunk vs beta-binomial, logged
 
 Components of Composite, each fit on the training seasons only:
 - P(plays): HistGradientBoostingClassifier on the availability rows (fbb.ml.evaluate.p_play_rows). It never
@@ -18,8 +19,11 @@ Components of Composite, each fit on the training seasons only:
   within RESID_BINS bins of the out-of-fold prediction. All are clipped to [MIN_PLAYED, MAX_MINUTES].
 - rates: per stat in features.RATE_STATS, a Poisson-loss regressor on stat / minutes weighted by minutes
   (a Poisson rate with minutes as the exposure), on games played. The line is minutes x rate.
-- makes: fgm = fga x fg_pct_shrunk and ftm = fta x ft_pct_shrunk, the feature table's percentages shrunk
-  toward last season (league average when blank). A fitted beta-binomial comes with tuning.
+- makes: fgm = fga x make% and ftm = fta x make%. Composite.make_pct picks the make% per stat (one of MAKE_PCTS,
+  or a dict {"fgm": ..., "ftm": ...}): "shrunk" = the feature table's fg/ft_pct_shrunk (this season's makes plus a
+  fixed 100 FGA / 40 FTA of last season's %, league average when blank); "betabin" = the empirical-Bayes
+  beta-binomial posterior mean (fit_make_prior / betabin_pct), which needs the MAKE_HISTORY columns that
+  add_make_history() adds to the frame (season-to-date makes and attempts before the game, last season's totals).
 Missing values go to the trees as NaN (HGB routes them). Features are pre-binned (Binner: quantiles of all
 training rows, close to HGB's own unweighted bins, which use a subsample of each model's rows): sklearn 1.9 bins weighted data with one weighted-percentile
 call per cut point (~40 s per rate model on any row count); at most 255 distinct values per column takes HGB's
@@ -63,10 +67,15 @@ build, valid 2025 headline played rows, paired date x player bootstrap. Both arm
 headline metric but the MAKE_METRICS must be identical (decide_makes raises otherwise). Per stat, independently
 (FG% via fgm, FT% via ftm): "betabin" iff the wse_<pct> difference (betabin - shrunk) is below 0 with its 95% CI
 upper bound below 0, AND the dev_<makes> and ev_dev_<makes> differences are below 0 (point estimates: no regression
-on the makes losses); else "shrunk" (a tie keeps the current, simpler estimate).
+on the makes losses); else "shrunk" (a tie keeps the current, simpler estimate). Result (MLflow run 0c2519d2,
+2026-12-18): "betabin" for both, now the default. wse_fg_pct -0.00019 [-0.00030, -0.00009] (-0.7%), wse_ft_pct
+-0.00037 [-0.00061, -0.00014] (-0.8%); dev_fgm -0.0036, dev_ftm -0.0009, ev_dev_fgm -0.0011, ev_dev_ftm -0.0004 (all
+below 0, CIs of the last three touch 0); score -0.004% (noise: 2 of 18 ev_dev terms). Fitted drift strengths 597 FGA
+and 191 FTA (the fixed shrink uses 100 / 40), so last season counts for more; the gain is largest early in the season
+and for players without a last season. Every study now adds the make% inputs (add_make_history) to its frames.
 The record is MLflow run 19e70a6b (2026-12-17), on the v4 builds with the earlier availability rows (min_ewm >= 10
-only). The arms still read the v4 files, but a re-run uses the current evaluate.p_play_rows (param p_play_pop),
-so its numbers differ slightly from that record.
+only). The arms still read the v4 files, but a re-run uses the current evaluate.p_play_rows (param p_play_pop)
+and the current Composite defaults (betabin make%), so its numbers (fgm/ftm too) differ slightly from that record.
 """
 from __future__ import annotations
 
@@ -80,6 +89,15 @@ from fbb.ml import features as F
 
 SEED = 0
 MAKES = {"fgm": ("fga", "fg_pct_shrunk", F.LEAGUE_FG), "ftm": ("fta", "ft_pct_shrunk", F.LEAGUE_FT)}
+MAKE_PCTS = ("shrunk", "betabin")
+MAKE_HISTORY = {mk: {"szn_m": f"mk_szn_{mk}", "szn_a": f"mk_szn_{att}", "prev_m": f"mk_prev_{mk}",
+                     "prev_a": f"mk_prev_{att}"} for mk, (att, *_) in MAKES.items()}
+MAKE_HISTORY_COLS = [c for cols in MAKE_HISTORY.values() for c in cols.values()]
+KAPPA_BOUNDS = (2.0, 1e5)   # beta prior strengths (pseudo-attempts) searched in this range
+MU_BOUNDS = (0.05, 0.98)    # ... and per-position prior means
+MAKE_STATS = {"fgm": "fg_pct", "ftm": "ft_pct"}       # makes -> the percentage category they set
+MAKE_METRICS = {f"wse_{p}" for p in MAKE_STATS.values()} | {f"{k}_{m}" for m in MAKE_STATS for k in ("dev", "ev_dev")}
+MAKES_KEY = "makes_betabin"                             # the makes study's comparison key (betabin vs shrunk)
 OUTPUTS = ["p_play", "minutes"] + E.COUNT_STATS
 P_CLIP = 1e-3            # calibrated P(plays) stays inside [P_CLIP, 1 - P_CLIP]
 CALIBRATIONS = ("none", "isotonic")
@@ -118,6 +136,11 @@ MIN_ARMS = {"residual": (CURRENT, (), {"minutes_dist": "residual"}),
 MIN_COMPARISONS = [("minutes_quantile", "minutes quantile HGB vs residual quantiles", "residual", "quantile"),
                    ("minutes_quantile_cqr", "minutes quantile HGB + CQR vs residual quantiles", "residual",
                     "quantile_cqr")]
+MAKE_ARMS = {"shrunk": (CURRENT, (), {"make_pct": "shrunk", "minutes_dist": "none"}),
+             "betabin": (CURRENT, (), {"make_pct": "betabin", "minutes_dist": "none"})}
+MAKE_COMPARISONS = [(MAKES_KEY, "make% beta-binomial vs shrunk", "shrunk", "betabin"),
+                    ("vs_v0_bar", "betabin model vs v0 bar", "v0_bar", "betabin")]
+PREDICT_ONLY = ("make_pct",)   # Composite options that don't change the fit: arms differing only here share one fit
 STUDIES = {  # name -> settings for ablate(); "ablate" is the 2026-12-17 record on the v4 builds
     "ablate": {"reference": REFERENCE, "arms": ARMS, "comparisons": COMPARISONS, "save_dir": SAVE_DIR,
                "run_name": "phase3 ablation (default HGB)", "model_tag": "phase3-ablation", "feature_version": 4,
@@ -130,6 +153,11 @@ STUDIES = {  # name -> settings for ablate(); "ablate" is the 2026-12-17 record 
                 "save_dir": F.OUT_DIR / "minutes", "run_name": "phase3 minutes distribution",
                 "model_tag": "phase3-minutes", "feature_version": F.FEATURE_VERSION, "decide": "decide_minutes",
                 "decide_on": "valid headline pinball_minutes vs residual (CI < 0) + [p10, p90] coverage check"},
+    "makes": {"reference": CURRENT, "arms": MAKE_ARMS, "comparisons": MAKE_COMPARISONS,
+              "save_dir": F.OUT_DIR / "makes", "run_name": "phase3 make% beta-binomial", "model_tag": "phase3-makes",
+              "feature_version": F.FEATURE_VERSION, "decide": "decide_makes", "makes_diag": True,
+              "diff_metrics": sorted(MAKE_METRICS),
+              "decide_on": "per stat: valid headline wse_<pct> diff < 0 (CI < 0), dev and ev_dev of the makes < 0"},
 }
 
 
@@ -171,15 +199,126 @@ class Binner:
         return pd.DataFrame(out, index=x.index)
 
 
+# ---------------------------------------------------------------------------------------------- make%
+
+def add_make_history(df: pd.DataFrame, player_seasons: pd.DataFrame | None = None) -> pd.DataFrame:
+    """MAKE_HISTORY columns, as of before each row's game: this season's makes and attempts in his earlier rows
+    (games missed have a zero box score, so a running sum over the player-season minus the row itself), and last
+    season's totals: from the frame's own rows when it holds his last season, else the file's per-game line x GP
+    (features.load_player_seasons, as features.add_prior_season does), else blank. Rows keep their order."""
+    keys = ["nba_player_id", "season"]
+    order = df.sort_values(keys + ["game_date"], kind="stable").index
+    s = df.loc[order]
+    out = df.copy()
+    box = [c for mk, (att, *_) in MAKES.items() for c in (mk, att)]
+    for c in box:
+        v = s[c].fillna(0)
+        out.loc[order, f"mk_szn_{c}"] = (v.groupby([s[k] for k in keys], sort=False).cumsum() - v).to_numpy()
+    tot = df.groupby(keys, as_index=False)[box].sum()
+    tot = tot.assign(season=tot["season"] + 1).rename(columns={c: f"mk_prev_{c}" for c in box})
+    if player_seasons is not None:
+        ps = player_seasons.rename(columns={"PLAYER_ID": "nba_player_id"})
+        csv = pd.DataFrame({"nba_player_id": ps["nba_player_id"], "season": ps["season"] + 1,
+                            **{f"_csv_{c}": ps[c.upper()] * ps["GP"] for c in box}})
+        tot = tot.merge(csv, on=keys, how="outer")
+        for c in box:
+            tot[f"mk_prev_{c}"] = tot[f"mk_prev_{c}"].fillna(tot.pop(f"_csv_{c}"))
+    prev = out[keys].merge(tot, on=keys, how="left")
+    for c in box:
+        out[f"mk_prev_{c}"] = prev[f"mk_prev_{c}"].to_numpy()
+    return out
+
+
+def _prior_group(position) -> np.ndarray:
+    """Prior group per row: ESPN position 1-5, 0 when blank or anything else."""
+    p = pd.Series(position, dtype=float).round()
+    return np.where(p.isin([1, 2, 3, 4, 5]), p, 0).astype(int)
+
+
+def _prior_mean_strength(prior: dict, group, prev_m, prev_a) -> tuple[np.ndarray, np.ndarray]:
+    """Each row's Beta prior for this season's make%: mean mu_i = (prev_m + mu_g k0) / (prev_a + k0), last season's
+    makes added to the position prior; strength k_i from adding the variances of last season's estimate and of the
+    drift between seasons: 1 / (k_i + 1) = 1 / (k0 + prev_a + 1) + 1 / (k1 + 1)."""
+    mu_g = pd.Series(np.asarray(group)).map(prior["mu"]).fillna(prior["mu_pooled"]).to_numpy(float)
+    pm = np.nan_to_num(np.asarray(prev_m, float))
+    pa = np.nan_to_num(np.asarray(prev_a, float))
+    k0, k1 = prior["kappa0"], prior["kappa1"]
+    mu = (pm + mu_g * k0) / (pa + k0)
+    k = 1.0 / (1.0 / (k0 + pa + 1.0) + 1.0 / (k1 + 1.0)) - 1.0
+    return mu, k
+
+
+def fit_make_prior(made, att, prev_m, prev_a, group) -> dict:
+    """Empirical-Bayes beta-binomial prior for one make%, fit on player-season totals (training rows only).
+
+    Model: a player's make% this season p ~ Beta(mu_i k_i, (1 - mu_i) k_i) (_prior_mean_strength), his makes ~
+    Binomial(attempts, p). The position means mu_g, the population strength k0 and the drift strength k1 maximize
+    the beta-binomial marginal likelihood of the season totals (player-seasons with no attempts carry no
+    information and are skipped). Also fit with one pooled mean, for the position grouping's likelihood gain."""
+    from scipy.optimize import minimize
+    from scipy.special import betaln, expit, logit
+
+    y, n = np.asarray(made, float), np.asarray(att, float)
+    keep = n > 0
+    y, n, pm, pa = y[keep], n[keep], np.asarray(prev_m, float)[keep], np.asarray(prev_a, float)[keep]
+    g = np.asarray(group)[keep]
+    groups = sorted(set(g.tolist()))
+    pooled = float(y.sum() / n.sum())
+
+    def fit(gs):
+        idx = np.searchsorted(gs, g) if len(gs) > 1 else np.zeros(len(g), int)
+
+        def nll(theta):
+            prior = {"mu": dict(enumerate(expit(theta[:-2]))), "mu_pooled": pooled,
+                     "kappa0": np.exp(theta[-2]), "kappa1": np.exp(theta[-1])}
+            mu, k = _prior_mean_strength(prior, idx, pm, pa)
+            a, b = mu * k, (1 - mu) * k
+            return -(betaln(y + a, n - y + b) - betaln(a, b)).mean()     # per player-season: a well-scaled step
+
+        lk = [np.log(KAPPA_BOUNDS)] * 2
+        lm = [tuple(logit(MU_BOUNDS))] * len(gs)
+        x0 = np.r_[np.full(len(gs), logit(pooled)), np.log(100.0), np.log(100.0)]
+        r = minimize(nll, x0, method="L-BFGS-B", bounds=lm + lk)
+        return r, expit(r.x[:-2])
+
+    r, mus = fit(groups)
+    r1, _ = fit([0])
+    out = {"mu": dict(zip(groups, mus.tolist())), "mu_pooled": pooled, "kappa0": float(np.exp(r.x[-2])),
+           "kappa1": float(np.exp(r.x[-1])), "loglik": float(-r.fun * len(y)), "loglik_pooled": float(-r1.fun * len(y)),
+           "n": int(keep.sum()), "converged": int(r.success), "converged_pooled": int(r1.success)}
+    if not np.isfinite(r.fun):      # a line-search stop on a flat optimum (strength at its bound) is kept and logged
+        raise RuntimeError(f"make prior fit failed: {r.message}")
+    return out
+
+
+def betabin_pct(prior: dict, group, szn_m, szn_a, prev_m, prev_a) -> np.ndarray:
+    """Posterior mean make% per row: (this season's makes before the game + mu_i k_i) / (attempts + k_i)."""
+    mu, k = _prior_mean_strength(prior, group, prev_m, prev_a)
+    return (np.nan_to_num(np.asarray(szn_m, float)) + mu * k) / (np.nan_to_num(np.asarray(szn_a, float)) + k)
+
+
+def player_season_totals(df: pd.DataFrame, mk: str) -> pd.DataFrame:
+    """One row per player-season of df: makes and attempts of the season, last season's totals, prior group."""
+    att = MAKES[mk][0]
+    h = MAKE_HISTORY[mk]
+    g = df.groupby(["nba_player_id", "season"], sort=False)
+    t = g.agg(made=(mk, "sum"), att=(att, "sum"), prev_m=(h["prev_m"], "first"), prev_a=(h["prev_a"], "first"),
+              position=("position", "first"))
+    return t.assign(group=_prior_group(t["position"]))
+
+
 @dataclass
 class Composite:
     """P(plays) x minutes x rates. `hgb` holds extra keyword arguments for every HGB model (empty = defaults);
     `calibration` is the P(plays) calibration, one of CALIBRATIONS; `minutes_dist` the minutes distribution, one of
-    MINUTES_DISTS ("none": no quantile outputs)."""
+    MINUTES_DISTS ("none": no quantile outputs); `make_pct` the make% per stat, one of MAKE_PCTS for both or a dict
+    {"fgm": ..., "ftm": ...}. The beta-binomial priors are fit whenever the frame has the MAKE_HISTORY columns, so
+    make_pct can change after fit (it is used by predict only)."""
     features: list[str]
     hgb: dict = field(default_factory=dict)
     calibration: str = "none"
     minutes_dist: str = "residual"
+    make_pct: str | dict = "betabin"
     seed: int = SEED
     models: dict = field(default_factory=dict, repr=False)
     fit_info: dict = field(default_factory=dict, repr=False)     # n_iter_ per model, OOF diagnostics
@@ -192,6 +331,13 @@ class Composite:
     def _kw(self) -> dict:
         return {"random_state": self.seed, **self.hgb}
 
+    def make_methods(self) -> dict[str, str]:
+        m = dict(self.make_pct) if isinstance(self.make_pct, dict) else dict.fromkeys(MAKES, self.make_pct)
+        if set(m) != set(MAKES) or not set(m.values()) <= set(MAKE_PCTS):
+            raise ValueError(f"make_pct must be one of {MAKE_PCTS} or a dict of them for {sorted(MAKES)}, "
+                             f"not {self.make_pct!r}")
+        return m
+
     def fit(self, df: pd.DataFrame) -> "Composite":
         from sklearn.ensemble import HistGradientBoostingClassifier, HistGradientBoostingRegressor
 
@@ -199,6 +345,10 @@ class Composite:
             raise ValueError(f"calibration must be one of {CALIBRATIONS}, not {self.calibration!r}")
         if self.minutes_dist not in MINUTES_DISTS:
             raise ValueError(f"minutes_dist must be one of {MINUTES_DISTS}, not {self.minutes_dist!r}")
+        methods = self.make_methods()
+        has_history = set(MAKE_HISTORY_COLS) <= set(df.columns)
+        if "betabin" in methods.values() and not has_history:
+            raise ValueError("make_pct 'betabin' needs the MAKE_HISTORY columns (models.add_make_history)")
         self.binner = Binner().fit(df[self.features])
         xb = self.binner.transform(df[self.features])
         pop = E.p_play_rows(df)
@@ -227,7 +377,32 @@ class Composite:
         for s in F.RATE_STATS:
             self.models[s] = HistGradientBoostingRegressor(loss="poisson", **self._kw()).fit(
                 x, played[s] / played["minutes"], sample_weight=played["minutes"])
+        self.models.pop("make_prior", None)
+        if has_history:
+            self.models["make_prior"] = {}
+            for mk in MAKES:
+                t = player_season_totals(df, mk)
+                pr = fit_make_prior(t["made"], t["att"], t["prev_m"], t["prev_a"], t["group"])
+                self.models["make_prior"][mk] = pr
+                self.fit_info.update({f"make_prior.{mk}.{k}": pr[k] for k in ("kappa0", "kappa1", "loglik",
+                                                                               "loglik_pooled", "n", "converged")})
+                self.fit_info.update({f"make_prior.{mk}.mu_pos{g}": v for g, v in pr["mu"].items()})
         return self
+
+    def make_pct_pred(self, df: pd.DataFrame, mk: str, method: str | None = None) -> np.ndarray:
+        """make% per row for makes column mk by `method` (default: this model's make_pct for mk)."""
+        att, pct, league = MAKES[mk]
+        method = method or self.make_methods()[mk]
+        if method == "shrunk":
+            return df[pct].fillna(league).clip(0.0, 1.0).to_numpy(float)
+        if "make_prior" not in self.models:
+            raise ValueError("make_pct 'betabin': no prior was fit (fit on a frame from models.add_make_history)")
+        missing = [c for c in MAKE_HISTORY[mk].values() if c not in df]
+        if missing:
+            raise ValueError(f"make_pct 'betabin' needs {missing} (models.add_make_history)")
+        h = MAKE_HISTORY[mk]
+        return betabin_pct(self.models["make_prior"][mk], _prior_group(df["position"]), df[h["szn_m"]], df[h["szn_a"]],
+                           df[h["prev_m"]], df[h["prev_a"]])
 
     def _fit_isotonic(self, x: pd.DataFrame, y: pd.Series, season: pd.Series):
         """Isotonic map fit on leave-one-season-out predictions of the training rows (no row scores itself)."""
@@ -324,8 +499,8 @@ class Composite:
         out["minutes"] = np.clip(self.models["minutes"].predict(x), 0.0, MAX_MINUTES)
         for s in F.RATE_STATS:
             out[s] = out["minutes"] * self.models[s].predict(x)
-        for mk, (att, pct, league) in MAKES.items():
-            out[mk] = out[att] * df[pct].fillna(league).clip(0.0, 1.0)
+        for mk, (att, *_) in MAKES.items():
+            out[mk] = out[att] * self.make_pct_pred(df, mk)
         if self.minutes_dist == "none":
             return out[OUTPUTS]
         out[MINUTES_QCOLS] = self.minutes_quantiles(x, out["minutes"].to_numpy(float))
@@ -341,7 +516,10 @@ class Composite:
                 "minutes_dist": {"residual": f"residual (leave-one-season-out, {RESID_BINS} bins)",
                                  "quantile_cqr": "quantile_cqr (leave-one-season-out, one offset per tail)"
                                  }.get(self.minutes_dist, self.minutes_dist),
-                "makes": "attempts x shrunk pct (feature table)", "prebinned": f"quantiles, {MAX_BINS} bins",
+                "makes": ", ".join(f"{mk}: attempts x {'shrunk pct (feature table)' if m == 'shrunk' else
+                                   'beta-binomial posterior mean (EB prior by position, drift)'}"
+                                   for mk, m in self.make_methods().items()),
+                "prebinned": f"quantiles, {MAX_BINS} bins",
                 "early_stopping": str(self.hgb.get("early_stopping", "auto: on above 10k rows, random 10% of rows"))}
 
 
@@ -357,6 +535,20 @@ def fit_arm(df: pd.DataFrame, drop_groups=(), hgb: dict | None = None, **opts) -
     model = Composite(feature_list(drop_groups), hgb=dict(hgb or {}), **opts).fit(df[df["split"] == "train"])
     valid = df[df["split"] == "valid"]
     return model, valid.join(model.predict(valid).add_prefix("pred_"))
+
+
+def reuse_arm(model: Composite, df: pd.DataFrame, **opts) -> tuple[Composite, pd.DataFrame]:
+    """A copy of a fitted model with other PREDICT_ONLY options (no refit); the validation rows scored."""
+    import copy
+
+    bad = set(opts) - set(PREDICT_ONLY)
+    if bad:
+        raise ValueError(f"{sorted(bad)} change the fit; only {PREDICT_ONLY} can be reused")
+    m = copy.copy(model)
+    for k in PREDICT_ONLY:
+        setattr(m, k, opts.get(k, Composite.__dataclass_fields__[k].default))
+    valid = df[df["split"] == "valid"]
+    return m, valid.join(m.predict(valid).add_prefix("pred_"))
 
 
 def v0_bar_scored(df: pd.DataFrame) -> pd.DataFrame:
@@ -383,7 +575,8 @@ def summary_table(results: dict[str, pd.DataFrame]) -> pd.DataFrame:
                "b_better": bool(r["diff"] < 0), "ci_excludes_0": bool(r["hi"] < 0 or r["lo"] > 0)}
         row.update({f"d_ev_dev_{s}": h.get(f"ev_dev_{s}", np.nan) for s in E.COUNT_STATS})
         row.update({k: h.get(k, np.nan) for k in ("pplay_logloss", "mae_minutes", "pinball_minutes",
-                                                   "cover_minutes_80")})
+                                                   "cover_minutes_80", "wse_fg_pct", "wse_ft_pct", "dev_fgm",
+                                                   "dev_ftm")})
         if "pinball_minutes" in h.index:
             pr = cmp[(cmp["slice"] == "headline") & (cmp["metric"] == "pinball_minutes")].iloc[0]
             row.update(pinball_lo=pr["lo"], pinball_hi=pr["hi"])
@@ -426,11 +619,6 @@ def decide_minutes(out: dict) -> str:
     return "neither"
 
 
-MAKE_STATS = {"fgm": "fg_pct", "ftm": "ft_pct"}       # makes -> the percentage category they set
-MAKE_METRICS = {f"wse_{p}" for p in MAKE_STATS.values()} | {f"{k}_{m}" for m in MAKE_STATS for k in ("dev", "ev_dev")}
-MAKES_KEY = "makes_betabin"                             # the makes study's comparison key (betabin vs shrunk)
-
-
 def decide_makes(out: dict) -> dict[str, str]:
     """The makes study's rule (set 2026-12-18 before any run), per stat: "betabin" iff wse_<pct> diff (betabin -
     shrunk) < 0 with the 95% CI upper bound < 0, and the dev_<makes> and ev_dev_<makes> diffs are < 0; else "shrunk".
@@ -447,6 +635,62 @@ def decide_makes(out: dict) -> dict[str, str]:
         win = wse["diff"] < 0 and wse["hi"] < 0 and dev["diff"] < 0 and ev["diff"] < 0
         decision[mk] = "betabin" if win else "shrunk"
     return decision
+
+
+MAKE_VOLUME = {"fgm": (50, 200), "ftm": (20, 100)}   # makes diagnostics: season-to-date attempt bands
+
+
+def makes_diagnostics(out: dict, frames: dict, reference: str) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Make% on the valid headline played rows with attempts, both methods from one fitted model, per slice: season-
+    to-date attempts before the game (MAKE_VOLUME bands), with / without last season, position. Point estimates:
+    rows, share of attempts, attempt-weighted squared error per method and the difference, mean predicted and actual
+    make%. Second table, per stat: the prior fit (strengths, means by position, log likelihood vs one pooled mean),
+    the median prior strength k_i on the valid rows with / without last season, and the share of rows where the
+    feature table's shrunk % is rebuilt exactly from the MAKE_HISTORY columns (checks they line up as of the game)."""
+    model = next(iter(out["fitted"].values()))
+    df = frames[reference]
+    v = df[(df["split"] == "valid") & (df["played"] == 1)]
+    v = v[E.headline_rows(v)]
+    rows, prior_rows = [], []
+    for mk, (att, pct, league) in MAKES.items():
+        h = MAKE_HISTORY[mk]
+        w = v[v[att] > 0]
+        a = w[att].to_numpy(float)
+        y = w[mk].to_numpy(float) / a
+        pred = {m: model.make_pct_pred(w, mk, m) for m in MAKE_PCTS}
+        lo, hi = MAKE_VOLUME[mk]
+        sa, pa = w[h["szn_a"]], w[h["prev_a"]].fillna(0)
+        sl = {"headline": np.ones(len(w), bool), "szn_att_0": sa == 0, f"szn_att_1-{lo - 1}": sa.between(1, lo - 1),
+              f"szn_att_{lo}-{hi - 1}": sa.between(lo, hi - 1), f"szn_att_{hi}plus": sa >= hi,
+              "no_last_season": pa == 0, "last_season": pa > 0}
+        grp = _prior_group(w["position"])
+        sl.update({f"position_{g}": grp == g for g in sorted(set(grp.tolist()))})
+        for name, m in sl.items():
+            m = np.asarray(m, bool)
+            if not m.any():
+                continue
+            r = {"stat": mk, "slice": name, "rows": int(m.sum()), "att_share": float(a[m].sum() / a.sum()),
+                 "actual_pct": float((y[m] * a[m]).sum() / a[m].sum())}
+            for meth, p in pred.items():
+                r[f"wse_{meth}"] = float((a[m] * (p[m] - y[m]) ** 2).sum() / a[m].sum())
+                r[f"pred_pct_{meth}"] = float((p[m] * a[m]).sum() / a[m].sum())
+            r["wse_diff"] = r["wse_betabin"] - r["wse_shrunk"]
+            rows.append(r)
+        pr = model.models["make_prior"][mk]
+        _, k = _prior_mean_strength(pr, _prior_group(v["position"]), v[h["prev_m"]], v[h["prev_a"]])
+        has_prev = v[h["prev_a"]].fillna(0).to_numpy() > 0
+        prior0 = ((v[h["prev_m"]] + F.LEAGUE_PRIOR_ATTEMPTS * league) / (v[h["prev_a"]] + F.LEAGUE_PRIOR_ATTEMPTS)
+                  ).fillna(league)
+        kf = F.FG_PRIOR_ATTEMPTS if mk == "fgm" else F.FT_PRIOR_ATTEMPTS
+        rebuilt = (v[h["szn_m"]] + kf * prior0) / (v[h["szn_a"]] + kf)
+        prior_rows.append({"stat": mk, "kappa0": pr["kappa0"], "kappa1": pr["kappa1"], "shrunk_k": kf,
+                           **{f"mu_pos{g}": m for g, m in pr["mu"].items()}, "mu_pooled": pr["mu_pooled"],
+                           "loglik": pr["loglik"], "loglik_pooled": pr["loglik_pooled"], "n_player_seasons": pr["n"],
+                           "valid_k_median_last_season": float(np.median(k[has_prev])) if has_prev.any() else np.nan,
+                           "valid_k_no_last_season": float(np.median(k[~has_prev])) if (~has_prev).any() else np.nan,
+                           "valid_share_no_last_season": float((~has_prev).mean()),
+                           "shrunk_rebuilt_share": float((rebuilt - v[pct]).abs().lt(1e-9).mean())})
+    return pd.DataFrame(rows), pd.DataFrame(prior_rows)
 
 
 DIAG_SLICES = ("headline", "min_10_15", "min_15plus", "missed_1-2", "teammates_out")
@@ -498,12 +742,21 @@ def ablate(features_dir=F.OUT_DIR, boot: int = E.BOOT, log: bool = True, arms=No
     save_dir = st["save_dir"] if save_dir is _STUDY_DEFAULT else save_dir
     reference = st["reference"]
     frames = {f: load(features_dir / f) for f in {v[0] for v in arms.values()} | {reference}}
+    ps = F.load_player_seasons()       # make% inputs as of each game (the default make_pct "betabin" needs them)
+    frames = {f: add_make_history(d, ps) for f, d in frames.items()}
     ref = frames[reference]
     ref_valid = ref[ref["split"] == "valid"]
-    fitted, scored, reports = {}, {}, {}
+    fitted, scored, reports, shared = {}, {}, {}, {}
     for name, (fname, drop, *opts) in arms.items():
         t = time.time()
-        fitted[name], scored[name] = fit_arm(frames[fname], drop, **(opts[0] if opts else {}))
+        opts = dict(opts[0]) if opts else {}
+        fit_key = (fname, tuple(drop), repr(sorted((k, v) for k, v in opts.items() if k not in PREDICT_ONLY)))
+        if fit_key in shared:          # differs from an earlier arm only in predict-time options: same fit
+            fitted[name], scored[name] = reuse_arm(shared[fit_key], frames[fname],
+                                                   **{k: v for k, v in opts.items() if k in PREDICT_ONLY})
+        else:
+            fitted[name], scored[name] = fit_arm(frames[fname], drop, **opts)
+            shared[fit_key] = fitted[name]
         reports[name] = E.evaluate(scored[name], boot=boot)
         print(f"{name}: fit + evaluate {time.time() - t:.0f}s")
     if any("v0_bar" in c[2:] for c in comparisons):
@@ -524,6 +777,13 @@ def ablate(features_dir=F.OUT_DIR, boot: int = E.BOOT, log: bool = True, arms=No
         print("\nHeadline metrics per arm (valid):")
         print(pd.concat({k: E.headline_table({"valid": r})["valid"] for k, r in reports.items()}, axis=1).to_string())
     out = {"fitted": fitted, "reports": reports, "results": results, "table": table, "keys": keys}
+    if st.get("makes_diag"):
+        out["makes_diag"], out["make_prior"] = makes_diagnostics(out, frames, reference)
+        with pd.option_context("display.width", 220, "display.max_columns", 30):
+            print("\nmake% prior fit (training player-seasons) and checks:")
+            print(out["make_prior"].round(4).to_string(index=False))
+            print("\nmake% by slice (valid headline played rows with attempts; point estimates):")
+            print(out["makes_diag"].round(5).to_string(index=False))
     if any(m.minutes_dist != "none" for m in fitted.values()):
         out["minutes_diag"] = minutes_diagnostics(out, frames, arms)
         with pd.option_context("display.width", 200, "display.max_columns", 30):
@@ -557,7 +817,10 @@ def save(out: dict, save_dir) -> str:
     if "minutes_diag" in out:
         out["minutes_diag"].to_csv(d / "minutes_diagnostics.csv", index=False)
     if "decision" in out:
-        (d / "decision.txt").write_text(out["decision"] + "\n")
+        (d / "decision.txt").write_text(f"{out['decision']}\n")
+    for k in ("makes_diag", "make_prior"):
+        if k in out:
+            out[k].to_csv(d / f"{k}.csv", index=False)
     return str(d)
 
 
@@ -609,6 +872,12 @@ def log_ablation(out: dict, arms: dict, features_dir, boot: int, ref: pd.DataFra
             r, k = score_row(cmp), out["keys"][name]
             key = f"valid.headline.score_{k}"
             mlflow.log_metrics({key: r["diff"], f"{key}_lo": r["lo"], f"{key}_hi": r["hi"]})
+            for m in st.get("diff_metrics", ()):
+                hit = cmp[(cmp["slice"] == "headline") & (cmp["metric"] == m)]
+                if len(hit):
+                    key = f"valid.headline.{m}_diff_{k}"
+                    mlflow.log_metrics({key: hit["diff"].iloc[0], f"{key}_lo": hit["lo"].iloc[0],
+                                        f"{key}_hi": hit["hi"].iloc[0]})
             pin = cmp[(cmp["slice"] == "headline") & (cmp["metric"] == "pinball_minutes")]
             if len(pin):
                 p = pin.iloc[0]
@@ -620,7 +889,10 @@ def log_ablation(out: dict, arms: dict, features_dir, boot: int, ref: pd.DataFra
         if "minutes_diag" in out:
             mlflow.log_text(out["minutes_diag"].to_csv(index=False), "eval/minutes_diagnostics.csv")
         if "decision" in out:
-            mlflow.set_tag("decision", out["decision"])
+            mlflow.set_tag("decision", str(out["decision"]))
+        for k in ("makes_diag", "make_prior"):
+            if k in out:
+                mlflow.log_text(out[k].to_csv(index=False), f"eval/{k}.csv")
     return parent.info.run_id
 
 
@@ -632,7 +904,8 @@ def main(argv=None):
     sub = p.add_subparsers(dest="cmd", required=True)
     helps = {"ablate": "feature/build comparisons with default HGB settings (v4 builds)",
              "calibrate": "P(plays) raw vs isotonic on the current build",
-             "minutes": "minutes distribution: residual vs quantile HGB on the current build"}
+             "minutes": "minutes distribution: residual vs quantile HGB on the current build",
+             "makes": "make%: shrunk vs empirical-Bayes beta-binomial on the current build"}
     for name, h in helps.items():
         sp = sub.add_parser(name, help=h)
         sp.add_argument("--no-log", action="store_true", help="don't log to MLflow")

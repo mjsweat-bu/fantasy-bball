@@ -44,7 +44,7 @@ def make_features(n_players=30, n_games=30, seed=0, extra_rows=0):
         df[s] = np.where(df["played"] == 1, rng.poisson(rate * mins), 0)
     df["fgm"] = rng.binomial(df["fga"], 0.47)
     df["ftm"] = rng.binomial(df["fta"], 0.78)
-    return df
+    return M.add_make_history(df)                    # make% inputs, as every study adds them
 
 
 @pytest.fixture(scope="module")
@@ -79,8 +79,12 @@ def test_predict_shape_and_ranges(df, fitted):
     assert {"pplay_logloss", "mae_minutes", "wse_fg_pct"} | {f"ev_dev_{s}" for s in E.COUNT_STATS} <= metrics
 
 
-def test_makes_are_attempts_times_shrunk_pct(df, fitted):
-    _, s = fitted
+def test_makes_are_attempts_times_make_pct(df, fitted):
+    model, s = fitted
+    assert model.make_methods() == {"fgm": "betabin", "ftm": "betabin"}          # the default (makes study)
+    for mk, (att, *_) in M.MAKES.items():
+        np.testing.assert_allclose(s[f"pred_{mk}"], s[f"pred_{att}"] * model.make_pct_pred(s, mk))
+    _, s = M.reuse_arm(model, df, make_pct="shrunk")
     np.testing.assert_allclose(s["pred_fgm"], s["pred_fga"] * s["fg_pct_shrunk"].fillna(F.LEAGUE_FG))
     np.testing.assert_allclose(s["pred_ftm"], s["pred_fta"] * s["ft_pct_shrunk"])
 
@@ -429,3 +433,159 @@ def test_decide_makes(fg, ft, want):
     assert M.decide_makes(_makes_cmp(fg, ft)) == want
     with pytest.raises(ValueError, match="outside make%"):
         M.decide_makes(_makes_cmp(fg, ft, other=1e-6))
+
+
+def _history_frame():
+    """Two players: p1 plays 2024 (3 games, one missed) and 2025 (3 games); p2 only 2025 (his 2024 from the file)."""
+    rows = [  # player, season, date, played, fgm, fga, ftm, fta
+        (1, 2024, "2023-11-01", 1, 4, 10, 2, 2), (1, 2024, "2023-11-03", 0, 0, 0, 0, 0),
+        (1, 2024, "2023-11-05", 1, 6, 12, 1, 4),
+        (1, 2025, "2024-11-02", 1, 5, 9, 3, 4), (1, 2025, "2024-11-04", 0, 0, 0, 0, 0),
+        (1, 2025, "2024-11-06", 1, 2, 8, 0, 0),
+        (2, 2025, "2024-11-02", 1, 1, 3, 2, 2), (2, 2025, "2024-11-05", 1, 4, 5, 0, 1),
+    ]
+    df = pd.DataFrame(rows, columns=["nba_player_id", "season", "game_date", "played", "fgm", "fga", "ftm", "fta"])
+    df["game_date"] = pd.to_datetime(df["game_date"])
+    return df.iloc[::-1].reset_index(drop=True)                          # out of date order on purpose
+
+
+PS = pd.DataFrame({"PLAYER_ID": [2, 1], "season": [2024, 2023], "GP": [10, 50],
+                   "FGM": [2.5, 9.9], "FGA": [5.0, 20.0], "FTM": [1.0, 3.0], "FTA": [1.5, 4.0]})
+
+
+def test_add_make_history_is_as_of_before_the_game():
+    df = _history_frame()
+    h = M.add_make_history(df, PS)
+    assert list(h.index) == list(df.index) and h["fgm"].equals(df["fgm"])        # rows keep their order
+    key = h.set_index(["nba_player_id", "game_date"])
+    p1 = key.loc[1].sort_index()
+    np.testing.assert_array_equal(p1["mk_szn_fgm"], [0, 4, 4, 0, 5, 5])          # earlier games only, per season
+    np.testing.assert_array_equal(p1["mk_szn_fta"], [0, 2, 2, 0, 4, 4])
+    np.testing.assert_array_equal(p1["mk_prev_fgm"], [495.0] * 3 + [10.0] * 3)  # 2024: file (9.9 x 50); 2025: frame
+    np.testing.assert_array_equal(p1["mk_prev_fga"], [1000.0] * 3 + [22.0] * 3)
+    p2 = key.loc[2].sort_index()
+    np.testing.assert_array_equal(p2["mk_szn_fga"], [0, 3])
+    np.testing.assert_array_equal(p2["mk_prev_fgm"], [25.0, 25.0])                # no 2024 rows: the file's line
+    assert M.add_make_history(df)["mk_prev_fga"].isna().sum() == 5                # without the file: blank
+    # no peeking: changing a game's box score moves no history column of that game or an earlier one
+    moved = df.copy()
+    i = moved.index[(moved["nba_player_id"] == 1) & (moved["game_date"] == "2024-11-04")][0]
+    moved.loc[i, ["fgm", "fga", "ftm", "fta"]] = [9, 9, 9, 9]
+    h2 = M.add_make_history(moved, PS)
+    upto = (df["season"] == 2025) & (df["nba_player_id"] == 1) & (df["game_date"] <= "2024-11-04")
+    pd.testing.assert_frame_equal(h.loc[upto, M.MAKE_HISTORY_COLS], h2.loc[upto, M.MAKE_HISTORY_COLS])
+    assert not h.loc[~upto & (df["season"] == 2025) & (df["nba_player_id"] == 1), "mk_szn_fgm"].equals(
+        h2.loc[~upto & (df["season"] == 2025) & (df["nba_player_id"] == 1), "mk_szn_fgm"])
+
+
+def test_betabin_posterior_mean_by_hand():
+    prior = {"mu": {1: 0.4}, "mu_pooled": 0.5, "kappa0": 100.0, "kappa1": 300.0}
+    # last season 50/100 -> prior mean (50 + 0.4 x 100) / 200 = 0.45; strength 1 / (1/201 + 1/301) - 1 = 119.52
+    # this season 10/20 -> (10 + 0.45 x 119.52) / (20 + 119.52)
+    got = M.betabin_pct(prior, [1, 1, 3], [10, 3, 0], [20, 5, 0], [50, np.nan, 0], [100, np.nan, 0])
+    np.testing.assert_allclose(got[:2], [0.4571674352860, 0.4125589677903])   # second: no last season, mean 0.4
+    assert got[2] == pytest.approx(0.5)                                        # unseen group, nothing yet: pooled
+    mu, k = M._prior_mean_strength(prior, [1], [50], [100])
+    assert mu[0] == pytest.approx(0.45) and k[0] == pytest.approx(119.51992031872)
+    assert list(M._prior_group([1.0, 5, np.nan, 2.4, 7])) == [1, 5, 0, 2, 0]
+
+
+def test_fit_make_prior_recovers_simulated_prior():
+    rng = np.random.default_rng(3)
+    n = 4000
+    mu_g, k0, k1 = {1: 0.42, 5: 0.56}, 80.0, 400.0
+    group = rng.choice([1, 5], n)
+    true_last = rng.beta(np.vectorize(mu_g.get)(group) * k0, (1 - np.vectorize(mu_g.get)(group)) * k0)
+    prev_a = np.where(rng.random(n) < 0.3, 0, rng.integers(50, 1500, n))       # 30% with no last season
+    prev_m = rng.binomial(prev_a, true_last)
+    true_now = np.where(prev_a > 0, rng.beta(true_last * k1, (1 - true_last) * k1),
+                        rng.beta(np.vectorize(mu_g.get)(group) * k0, (1 - np.vectorize(mu_g.get)(group)) * k0))
+    att = rng.integers(0, 1200, n)
+    made = rng.binomial(att, true_now)
+    pr = M.fit_make_prior(made, att, prev_m, np.where(prev_a > 0, prev_a, np.nan), group)
+    assert pr["mu"][1] == pytest.approx(0.42, abs=0.01) and pr["mu"][5] == pytest.approx(0.56, abs=0.01)
+    assert pr["kappa0"] == pytest.approx(k0, rel=0.25) and pr["kappa1"] == pytest.approx(k1, rel=0.35)
+    assert pr["n"] == int((att > 0).sum()) and pr["loglik"] > pr["loglik_pooled"]
+    assert pr["mu_pooled"] == pytest.approx(made.sum() / att.sum())
+
+
+@pytest.fixture(scope="module")
+def hist_df(df):
+    return df                                       # make_features adds the make% inputs
+
+
+@pytest.fixture(scope="module")
+def bb(hist_df):
+    return M.fit_arm(hist_df, hgb=SMALL, make_pct="betabin", minutes_dist="none")
+
+
+def test_make_pct_switch_changes_only_makes(hist_df, fitted, bb):
+    model = bb[0]
+    valid = hist_df[hist_df["split"] == "valid"]
+    pd.testing.assert_frame_equal(model.predict(valid), fitted[0].predict(valid)[M.OUTPUTS])   # the default
+    base = M.reuse_arm(fitted[0], hist_df, make_pct="shrunk")[0].predict(valid)[M.OUTPUTS]
+    pred = model.predict(valid)
+    pd.testing.assert_frame_equal(pred.drop(columns=["fgm", "ftm"]), base.drop(columns=["fgm", "ftm"]))
+    h = M.MAKE_HISTORY["fgm"]
+    want = M.betabin_pct(model.models["make_prior"]["fgm"], M._prior_group(valid["position"]), valid[h["szn_m"]],
+                         valid[h["szn_a"]], valid[h["prev_m"]], valid[h["prev_a"]])
+    np.testing.assert_allclose(pred["fgm"], pred["fga"] * want)
+    assert not np.allclose(pred["fgm"], base["fgm"])
+    shrunk, _ = M.reuse_arm(model, hist_df, make_pct="shrunk")                  # the same fit, the old make%
+    pd.testing.assert_frame_equal(shrunk.predict(valid), base)
+    mixed, _ = M.reuse_arm(model, hist_df, make_pct={"fgm": "betabin", "ftm": "shrunk"})
+    m = mixed.predict(valid)
+    np.testing.assert_allclose(m["fgm"], pred["fgm"])
+    np.testing.assert_allclose(m["ftm"], base["ftm"])
+    assert "beta-binomial" in model.params()["makes"] and model.params()["makes"].count("beta-binomial") == 2
+    assert model.fit_info["make_prior.fgm.kappa1"] > 0
+    assert any(k.startswith("make_prior.ftm.mu_pos") for k in model.fit_info)
+    assert model.make_methods() == {"fgm": "betabin", "ftm": "betabin"}
+
+
+def test_make_prior_is_fit_on_training_rows_only(hist_df, bb):
+    tr = hist_df[hist_df["split"] == "train"]
+    t = M.player_season_totals(tr, "ftm")
+    want = M.fit_make_prior(t["made"], t["att"], t["prev_m"], t["prev_a"], t["group"])
+    got = bb[0].models["make_prior"]["ftm"]
+    assert got["mu"] == pytest.approx(want.pop("mu")) and {k: got[k] for k in want} == pytest.approx(want)
+
+
+def test_make_pct_settings_are_checked(df, hist_df):
+    train = df[df["split"] == "train"].drop(columns=M.MAKE_HISTORY_COLS)
+    for bad in ("beta", {"fgm": "betabin"}, {"fgm": "betabin", "ftm": "x"}):
+        with pytest.raises(ValueError, match="make_pct must be"):
+            M.Composite(M.feature_list(), make_pct=bad).fit(train)
+    with pytest.raises(ValueError, match="MAKE_HISTORY"):
+        M.Composite(M.feature_list()).fit(train)                                # default betabin, no history
+    model = M.Composite(M.feature_list(), hgb=SMALL, minutes_dist="none", make_pct="shrunk").fit(train)  # no prior
+    model.make_pct = "betabin"
+    with pytest.raises(ValueError, match="no prior"):
+        model.predict(hist_df[hist_df["split"] == "valid"])
+    with pytest.raises(ValueError, match="change the fit"):
+        M.reuse_arm(model, hist_df, calibration="isotonic")
+
+
+def test_makes_study_end_to_end(tmp_path):
+    d = make_features(seed=4)
+    d.to_parquet(tmp_path / M.CURRENT, index=False)
+    import unittest.mock as um
+    calls = []
+
+    def fit_small(d, drop=(), hgb=None, **opts):
+        calls.append(opts)
+        return _fit_small(d, drop, **opts)
+
+    with um.patch.object(M, "fit_arm", fit_small), um.patch.object(F, "load_player_seasons", lambda: PS.iloc[:0]), \
+            um.patch.object(M, "v0_bar_scored", lambda ref: M.fit_arm(ref, make_pct="shrunk")[1]):
+        out = M.ablate(tmp_path, boot=20, log=False, study="makes", save_dir=tmp_path / "out")
+    assert len(calls) == 2 and calls[0]["make_pct"] == "shrunk"                 # the arms share one fit (+ the bar)
+    assert out["fitted"]["betabin"].models is out["fitted"]["shrunk"].models
+    assert set(out["decision"]) == {"fgm", "ftm"} and set(out["decision"].values()) <= set(M.MAKE_PCTS)
+    assert {"headline", "last_season", "szn_att_0"} <= set(out["makes_diag"]["slice"])
+    assert (out["make_prior"]["shrunk_rebuilt_share"] >= 0).all()
+    t = out["table"].set_index("comparison").loc["make% beta-binomial vs shrunk"]
+    assert t["mae_minutes"] == 0 and t["d_ev_dev_fga"] == 0 and t["wse_fg_pct"] != 0
+    (saved,) = (tmp_path / "out").iterdir()
+    assert {"makes_diag.csv", "make_prior.csv", "decision.txt", "compare_makes_betabin.csv"} <= {
+        f.name for f in saved.iterdir()}

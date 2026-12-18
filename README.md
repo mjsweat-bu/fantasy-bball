@@ -295,14 +295,17 @@ python -m fbb.ml.baseline --include-test   # the test season too (keep it for th
 The projection model has the simulator's shape, line = P(plays) x minutes x per-minute rates, all
 HistGradientBoosting: a classifier for P(plays) (never reading the teammates-out features, which at serving
 come only from injury tags), a regressor for minutes on games played, and a Poisson-loss rate per counting stat
-with minutes as the exposure. Makes are attempts x the feature table's shrunk FG%/FT%. Features are pre-binned
-to HGB's quantile bins, which keeps the minutes-weighted fits fast.
+with minutes as the exposure. Makes are attempts x an empirical-Bayes beta-binomial FG%/FT%: a Beta prior per
+position plus last season's makes, with a drift strength between seasons, fit by marginal likelihood on the training
+player-seasons, then updated with this season's makes before the game (`Composite(make_pct="shrunk")` keeps the feature
+table's fixed shrink). Features are pre-binned to HGB's quantile bins, which keeps the minutes-weighted fits fast.
 
 ```bash
 python -m fbb.ml.models ablate             # build/feature comparisons with default settings, logged to `projections`
 python -m fbb.ml.models ablate --no-log --boot 200
 python -m fbb.ml.models calibrate          # P(plays): raw vs isotonic (leave-one-season-out) on the current build
 python -m fbb.ml.models minutes            # minutes distribution: residual vs quantile HGB vs quantile + CQR
+python -m fbb.ml.models makes              # make%: fixed shrink vs beta-binomial
 ```
 
 `Composite(minutes_dist=...)` adds a minutes distribution as `minutes_p10` / `_p50` / `_p90` (the line still uses the
@@ -313,7 +316,8 @@ residual quantiles. `fbb.ml.evaluate` scores it with pinball loss and [p10, p90]
 cutoff 15 vs 10, teammates-out with vs without (an upper bound: box scores in training, tags at serving), race
 group with vs without, and the full model vs the v0 bar. Results are saved to `data/ml/ablation/` (git-ignored)
 before they are logged as one parent run with a nested run per arm. The recorded run (on the v4 builds) used the
-earlier availability rows (`min_ewm >= 10` only); a re-run uses the current ones and logs `p_play_pop`.
+earlier availability rows (`min_ewm >= 10` only); a re-run uses the current ones, logs `p_play_pop`, and uses beta-binomial
+make% (the current default), so its fgm/ftm numbers differ from that record too.
 Tests: `tests/test_ml_models.py`.
 
 ### Notebooks
