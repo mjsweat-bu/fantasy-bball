@@ -145,12 +145,22 @@ def frame_equal(a, b):
     return np.array_equal(np.isnan(a), np.isnan(b)) and np.allclose(np.nan_to_num(a), np.nan_to_num(b))
 
 
-def build_pair(changed_pg, ps=None):
-    keys = ["game_id", "nba_player_id"]
-    a = (F.build(make_player_games(), make_player_seasons(), make_positions(), CONF)
-         .sort_values(keys).reset_index(drop=True))
+PAIR_KEYS = ["game_id", "nba_player_id"]
+
+
+@pytest.fixture(scope="module")
+def base(built):
+    """The default build, sorted as build_pair sorts: the unchanged side of a pair built with default settings."""
+    return built.sort_values(PAIR_KEYS).reset_index(drop=True)
+
+
+def build_pair(changed_pg, ps=None, base=None):
+    """(unchanged build, build from changed inputs), both sorted. Pass `base` when the settings are the defaults;
+    leave it out when the test patches build settings, so the unchanged side is built under them too."""
+    a = base if base is not None else (F.build(make_player_games(), make_player_seasons(), make_positions(), CONF)
+                                       .sort_values(PAIR_KEYS).reset_index(drop=True))
     b = (F.build(changed_pg, ps if ps is not None else make_player_seasons(), make_positions(), CONF)
-         .sort_values(keys).reset_index(drop=True))
+         .sort_values(PAIR_KEYS).reset_index(drop=True))
     return a, b
 
 
@@ -187,14 +197,14 @@ def test_no_peeking_at_the_game_itself(monkeypatch):
     assert not frame_equal(a.loc[~upto, "min_avg5"], b.loc[~upto, "min_avg5"])
 
 
-def test_who_sits_tonight_moves_only_the_same_day_group():
+def test_who_sits_tonight_moves_only_the_same_day_group(base):
     """A rotation player scratched from one game: teammates' out_* change for that game; nothing else up to it."""
     target = f"{SEASON}g016"
     pg = make_player_games()
     scratched = 21
     b_pg = pg[~((pg.game_id == target) & (pg.nba_player_id == scratched))]
     assert len(b_pg) == len(pg) - 1
-    a, b = build_pair(b_pg)
+    a, b = build_pair(b_pg, base=base)
     upto = a.game_date <= game_date(target)
     for col in set(F.FEATURE_COLUMNS) - set(F.SAME_DAY_FEATURES):
         assert frame_equal(a.loc[upto, col], b.loc[upto, col]), col
@@ -202,12 +212,12 @@ def test_who_sits_tonight_moves_only_the_same_day_group():
     assert (b.loc[mates, "out_min_tonight"] > a.loc[mates, "out_min_tonight"]).all()
 
 
-def test_later_games_dont_change_earlier_rows():
+def test_later_games_dont_change_earlier_rows(base):
     """Whether a row exists must not depend on the future: drop a rotation player's late games."""
     pg = make_player_games()
     cut = STARTS[SEASON] + dt.timedelta(days=18)
     later = (pg.nba_player_id == 21) & (pg.season == SEASON) & (pd.to_datetime(pg.game_date) >= pd.Timestamp(cut))
-    a, b = build_pair(pg[~later])
+    a, b = build_pair(pg[~later], base=base)
     before = a.game_date < pd.Timestamp(cut)
     assert len(a) == len(b)                                   # his later games are still rows (played = 0)
     for col in F.META[:-1] + F.FEATURE_COLUMNS:               # all but `extended`, which is about the future
@@ -217,12 +227,12 @@ def test_later_games_dont_change_earlier_rows():
             assert frame_equal(a.loc[before, col], b.loc[before, col]), col
 
 
-def test_only_past_seasons_stats_are_read_from_the_csv():
+def test_only_past_seasons_stats_are_read_from_the_csv(base):
     ps = make_player_seasons()
     now = ps.season == SEASON
     for col in ["GP", "MIN", "PTS", "REB", "AST", "FGM", "FGA", "FTM", "FTA"]:
         ps.loc[now, col] = ps.loc[now, col] * 7 + 3
-    a, b = build_pair(make_player_games(), ps)
+    a, b = build_pair(make_player_games(), ps, base=base)
     for col in F.FEATURE_COLUMNS:
         assert frame_equal(a[col], b[col]), col
 
@@ -604,4 +614,5 @@ def test_rotation_cutoff_is_a_build_setting(built):
     pd.testing.assert_frame_equal(fresh[same], built[same])
     assert (fresh[F.SAME_DAY_FEATURES] == 0).all().all() and (built["out_min_tonight"] > 0).any()
     assert F.build_suffix(F.ROTATION_MIN, F.ROTATION_MIN) == ""
-    assert F.build_suffix(15, 15) == " rot15" and F.build_suffix(10, 15) == " fresh15"
+    assert F.build_suffix(10, 10) == " rot10" and F.build_suffix(15, 10) == " fresh10"
+    assert F.build_suffix(10, 15) == " rot10 fresh15"

@@ -247,7 +247,7 @@ playoff race (play-in margin, eliminated, clinched), and rotation teammates sitt
 - Splits by season: train 2022-2024, validate 2025, test 2026, later seasons live.
 - Output: `data/ml/features_v<N>.parquet` (git-ignored, about 25 s to build), logged as a run in the MLflow
   experiment `features` with the file, its SHA-256, the feature catalog and blank rates. `--no-log` skips MLflow.
-- `--rotation-min R` sets the rotation cutoff for stint extensions, returns and teammates out (default 10);
+- `--rotation-min R` sets the rotation cutoff for stint extensions, returns and teammates out (default 15; v4 builds used 10);
   `--fresh-min F` sets it for teammates out only. Such builds get `_rot<R>` / `_fresh<F>` in the file name, both
   values are logged, and `python -m fbb.ml.baseline --features <file>` scores a build.
 - `tests/test_ml_features.py` guards against leakage: changing a game's box score, or dropping a player's later
@@ -274,7 +274,8 @@ python -m fbb.ml.baseline --include-test   # the test season too (keep it for th
 
 `fbb.ml.evaluate` scores any model's predictions (`pred_<column>` next to the feature table):
 - Poisson deviance per counting stat (makes and attempts separately, so FG%/FT% follow), minutes MAE, both on
-  games played; P(plays) log loss, Brier score and calibration on rotation players (10+ recent minutes).
+  games played; P(plays) log loss, Brier score and calibration on the availability rows (10+ recent minutes, or last
+  season's minutes per game before his first game this season).
 - `ev_dev_<stat>`: deviance of P(plays) x line on the availability rows, games missed counted as 0 (the number a
   lineup decision uses). `wse_fg_pct` / `wse_ft_pct`: error of the implied FG%/FT%, weighted by attempts.
 - Selection score (`compare` only, fixed before any ablation): the relative change in `ev_dev`, averaged over the
@@ -305,7 +306,9 @@ python -m fbb.ml.models ablate --no-log --boot 200
 `ablate` fits one model per arm on 2022-24 and compares them on 2025 with `compare(ref=features_v4)`: rotation
 cutoff 15 vs 10, teammates-out with vs without (an upper bound: box scores in training, tags at serving), race
 group with vs without, and the full model vs the v0 bar. Results are saved to `data/ml/ablation/` (git-ignored)
-before they are logged as one parent run with a nested run per arm. Tests: `tests/test_ml_models.py`.
+before they are logged as one parent run with a nested run per arm. The recorded run (on the v4 builds) used the
+earlier availability rows (`min_ewm >= 10` only); a re-run uses the current ones and logs `p_play_pop`.
+Tests: `tests/test_ml_models.py`.
 
 ### Notebooks
 

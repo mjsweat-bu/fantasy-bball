@@ -14,7 +14,7 @@ def make_scored(n=4000, seed=0, season=2025):
         "nba_player_id": np.arange(n) // 60, "game_id": [f"g{i % 60:03d}" for i in range(n)],
         "season": season, "game_date": dates[np.arange(n) % 150],
         "extended": (rng.random(n) < 0.1).astype(int), "stint_game_no": rng.integers(1, 40, n),
-        "min_ewm": rng.uniform(2, 36, n), "missed_streak": rng.choice([0, 0, 0, 1, 4, 8, 20], n),
+        "min_ewm": rng.uniform(2, 36, n), "prior_min": rng.uniform(0, 36, n), "missed_streak": rng.choice([0, 0, 0, 1, 4, 8, 20], n),
         "eliminated": (rng.random(n) < 0.05).astype(float), "clinched_top6": 0.0,
         "out_min_tonight": np.where(rng.random(n) < 0.3, 20.0, 0.0)})
     p = rng.uniform(0.3, 0.98, n)
@@ -45,9 +45,12 @@ def test_window_and_headline():
 
 
 def test_p_play_rows():
-    df = pd.DataFrame({"min_ewm": [12, 12, 12, 9.9, np.nan], "stint_game_no": [1, 1, 2, 5, 5],
-                       "extended": [0, 1, 0, 0, 1]})
-    assert E.p_play_rows(df).tolist() == [False, True, True, False, False]
+    # blank min_ewm (no game yet this season): last season's minutes stand in; both blank = left out
+    # ...and the first row of an unextended stint stays out either way
+    df = pd.DataFrame({"min_ewm": [12, 12, 12, 9.9, np.nan, np.nan, np.nan, 12, np.nan],
+                       "prior_min": [np.nan, 0, 30, 30, 9, 25, np.nan, 5, 25],
+                       "stint_game_no": [1, 1, 2, 5, 5, 3, 3, 4, 1], "extended": [0, 1, 0, 0, 1, 1, 1, 0, 0]})
+    assert E.p_play_rows(df).tolist() == [False, True, True, False, False, True, False, True, False]
 
 
 def test_evaluate_headline_matches_plain_means():
@@ -79,7 +82,7 @@ def test_bootstrap_is_seeded_and_perfect_predictions_score_zero():
 
 def test_calibration_and_ece():
     s = pd.DataFrame({"season": 2025, "game_date": pd.Timestamp("2025-01-01"), "extended": 0, "stint_game_no": 5,
-                      "min_ewm": 20.0, "pred_p_play": [0.15, 0.15, 0.85, 0.85], "played": [0, 1, 1, 1]})
+                      "min_ewm": 20.0, "prior_min": np.nan, "pred_p_play": [0.15, 0.15, 0.85, 0.85], "played": [0, 1, 1, 1]})
     cal = E.calibration(s)
     assert cal["n"].tolist() == [2, 2]
     assert cal["share_played"].tolist() == [0.5, 1.0]
@@ -136,7 +139,7 @@ def test_selection_score():
 def test_pct_and_expected_value_losses():
     s = pd.DataFrame({"played": [1, 1, 0], "fgm": [5, 0, 0], "fga": [10, 0, 0], "ftm": [1, 0, 0], "fta": [2, 0, 0],
                       "pts": [12, 0, 0], "pred_fgm": [4.0, 3.0, 3.0], "pred_fga": [10.0, 6.0, 6.0],
-                      "pred_pts": [10.0, 8.0, 8.0], "pred_p_play": [0.9, 0.9, 0.5], "min_ewm": 20.0,
+                      "pred_pts": [10.0, 8.0, 8.0], "pred_p_play": [0.9, 0.9, 0.5], "min_ewm": 20.0, "prior_min": np.nan,
                       "stint_game_no": 5, "extended": 0})
     ls = E.losses(s)
     loss, rows, w = ls["wse_fg_pct"]

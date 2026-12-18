@@ -28,6 +28,9 @@ fbb.ml.evaluate.compare(ref=features_v4). The decision is the selection `score` 
 - teammates_out with vs without: the "with" gain is an upper bound (box scores in training, tags at serving).
 - race with vs without.
 - the full model vs the v0 bar, for context.
+The record is MLflow run 19e70a6b (2026-12-17), on the v4 builds with the earlier availability rows (min_ewm >= 10
+only). The arms still read the v4 files, but a re-run uses the current evaluate.p_play_rows (param p_play_pop),
+so its numbers differ slightly from that record.
 """
 from __future__ import annotations
 
@@ -256,11 +259,12 @@ def log_ablation(out: dict, arms: dict, features_dir, boot: int, ref: pd.DataFra
     from fbb.ml import tracking
 
     cutoff = pd.Timestamp(ref["game_date"].max()).date().isoformat()
-    common = {"data_cutoff": cutoff, "feature_version": F.FEATURE_VERSION}
+    common = {"data_cutoff": cutoff, "feature_version": 4}     # the ablation was run on the v4 builds
     with tracking.start_run("projections", run_name="phase3 ablation (default HGB)",
                             tags={"model": "phase3-ablation", "decide_on": "valid headline score"},
                             **common) as parent:
         mlflow.log_params({"boot": boot, "reference": REFERENCE, "p_play_min_ewm": E.P_PLAY_MIN_EWM,
+                           "p_play_pop": E.P_PLAY_POP,
                            "comparisons": "; ".join(out["results"])})
         for name, (fname, drop) in arms.items():
             model, rep = out["fitted"][name], out["reports"][name]

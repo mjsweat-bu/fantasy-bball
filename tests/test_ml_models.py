@@ -9,18 +9,11 @@ from fbb.ml import evaluate as E  # noqa: E402
 from fbb.ml import features as F  # noqa: E402
 from fbb.ml import models as M  # noqa: E402
 
-SMALL = {"max_iter": 15}     # quick fits; the shape of the code path is what's under test
+# quick fits: the shape of the code path is what's under test. One OpenMP thread is set in conftest.py.
+SMALL = {"max_iter": 5, "max_leaf_nodes": 7}
 
 
-@pytest.fixture(autouse=True)
-def one_thread():
-    """On small data OpenMP start-up and barriers dominate HGB's fit (3x slower on a 2-core Mac at 4 threads)."""
-    from threadpoolctl import threadpool_limits
-    with threadpool_limits(limits=1, user_api="openmp"):
-        yield
-
-
-def make_features(n_players=60, n_games=40, seed=0, extra_rows=0):
+def make_features(n_players=30, n_games=30, seed=0, extra_rows=0):
     """A feature table with every column: two training seasons and a validation season."""
     rng = np.random.default_rng(seed)
     rows = []
@@ -100,8 +93,8 @@ def test_p_play_never_reads_same_day_features(df, fitted):
     np.testing.assert_array_equal(model.predict(v)["p_play"], model.predict(changed)["p_play"])
 
 
-def test_fit_reads_training_rows_only(df):
-    a, _ = M.fit_arm(df, hgb=SMALL)
+def test_fit_reads_training_rows_only(df, fitted):
+    a, _ = fitted                                   # fit_arm(df, hgb=SMALL)
     noisy = df.copy()
     v = noisy["split"] == "valid"
     noisy.loc[v, "pts"] = 999                       # valid labels can't reach the fit

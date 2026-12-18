@@ -43,7 +43,7 @@ import pandas as pd
 
 from fbb import config
 
-FEATURE_VERSION = 4
+FEATURE_VERSION = 5
 FIRST_SEASON = 2022                      # first season of NBA game logs in the database
 SPLITS = {2022: "train", 2023: "train", 2024: "train", 2025: "valid", 2026: "test"}   # later seasons: "live"
 AGES_CSV = config.ROOT / "data" / "nba_player_seasons.csv"
@@ -59,7 +59,8 @@ FG_PRIOR_ATTEMPTS = 100   # shrink this season's FG% toward last season's as if 
 FT_PRIOR_ATTEMPTS = 40    # same for FT%
 LEAGUE_FG, LEAGUE_FT = 0.47, 0.78   # last season's % is itself pulled toward these (and used without one)
 LEAGUE_PRIOR_ATTEMPTS = 50          # weight of the league average in last season's %
-ROTATION_MIN = 10         # minutes per game (recent) at or above this = a rotation player
+ROTATION_MIN = 15         # minutes per game (recent) at or above this = a rotation player (v5; v4 used 10:
+                          # owner 2026-12-17 took 15 by the Phase 3 ablation score, within noise)
 FRESH_ABSENCE = 3         # a teammate's absence counts as "fresh" for his first 3 straight games out
 RETURN_MIN_ABSENCE = 3    # missing this many team games in a row makes his next game a "return"
 RETURN_WINDOW = 10        # games_since_return stops counting here ("long since back")

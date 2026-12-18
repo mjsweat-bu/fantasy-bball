@@ -8,9 +8,10 @@ Metrics (the agreed definition of "better"; every one is a loss, lower is better
 - wse_fg_pct, wse_ft_pct: squared error of the implied FG% (pred_fgm / pred_fga) and FT% on games played,
   weighted by attempts (accuracy on its own; dev_fgm mixes it with volume).
 - mae_minutes: mean absolute error of minutes on games played.
-- pplay_logloss, pplay_brier: P(plays) on the availability rows: rotation players (min_ewm >= P_PLAY_MIN_EWM)
-  without the first row of a stint that wasn't head-extended (played by construction). pplay_ece and a
-  reliability table come from the same rows.
+- pplay_logloss, pplay_brier: P(plays) on the availability rows: players with min_ewm >= P_PLAY_MIN_EWM
+  (last season's minutes per game stand in before his first game this season; P_PLAY_POP), without the first
+  row of a stint that wasn't head-extended (played by construction). pplay_ece and a reliability table come
+  from the same rows.
 - ev_dev_<stat>: Poisson deviance of the expected line p_play x line on the availability rows, games missed
   included (actual 0): the number a lineup decision uses, availability and line together.
 - score (compare() only): the selection number, decided before any ablation runs. The relative change in
@@ -38,6 +39,7 @@ COUNT_STATS = ["pts", "reb", "ast", "stl", "blk", "tov", "fg3m", "fgm", "fga", "
 CATEGORIES = {"pts": ["pts"], "reb": ["reb"], "ast": ["ast"], "fg3m": ["fg3m"], "stl": ["stl"], "blk": ["blk"],
               "tov": ["tov"], "fg_pct": ["fgm", "fga"], "ft_pct": ["ftm", "fta"]}
 P_PLAY_MIN_EWM = 10.0      # availability rows: players averaging this many recent minutes (owner's call)
+P_PLAY_POP = f"coalesce(min_ewm, prior_min) >= {P_PLAY_MIN_EWM:g}, minus unextended stint first rows"  # logged
 BOOT = 1000
 SEED = 20261217
 CLUSTERS = ("game_date", "nba_player_id")
@@ -63,9 +65,11 @@ def in_window(df: pd.DataFrame) -> pd.Series:
 
 
 def p_play_rows(df: pd.DataFrame) -> pd.Series:
-    """The rows P(plays) is trained and scored on."""
+    """The rows P(plays) is trained and scored on: recent minutes (min_ewm, or last season's prior_min before his
+    first game this season, e.g. hurt on opening night; owner 2026-12-17) at least P_PLAY_MIN_EWM, minus the first
+    row of a stint that wasn't head-extended (played by construction)."""
     first_row = (df["stint_game_no"] == 1) & (df["extended"] == 0)
-    return (df["min_ewm"] >= P_PLAY_MIN_EWM) & ~first_row
+    return (df["min_ewm"].fillna(df["prior_min"]) >= P_PLAY_MIN_EWM) & ~first_row
 
 
 def headline_rows(df: pd.DataFrame) -> pd.Series:
@@ -73,7 +77,7 @@ def headline_rows(df: pd.DataFrame) -> pd.Series:
 
 
 def slices(df: pd.DataFrame) -> dict[str, pd.Series]:
-    """Named row masks. min_ewm bands: 10-15 is the tail band the ROTATION_MIN choice added."""
+    """Named row masks. min_ewm bands: 10-15 is the band between the old (v4) and current ROTATION_MIN."""
     date = pd.to_datetime(df["game_date"])
     ms, m = df["missed_streak"], df["min_ewm"]
     out = {"headline": headline_rows(df), "all": pd.Series(True, index=df.index),
@@ -81,7 +85,7 @@ def slices(df: pd.DataFrame) -> dict[str, pd.Series]:
            "in_window": in_window(df), "april": date.dt.month == 4}
     for name, (lo, hi) in MISSED_BUCKETS.items():
         out[f"missed_{name}"] = (ms >= lo) & (ms <= hi)
-    out.update({"min_lt10": m < 10, "min_10_15": (m >= 10) & (m < 15), "min_15plus": m >= 15,
+    out.update({"min_lt10": m < 10, "min_10_15": (m >= 10) & (m < 15), "min_15plus": m >= 15, "min_blank": m.isna(),
                 "eliminated": df["eliminated"] == 1, "clinched_top6": df["clinched_top6"] == 1,
                 "teammates_out": df["out_min_tonight"] > 0, "no_teammates_out": df["out_min_tonight"] == 0})
     seasons = sorted(df["season"].unique())

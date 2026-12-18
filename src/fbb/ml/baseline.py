@@ -372,7 +372,7 @@ def log_run(name: str, model, df: pd.DataFrame, x: pd.DataFrame, report: dict, f
                             feature_version=F.FEATURE_VERSION, tags=tags) as run:
         mlflow.log_params({**model.params(), "features": str(features_path.name),
                            "parquet_sha256": F.file_sha256(features_path), "boot": boot,
-                           "p_play_min_ewm": E.P_PLAY_MIN_EWM})
+                           "p_play_min_ewm": E.P_PLAY_MIN_EWM, "p_play_pop": E.P_PLAY_POP})
         for split, rep in report.items():
             mlflow.log_metrics(E.metrics_dict(rep, split))
             mlflow.log_text(rep["table"].to_csv(index=False), f"eval/{split}_slices.csv")
