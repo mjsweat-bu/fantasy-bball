@@ -7,6 +7,7 @@
     python -m fbb.ml.models minutes              # minutes distribution: residual vs quantile HGB, logged
     python -m fbb.ml.models makes                # make%: shrunk vs beta-binomial, logged
     python -m fbb.ml.models makes --loso         # make% leave-one-season-out check (no HGB, not logged)
+    python -m fbb.ml.models stopping             # early stopping: grouped (players) vs sklearn's random rows, logged
 
 Components of Composite, each fit on the training seasons only:
 - P(plays): HistGradientBoostingClassifier on the availability rows (fbb.ml.evaluate.p_play_rows). It never
@@ -29,6 +30,16 @@ Missing values go to the trees as NaN (HGB routes them). Features are pre-binned
 training rows, close to HGB's own unweighted bins, which use a subsample of each model's rows): sklearn 1.9 bins weighted data with one weighted-percentile
 call per cut point (~40 s per rate model on any row count); at most 255 distinct values per column takes HGB's
 exact midpoint path instead, so the weighted rate models fit in seconds.
+- Early stopping (Composite.stopping), the same for every HGB fit (P(plays), minutes, quantiles, rates and the
+  leave-one-season-out fits): "grouped" (default) holds out whole players, ES_SHARE of the training frame's players
+  drawn with the seed (Composite.val_players), as each model's early-stopping set (sklearn's X_val / y_val); their
+  rows are left out of every HGB fit. They still enter the Binner's cut points (features only) and the make% prior
+  (not an HGB, no early stopping). sklearn's own "auto" holds out a random 10% of rows above 10k rows, so a player's
+  near-duplicate games sit on both sides and the validation loss is optimistic; kept as stopping="auto" to reproduce
+  the runs made through commit 74d95ab (the 2026-12-18 calibrate, minutes and makes runs all used it; the studies
+  take --stopping auto). "off": every model runs max_iter. Per fit, fit_info and the MLflow params / metrics get
+  n_iter_, the best iteration on the validation set and the loss gap between it and the last one (on a flat loss
+  the stopping point is mostly noise), and the params a sha256 of the held-out player ids.
 - P(plays) calibration (Composite.calibration): "none", or "isotonic": an isotonic map from the classifier's
   probability to the share played, fit on out-of-fold predictions (each training season predicted by a classifier
   fit on the others, leave-one-season-out); the classifier itself is then refit on every training season (as
@@ -77,6 +88,14 @@ and for players without a last season. Every study now adds the make% inputs (ad
 Reproduced exactly from the clean commit (run f585c735). `makes --loso` (makes_loso, no HGB): the same comparison
 with each training season held out (prior fit on the other two); betabin's wse is lower in every held-out season
 for both stats (-0.4% to -0.7%); only 2023 FT%'s CI touches 0.
+`stopping` (rule set 2026-12-18, before the run): sklearn's random-row early stopping ("auto") vs held-out players
+("grouped"), default model otherwise; a correctness fix, kept unless the valid headline score is clearly worse (> 0
+with the CI lower bound > 0). Also grouped vs the v0 bar, and the quantile / quantile_cqr minutes arms under grouped
+stopping (diagnosis only, the minutes rule is not re-run); per-fit n_iter_ is logged, but on this flat loss it is
+mostly noise. Result (MLflow run c290a0bf, 2026-12-18, from an uncommitted tree; the rule and the result landed in
+the same commit): kept by the correctness rule; no detectable difference (+0.12% [-0.16, +0.39]); up to +0.39% worse
+is not excluded. "auto" reproduced the earlier runs exactly; the quantile p10 model still stops at max_iter (100).
+Reproduced from the clean commit: run <pending>.
 The record is MLflow run 19e70a6b (2026-12-17), on the v4 builds with the earlier availability rows (min_ewm >= 10
 only). The arms still read the v4 files, but a re-run uses the current evaluate.p_play_rows (param p_play_pop)
 and the current Composite defaults (betabin make%), so its numbers (fgm/ftm too) differ slightly from that record.
@@ -114,6 +133,9 @@ MAX_MINUTES = 48.0
 MIN_PLAYED = 1.0         # quantiles are for games played: at least a minute
 COVER_OK = (0.77, 0.83)  # minutes study: [p10, p90] coverage accepted (target 0.80)
 TAIL_OK = (0.07, 0.13)   # ... and each tail share (target 0.10)
+STOPPINGS = ("grouped", "auto", "off")   # Composite.stopping (early stopping of every HGB fit)
+ES_GROUP = "nba_player_id"   # grouped early stopping holds out whole players ...
+ES_SHARE = 0.1               # ... this share of the training frame's players
 REFERENCE = "features_v4.parquet"
 SAVE_DIR = F.OUT_DIR / "ablation"      # git-ignored (data/); results land here before MLflow
 ARMS = {    # name -> (feature file in data/ml, feature groups left out[, Composite keyword arguments])
@@ -144,6 +166,15 @@ MAKE_ARMS = {"shrunk": (CURRENT, (), {"make_pct": "shrunk", "minutes_dist": "non
              "betabin": (CURRENT, (), {"make_pct": "betabin", "minutes_dist": "none"})}
 MAKE_COMPARISONS = [(MAKES_KEY, "make% beta-binomial vs shrunk", "shrunk", "betabin"),
                     ("vs_v0_bar", "betabin model vs v0 bar", "v0_bar", "betabin")]
+STOP_ARMS = {"auto": (CURRENT, (), {"stopping": "auto"}),
+             "grouped": (CURRENT, (), {"stopping": "grouped"}),
+             "grouped_quantile": (CURRENT, (), {"stopping": "grouped", "minutes_dist": "quantile"}),
+             "grouped_cqr": (CURRENT, (), {"stopping": "grouped", "minutes_dist": "quantile_cqr"})}
+STOP_COMPARISONS = [("stopping_grouped", "early stopping on held-out players vs random rows", "auto", "grouped"),
+                    ("vs_v0_bar", "grouped model vs v0 bar", "v0_bar", "grouped"),
+                    ("minutes_quantile", "minutes quantile HGB vs residual (grouped)", "grouped", "grouped_quantile"),
+                    ("minutes_quantile_cqr", "minutes quantile HGB + CQR vs residual (grouped)", "grouped",
+                     "grouped_cqr")]
 PREDICT_ONLY = ("make_pct",)   # Composite options that don't change the fit: arms differing only here share one fit
 STUDIES = {  # name -> settings for ablate(); "ablate" is the 2026-12-17 record on the v4 builds
     "ablate": {"reference": REFERENCE, "arms": ARMS, "comparisons": COMPARISONS, "save_dir": SAVE_DIR,
@@ -162,7 +193,39 @@ STUDIES = {  # name -> settings for ablate(); "ablate" is the 2026-12-17 record 
               "feature_version": F.FEATURE_VERSION, "decide": "decide_makes", "makes_diag": True,
               "diff_metrics": sorted(MAKE_METRICS),
               "decide_on": "per stat: valid headline wse_<pct> diff < 0 (CI < 0), dev and ev_dev of the makes < 0"},
+    "stopping": {"reference": CURRENT, "arms": STOP_ARMS, "comparisons": STOP_COMPARISONS,
+                 "save_dir": F.OUT_DIR / "stopping", "run_name": "phase3 early stopping (grouped holdout)",
+                 "model_tag": "phase3-stopping", "feature_version": F.FEATURE_VERSION,
+                 "diff_metrics": ["pplay_logloss", "mae_minutes", "pinball_minutes", "cover_minutes_80"],
+                 "decide_on": "correctness fix, kept unless clearly worse: grouped vs auto valid headline score > 0 "
+                              "with CI lower bound > 0 goes to the owner; quantile arms are diagnosis only"},
 }
+
+
+def holdout_players(players, seed: int, share: float = ES_SHARE) -> np.ndarray:
+    """The early-stopping players: round(share x distinct players) of them (at least one, never all), drawn with
+    the seed from the sorted distinct ids, so the same players and seed give the same set."""
+    u = np.unique(np.asarray(players))
+    if len(u) < 2:
+        raise ValueError("grouped early stopping needs at least two players")
+    n = min(max(int(round(share * len(u))), 1), len(u) - 1)
+    return np.sort(np.random.default_rng(seed).choice(u, n, replace=False))
+
+
+def val_players_sha(players) -> str:
+    """sha256 of the sorted held-out player ids (comma-joined integers): a redraw (new build or data) changes it."""
+    import hashlib
+
+    ids = ",".join(str(int(v)) for v in np.sort(np.asarray(players)))
+    return hashlib.sha256(ids.encode()).hexdigest()
+
+
+def _hgb_default(name: str):
+    import inspect
+
+    from sklearn.ensemble import HistGradientBoostingRegressor
+
+    return inspect.signature(HistGradientBoostingRegressor).parameters[name].default
 
 
 def feature_list(drop_groups=()) -> list[str]:
@@ -317,23 +380,62 @@ class Composite:
     `calibration` is the P(plays) calibration, one of CALIBRATIONS; `minutes_dist` the minutes distribution, one of
     MINUTES_DISTS ("none": no quantile outputs); `make_pct` the make% per stat, one of MAKE_PCTS for both or a dict
     {"fgm": ..., "ftm": ...}. The beta-binomial priors are fit whenever the frame has the MAKE_HISTORY columns, so
-    make_pct can change after fit (it is used by predict only)."""
+    make_pct can change after fit (it is used by predict only). `stopping` is the early stopping of every HGB fit, one
+    of STOPPINGS (module docstring); with "grouped", val_players holds the early-stopping players after fit."""
     features: list[str]
     hgb: dict = field(default_factory=dict)
     calibration: str = "none"
     minutes_dist: str = "residual"
     make_pct: str | dict = "betabin"
+    stopping: str = "grouped"
     seed: int = SEED
     models: dict = field(default_factory=dict, repr=False)
     fit_info: dict = field(default_factory=dict, repr=False)     # n_iter_ per model, OOF diagnostics
     binner: Binner = field(default_factory=Binner, repr=False)
+    val_players: np.ndarray | None = field(default=None, repr=False)
 
     @property
     def p_play_features(self) -> list[str]:
         return [c for c in self.features if c not in F.SAME_DAY_FEATURES]
 
     def _kw(self) -> dict:
-        return {"random_state": self.seed, **self.hgb}
+        kw = {"random_state": self.seed, **self.hgb}
+        if self.stopping != "auto":
+            kw["early_stopping"] = self.stopping == "grouped"
+        return kw
+
+    def _check_stopping(self):
+        if self.stopping not in STOPPINGS:
+            raise ValueError(f"stopping must be one of {STOPPINGS}, not {self.stopping!r}")
+        owned = {"early_stopping"} | ({"validation_fraction"} if self.stopping != "auto" else set())
+        bad = sorted(owned & set(self.hgb))
+        if bad:
+            raise ValueError(f"set early stopping with Composite.stopping, not hgb {bad}")
+
+    def _fit_hgb(self, est, x: pd.DataFrame, y: pd.Series, key: str, val, sample_weight=None):
+        """Fit one HGB model; record its n_iter_ as fit_info["n_iter.<key>"] and, when it had a validation set, the
+        best iteration (argmax of validation_score_, 0 = before the first tree) as "best_iter.<key>" and the loss gap
+        between the best and the last iteration as "loss_gap.<key>" (>= 0; sklearn keeps the trees after the best).
+        With stopping "grouped", the rows where val is True (the early-stopping players' rows, aligned with x) are its
+        validation set and stay out of the fit; otherwise every row is fit (sklearn's own early stopping for
+        "auto")."""
+        if self.stopping == "grouped":
+            val = np.asarray(val, bool)
+            if val.all() or not val.any():
+                raise ValueError(f"{key}: grouped early stopping needs fit and held-out rows "
+                                 f"({int(val.sum())} of {len(val)} rows held out)")
+            sw = None if sample_weight is None else np.asarray(sample_weight, float)
+            est.fit(x[~val], y[~val], sample_weight=None if sw is None else sw[~val],
+                    X_val=x[val], y_val=y[val], sample_weight_val=None if sw is None else sw[val])
+        else:
+            est.fit(x, y, sample_weight=sample_weight)
+        self.fit_info[f"n_iter.{key}"] = int(est.n_iter_)
+        score = np.asarray(getattr(est, "validation_score_", []), float)
+        if len(score):          # scoring "loss": the negative validation loss per iteration
+            best = int(np.argmax(score))
+            self.fit_info[f"best_iter.{key}"] = best
+            self.fit_info[f"loss_gap.{key}"] = float(score[best] - score[-1])
+        return est
 
     def make_methods(self) -> dict[str, str]:
         m = dict(self.make_pct) if isinstance(self.make_pct, dict) else dict.fromkeys(MAKES, self.make_pct)
@@ -349,38 +451,48 @@ class Composite:
             raise ValueError(f"calibration must be one of {CALIBRATIONS}, not {self.calibration!r}")
         if self.minutes_dist not in MINUTES_DISTS:
             raise ValueError(f"minutes_dist must be one of {MINUTES_DISTS}, not {self.minutes_dist!r}")
+        self._check_stopping()
         methods = self.make_methods()
         has_history = set(MAKE_HISTORY_COLS) <= set(df.columns)
         if "betabin" in methods.values() and not has_history:
             raise ValueError("make_pct 'betabin' needs the MAKE_HISTORY columns (models.add_make_history)")
+        if not df.index.is_unique:
+            raise ValueError("fit needs a frame with a unique index")
+        self.fit_info = {}
+        self.val_players = holdout_players(df[ES_GROUP], self.seed) if self.stopping == "grouped" else None
+        held = (df[ES_GROUP].isin(self.val_players) if self.val_players is not None
+                else pd.Series(False, index=df.index))
+        if self.val_players is not None:
+            self.fit_info.update({"stopping.val_players": len(self.val_players),
+                                  "stopping.val_row_share": float(held.mean())})
         self.binner = Binner().fit(df[self.features])
         xb = self.binner.transform(df[self.features])
         pop = E.p_play_rows(df)
         xp, yp = xb.loc[pop, self.p_play_features], df.loc[pop, "played"].astype(int)
-        self.models["p_play"] = HistGradientBoostingClassifier(**self._kw()).fit(xp, yp)
+        self.models["p_play"] = self._fit_hgb(HistGradientBoostingClassifier(**self._kw()), xp, yp, "p_play",
+                                              held[pop])
         self.models.pop("p_play_cal", None)
         if self.calibration == "isotonic":
-            self.models["p_play_cal"] = self._fit_isotonic(xp, yp, df.loc[pop, "season"])
+            self.models["p_play_cal"] = self._fit_isotonic(xp, yp, df.loc[pop, "season"], held[pop])
         played = df[df["played"] == 1]
         if (played["minutes"] <= 0).any():
             raise ValueError("a played row has no minutes")
         x = xb.loc[played.index]
-        self.models["minutes"] = HistGradientBoostingRegressor(**self._kw()).fit(x, played["minutes"])
+        val = held.loc[played.index]
+        y, season = played["minutes"], played["season"]
+        self.models["minutes"] = self._fit_hgb(HistGradientBoostingRegressor(**self._kw()), x, y, "minutes", val)
         for k in ["minutes_resid", "minutes_cqr"] + MINUTES_QCOLS:
             self.models.pop(k, None)
-        self.fit_info = {"n_iter.minutes": self.models["minutes"].n_iter_}
-        y, season = played["minutes"], played["season"]
         if self.minutes_dist in ("quantile", "quantile_cqr"):
             for k, q in MINUTES_Q.items():
-                self.models[k] = self._quantile_model(q).fit(x, y)
-                self.fit_info[f"n_iter.{k}"] = self.models[k].n_iter_
+                self.models[k] = self._fit_hgb(self._quantile_model(q), x, y, k, val)
         if self.minutes_dist == "quantile_cqr":
-            self.models["minutes_cqr"] = self._fit_cqr(x, y, season)
+            self.models["minutes_cqr"] = self._fit_cqr(x, y, season, val)
         elif self.minutes_dist == "residual":
-            self.models["minutes_resid"] = self._fit_residual(x, y, season)
+            self.models["minutes_resid"] = self._fit_residual(x, y, season, val)
         for s in F.RATE_STATS:
-            self.models[s] = HistGradientBoostingRegressor(loss="poisson", **self._kw()).fit(
-                x, played[s] / played["minutes"], sample_weight=played["minutes"])
+            self.models[s] = self._fit_hgb(HistGradientBoostingRegressor(loss="poisson", **self._kw()), x,
+                                           played[s] / played["minutes"], s, val, sample_weight=played["minutes"])
         self.models.pop("make_prior", None)
         if has_history:
             self.models["make_prior"] = {}
@@ -408,7 +520,7 @@ class Composite:
         return betabin_pct(self.models["make_prior"][mk], _prior_group(df["position"]), df[h["szn_m"]], df[h["szn_a"]],
                            df[h["prev_m"]], df[h["prev_a"]])
 
-    def _fit_isotonic(self, x: pd.DataFrame, y: pd.Series, season: pd.Series):
+    def _fit_isotonic(self, x: pd.DataFrame, y: pd.Series, season: pd.Series, val):
         """Isotonic map fit on leave-one-season-out predictions of the training rows (no row scores itself)."""
         from sklearn.ensemble import HistGradientBoostingClassifier
         from sklearn.isotonic import IsotonicRegression
@@ -417,10 +529,12 @@ class Composite:
         if len(seasons) < 2:
             raise ValueError("isotonic calibration needs at least two training seasons")
         oof = np.full(len(y), np.nan)
+        val = np.asarray(val, bool)
         for s in seasons:
-            held = (season == s).to_numpy()
-            m = HistGradientBoostingClassifier(**self._kw()).fit(x[~held], y[~held])
-            oof[held] = m.predict_proba(x[held])[:, 1]
+            fold = (season == s).to_numpy()        # the left-out season
+            m = self._fit_hgb(HistGradientBoostingClassifier(**self._kw()), x[~fold], y[~fold], f"oof_p_play.{s}",
+                              val[~fold])
+            oof[fold] = m.predict_proba(x[fold])[:, 1]
         return IsotonicRegression(y_min=0.0, y_max=1.0, out_of_bounds="clip").fit(oof, y.to_numpy())
 
     def _quantile_model(self, q: float):
@@ -428,26 +542,27 @@ class Composite:
 
         return HistGradientBoostingRegressor(loss="quantile", quantile=q, **self._kw())
 
-    def _oof(self, x: pd.DataFrame, y: pd.Series, season: pd.Series, make, what: str) -> np.ndarray:
-        """Leave-one-season-out predictions of the training rows by models from make(); n_iter_ into fit_info."""
+    def _oof(self, x: pd.DataFrame, y: pd.Series, season: pd.Series, make, what: str, val) -> np.ndarray:
+        """Leave-one-season-out predictions of the training rows by models from make(), early-stopped as every fit
+        (val: the early-stopping players' rows); n_iter_ into fit_info."""
         seasons = sorted(season.unique())
         if len(seasons) < 2:
             raise ValueError(f"{what} needs at least two training seasons")
         oof = np.full(len(y), np.nan)
+        val = np.asarray(val, bool)
         for s in seasons:
-            held = (season == s).to_numpy()
-            m = make().fit(x[~held], y[~held])
-            oof[held] = m.predict(x[held])
-            self.fit_info[f"n_iter.oof_{what}.{s}"] = m.n_iter_
+            fold = (season == s).to_numpy()        # the left-out season
+            m = self._fit_hgb(make(), x[~fold], y[~fold], f"oof_{what}.{s}", val[~fold])
+            oof[fold] = m.predict(x[fold])
         return oof
 
-    def _fit_residual(self, x: pd.DataFrame, y: pd.Series, season: pd.Series) -> dict:
+    def _fit_residual(self, x: pd.DataFrame, y: pd.Series, season: pd.Series, val) -> dict:
         """Residual quantiles of the minutes mean model: out-of-fold predictions (leave-one-season-out), cut into
         RESID_BINS bins by quantiles of the OOF prediction; per bin the MINUTES_Q quantiles of minutes - OOF. A bin
         with fewer than MIN_BIN_ROWS rows (ties can leave one empty) uses the pooled residual quantiles."""
         from sklearn.ensemble import HistGradientBoostingRegressor
 
-        oof = np.clip(self._oof(x, y, season, lambda: HistGradientBoostingRegressor(**self._kw()), "mean"),
+        oof = np.clip(self._oof(x, y, season, lambda: HistGradientBoostingRegressor(**self._kw()), "mean", val),
                       0.0, MAX_MINUTES)
         edges = np.unique(np.quantile(oof, np.linspace(0, 1, RESID_BINS + 1)[1:-1]))
         b = np.searchsorted(edges, oof, side="right")
@@ -459,7 +574,7 @@ class Composite:
         self.fit_info["oof_mae.mean"] = float(np.abs(resid).mean())
         return {"edges": edges, "table": table}
 
-    def _fit_cqr(self, x: pd.DataFrame, y: pd.Series, season: pd.Series) -> dict:
+    def _fit_cqr(self, x: pd.DataFrame, y: pd.Series, season: pd.Series, val) -> dict:
         """Conformalized quantile regression, one offset per tail: leave-one-season-out p10 / p90 predictions; lo is
         the (1 - 0.1) quantile of p10 - minutes, hi the (1 - 0.1) quantile of minutes - p90 (asymmetric CQR, so each
         tail targets its own share). p10 - lo and p90 + hi then have about 10% of OOF rows outside on each side."""
@@ -467,7 +582,7 @@ class Composite:
         out = {}
         for k, side in (("minutes_p10", "lo"), ("minutes_p90", "hi")):
             q = MINUTES_Q[k]
-            oof = self._oof(x, y, season, lambda: self._quantile_model(q), k)
+            oof = self._oof(x, y, season, lambda: self._quantile_model(q), k, val)
             tail = min(q, 1 - q)
             score = oof - yv if side == "lo" else yv - oof
             out[side] = float(np.quantile(score, 1 - tail))
@@ -523,8 +638,30 @@ class Composite:
                 "makes": ", ".join(f"{mk}: attempts x {'shrunk pct (feature table)' if m == 'shrunk' else
                                    'beta-binomial posterior mean (EB prior by position, drift)'}"
                                    for mk, m in self.make_methods().items()),
-                "prebinned": f"quantiles, {MAX_BINS} bins",
-                "early_stopping": str(self.hgb.get("early_stopping", "auto: on above 10k rows, random 10% of rows"))}
+                "prebinned": f"quantiles, {MAX_BINS} bins", **self.stopping_params()}
+
+    def stopping_params(self) -> dict:
+        """The early-stopping setting as logged, and (after fit) the iterations each HGB fit used."""
+        hp = {k: self.hgb.get(k, _hgb_default(k)) for k in ("max_iter", "n_iter_no_change", "tol", "scoring")}
+        vf = self.hgb.get("validation_fraction", _hgb_default("validation_fraction"))
+        out = {"early_stopping": {
+                   "grouped": f"on: validation = {ES_SHARE:g} of the training players' rows ({ES_GROUP}, drawn with "
+                              f"seed {self.seed}), left out of every HGB fit (binning and make% prior still see them)",
+                   "auto": f"sklearn auto: on above 10k rows, validation = random {vf:g} of rows",
+                   "off": "off: every model runs max_iter"}[self.stopping],
+               "es_validation_group": {"grouped": ES_GROUP, "auto": "row (random)", "off": "none"}[self.stopping],
+               **{f"es_{k}": v for k, v in hp.items()}}
+        if self.val_players is not None:
+            out["es_val_players"] = len(self.val_players)
+            out["es_val_players_sha"] = val_players_sha(self.val_players)
+        for kind in ("n_iter", "best_iter"):
+            got = {k[len(kind) + 1:]: v for k, v in self.fit_info.items() if k.startswith(f"{kind}.")}
+            if got:
+                out[kind] = ", ".join(f"{k} {v}" for k, v in got.items())
+        n_iter = {k[len("n_iter."):]: v for k, v in self.fit_info.items() if k.startswith("n_iter.")}
+        if n_iter:
+            out["n_iter_at_max"] = ",".join(k for k, v in n_iter.items() if v >= hp["max_iter"]) or "none"
+        return out
 
 
 # ---------------------------------------------------------------------------------------------- ablation
@@ -802,15 +939,32 @@ def minutes_diagnostics(out: dict, frames: dict, arms: dict) -> pd.DataFrame:
     return pd.DataFrame(rows)
 
 
+def with_stopping(arms: dict, stopping: str | None) -> dict:
+    """arms with Composite.stopping set in every arm's options (None: unchanged). An arm that sets its own stopping
+    to something else raises (the stopping study compares stopping modes, so it takes no override)."""
+    if stopping is None:
+        return arms
+    if stopping not in STOPPINGS:
+        raise ValueError(f"stopping must be one of {STOPPINGS}, not {stopping!r}")
+    out = {}
+    for name, (fname, drop, *opts) in arms.items():
+        o = dict(opts[0]) if opts else {}
+        if o.get("stopping", stopping) != stopping:
+            raise ValueError(f"arm {name!r} sets stopping={o['stopping']!r}; it can't be overridden with {stopping!r}")
+        out[name] = (fname, drop, {**o, "stopping": stopping})
+    return out
+
+
 def ablate(features_dir=F.OUT_DIR, boot: int = E.BOOT, log: bool = True, arms=None, comparisons=None,
-           save_dir=_STUDY_DEFAULT, study: str = "ablate") -> dict:
+           save_dir=_STUDY_DEFAULT, study: str = "ablate", stopping: str | None = None) -> dict:
     """Fit each arm, compare per the study's comparisons on the validation season, save, log. `study` names the
     STUDIES entry (reference build, arms, comparisons, run name); arms / comparisons / save_dir override it
-    (save_dir=None: don't save)."""
+    (save_dir=None: don't save). stopping sets Composite.stopping in every arm (with_stopping; None = each arm's own,
+    default "grouped"); "auto" reproduces the runs made through commit 74d95ab."""
     import time
 
     st = STUDIES[study]
-    arms = st["arms"] if arms is None else arms
+    arms = with_stopping(st["arms"] if arms is None else arms, stopping)
     comparisons = st["comparisons"] if comparisons is None else comparisons
     save_dir = st["save_dir"] if save_dir is _STUDY_DEFAULT else save_dir
     reference = st["reference"]
@@ -978,19 +1132,24 @@ def main(argv=None):
     helps = {"ablate": "feature/build comparisons with default HGB settings (v4 builds)",
              "calibrate": "P(plays) raw vs isotonic on the current build",
              "minutes": "minutes distribution: residual vs quantile HGB on the current build",
-             "makes": "make%: shrunk vs empirical-Bayes beta-binomial on the current build"}
+             "makes": "make%: shrunk vs empirical-Bayes beta-binomial on the current build",
+             "stopping": "early stopping: held-out players vs sklearn's random rows on the current build"}
     for name, h in helps.items():
         sp = sub.add_parser(name, help=h)
         sp.add_argument("--no-log", action="store_true", help="don't log to MLflow")
         sp.add_argument("--boot", type=int, default=E.BOOT, help="bootstrap resamples (dates x players)")
         sp.add_argument("--features-dir", type=Path, default=F.OUT_DIR)
+        if name != "stopping":
+            sp.add_argument("--stopping", choices=STOPPINGS, default=None,
+                            help="early stopping of every HGB fit (default: grouped); auto reproduces the runs made "
+                                 "through commit 74d95ab")
     sub.choices["makes"].add_argument("--loso", action="store_true",
                                       help="only the leave-one-season-out make%% check (no HGB, not logged)")
     a = p.parse_args(argv)
     if getattr(a, "loso", False):
         run_makes_loso(a.features_dir, boot=a.boot)
         return
-    ablate(a.features_dir, boot=a.boot, log=not a.no_log, study=a.cmd)
+    ablate(a.features_dir, boot=a.boot, log=not a.no_log, study=a.cmd, stopping=getattr(a, "stopping", None))
 
 
 if __name__ == "__main__":

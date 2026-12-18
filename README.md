@@ -307,7 +307,14 @@ python -m fbb.ml.models calibrate          # P(plays): raw vs isotonic (leave-on
 python -m fbb.ml.models minutes            # minutes distribution: residual vs quantile HGB vs quantile + CQR
 python -m fbb.ml.models makes              # make%: fixed shrink vs beta-binomial
 python -m fbb.ml.models makes --loso       # make%: leave-one-season-out check of the prior (no HGB, not logged, CSV in data/ml/makes/)
+python -m fbb.ml.models stopping           # early stopping: held-out players vs sklearn's random 10% of rows
 ```
+
+Every HGB fit early-stops on the same held-out players (`Composite(stopping="grouped")`, 10% of the training
+players, drawn with the seed). Their rows are left out of every HGB fit; the feature binning and the make% prior
+(not an HGB) still use them. sklearn's default holds out random rows, so a player's near-duplicate games land on both
+sides and the validation loss is optimistic. Each fit's `n_iter_`, best iteration and loss gap are logged, with a
+hash of the held-out player ids. `--stopping auto` (on every study but `stopping`) reproduces the earlier runs.
 
 `Composite(minutes_dist=...)` adds a minutes distribution as `minutes_p10` / `_p50` / `_p90` (the line still uses the
 mean): quantile-loss HGB, the same widened by conformalized quantile regression, or the mean plus leave-one-season-out

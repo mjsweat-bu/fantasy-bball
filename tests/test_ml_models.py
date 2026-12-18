@@ -112,16 +112,167 @@ def test_fit_reads_training_rows_only(df, fitted):
     pd.testing.assert_frame_equal(a.predict(x), b.predict(x))
 
 
+def _grouped(est, x, y, fit, val, w=None):
+    """By hand, what Composite does with stopping "grouped": fit on the `fit` rows, early-stop on the `val` rows."""
+    y = np.asarray(y)
+    return est.fit(x[fit], y[fit], sample_weight=None if w is None else w[fit],
+                   X_val=x[val], y_val=y[val], sample_weight_val=None if w is None else w[val])
+
+
 def test_fit_is_seeded(df):
-    """Early stopping holds out random rows (on by default above 10k rows): the seed fixes them."""
+    """Grouped early stopping holds out players drawn with the seed: the same seed gives the same players and fit."""
     x = df[df["split"] == "valid"]
-    hgb = {**SMALL, "early_stopping": True, "validation_fraction": 0.3}
-    a, _ = M.fit_arm(df, hgb=hgb)
-    b, _ = M.fit_arm(df, hgb=hgb)
+    a, _ = M.fit_arm(df, hgb=SMALL)
+    b, _ = M.fit_arm(df, hgb=SMALL)
+    assert a.stopping == "grouped"                                        # the default
+    np.testing.assert_array_equal(a.val_players, b.val_players)
     pd.testing.assert_frame_equal(a.predict(x), b.predict(x))
+    assert a.fit_info == b.fit_info
     train = df[df["split"] == "train"]
-    c = M.Composite(M.feature_list(), hgb=hgb, seed=1).fit(train)
+    c = M.Composite(M.feature_list(), hgb=SMALL, seed=1).fit(train)
+    assert set(a.val_players) != set(c.val_players)
     assert not np.allclose(a.predict(x)["pts"], c.predict(x)["pts"])
+
+
+def test_holdout_players():
+    p = np.repeat(np.arange(40) * 7, 5)                                  # 40 players, 5 rows each
+    h = M.holdout_players(p, seed=3)
+    assert len(h) == 4 and set(h) <= set(p) and (np.diff(h) > 0).all()
+    np.testing.assert_array_equal(h, M.holdout_players(p[::-1], seed=3))    # row order doesn't matter
+    assert not np.array_equal(h, M.holdout_players(p, seed=4))
+    assert len(M.holdout_players([1, 2], seed=0)) == 1                    # at least one, never all
+    with pytest.raises(ValueError, match="two players"):
+        M.holdout_players([5, 5, 5], seed=0)
+
+
+class _Spy:
+    """Records every HGB fit: estimator, fit rows, early-stopping rows, weights."""
+
+    def __init__(self, monkeypatch):
+        from sklearn.ensemble import HistGradientBoostingClassifier, HistGradientBoostingRegressor
+
+        self.calls = []
+        for cls in (HistGradientBoostingClassifier, HistGradientBoostingRegressor):
+            def spy(est, X, y, sample_weight=None, *, X_val=None, y_val=None, sample_weight_val=None,
+                    _orig=cls.fit):
+                self.calls.append({"est": est, "rows": X.index, "val_rows": None if X_val is None else X_val.index,
+                                   "w": sample_weight is not None, "w_val": sample_weight_val is not None})
+                return _orig(est, X, y, sample_weight, X_val=X_val, y_val=y_val, sample_weight_val=sample_weight_val)
+            monkeypatch.setattr(cls, "fit", spy)
+
+
+@pytest.mark.parametrize("opts, n_oof", [({"calibration": "isotonic", "minutes_dist": "quantile_cqr"}, 2 + 4),
+                                         ({"minutes_dist": "residual"}, 2)])
+def test_grouped_early_stopping_holds_out_whole_players(df, monkeypatch, opts, n_oof):
+    """Every HGB fit (P(plays), minutes, quantiles, rates, the leave-one-season-out fits) early-stops on the rows of
+    the held-out players only, and no HGB fits their rows: no player is on both sides."""
+    train = df[df["split"] == "train"]
+    spy = _Spy(monkeypatch)
+    model = M.Composite(M.feature_list(), hgb=SMALL, **opts).fit(train)
+    n_q = 3 if model.minutes_dist == "quantile_cqr" else 0
+    assert len(spy.calls) == 2 + n_q + n_oof + len(F.RATE_STATS)       # p_play, minutes, quantiles, OOF, rates
+    assert len(model.val_players) == round(M.ES_SHARE * train["nba_player_id"].nunique())
+    player = train["nba_player_id"]
+    for c in spy.calls:
+        assert c["est"].early_stopping is True and c["val_rows"] is not None
+        fit_p, val_p = set(player[c["rows"]]), set(player[c["val_rows"]])
+        assert not fit_p & val_p
+        assert val_p == set(model.val_players) and not fit_p & set(model.val_players)
+        assert c["w"] == c["w_val"] == (c["est"].loss == "poisson")     # rate models: minutes weights on both sides
+    n_iter = {k for k in model.fit_info if k.startswith("n_iter.")}
+    assert len(n_iter) == len(spy.calls)                                # one n_iter_ per fit
+    assert model.fit_info["stopping.val_players"] == len(model.val_players)
+
+
+def test_stopping_modes(df, monkeypatch):
+    train = df[df["split"] == "train"]
+    spy = _Spy(monkeypatch)
+    off = M.Composite(M.feature_list(), hgb=SMALL, stopping="off", minutes_dist="none").fit(train)
+    assert all(c["est"].early_stopping is False and c["val_rows"] is None for c in spy.calls)
+    assert off.val_players is None and all(v == SMALL["max_iter"] for k, v in off.fit_info.items()
+                                           if k.startswith("n_iter."))
+    assert off.params()["n_iter_at_max"] != "none" and off.params()["es_validation_group"] == "none"
+    spy.calls.clear()
+    auto = M.Composite(M.feature_list(), hgb={**SMALL, "validation_fraction": 0.2}, stopping="auto",
+                       minutes_dist="none").fit(train)
+    assert all(c["est"].early_stopping == "auto" and c["val_rows"] is None for c in spy.calls)
+    assert auto.params()["early_stopping"].startswith("sklearn auto") and "0.2" in auto.params()["early_stopping"]
+    for bad, match in [({"stopping": "early"}, "stopping must be"),
+                       ({"hgb": {"early_stopping": True}}, "Composite.stopping"),
+                       ({"hgb": {"validation_fraction": 0.2}}, "Composite.stopping")]:
+        with pytest.raises(ValueError, match=match):
+            M.Composite(M.feature_list(), **bad).fit(train)
+
+
+def test_early_stopping_stops_and_n_iter_is_recorded(df):
+    """With room to run, the held-out players stop the fits early; each fit's n_iter_ lands in fit_info and params."""
+    train = df[df["split"] == "train"]
+    hgb = {"max_iter": 300, "max_leaf_nodes": 7, "n_iter_no_change": 3}
+    model = M.Composite(M.feature_list(), hgb=hgb, minutes_dist="none").fit(train)
+    n_iter = {k[len("n_iter."):]: v for k, v in model.fit_info.items() if k.startswith("n_iter.")}
+    assert set(n_iter) == {"p_play", "minutes", *F.RATE_STATS}
+    assert n_iter["minutes"] == model.models["minutes"].n_iter_ < 300
+    assert all(v < 300 for v in n_iter.values())
+    p = model.params()
+    assert p["es_validation_group"] == "nba_player_id" and p["es_max_iter"] == 300 and p["es_n_iter_no_change"] == 3
+    assert p["early_stopping"].startswith("on: validation") and p["n_iter_at_max"] == "none"
+    assert f"minutes {n_iter['minutes']}" in p["n_iter"] and "p_play" in p["n_iter"]
+    # best iteration on the held-out players and the loss given back after it, per fit
+    m = model.models["minutes"]
+    best = model.fit_info["best_iter.minutes"]
+    assert best == int(np.argmax(m.validation_score_)) and 0 < best < n_iter["minutes"]
+    assert model.fit_info["loss_gap.minutes"] == pytest.approx(m.validation_score_[best] - m.validation_score_[-1])
+    assert all(model.fit_info[f"loss_gap.{k}"] >= 0 for k in n_iter)
+    assert all(model.fit_info[f"best_iter.{k}"] <= v for k, v in n_iter.items())
+    assert f"minutes {best}" in p["best_iter"]
+    assert p["es_val_players"] == len(model.val_players)
+    assert p["es_val_players_sha"] == M.val_players_sha(model.val_players)
+
+
+def test_val_players_sha():
+    a = M.val_players_sha(np.array([30, 4, 17]))
+    assert a == M.val_players_sha([4, 17, 30]) and len(a) == 64            # order doesn't matter
+    assert a != M.val_players_sha([4, 17, 31]) and a != M.val_players_sha([4, 17])
+
+
+def test_auto_stopping_is_plain_sklearn(df):
+    """stopping="auto" fits as before the grouped holdout (commit 74d95ab): every row, sklearn's own early stopping;
+    "off" logs no best iteration (no validation set) and no held-out players."""
+    from sklearn.ensemble import HistGradientBoostingRegressor
+
+    train = df[df["split"] == "train"]
+    model = M.Composite(M.feature_list(), hgb=SMALL, stopping="auto", minutes_dist="none").fit(train)
+    played = train[train["played"] == 1]
+    x = model.binner.transform(played[model.features])
+    want = HistGradientBoostingRegressor(random_state=M.SEED, **SMALL).fit(x, played["minutes"]).predict(x)
+    np.testing.assert_array_equal(model.models["minutes"].predict(x), want)
+    assert model.val_players is None and "es_val_players_sha" not in model.params()
+    assert not any(k.startswith("best_iter.") for k in model.fit_info)    # under 10k rows: auto doesn't stop
+
+
+def test_with_stopping():
+    arms = {"a": ("f.parquet", ()), "b": ("f.parquet", ("race",), {"minutes_dist": "none"})}
+    assert M.with_stopping(arms, None) is arms
+    got = M.with_stopping(arms, "auto")
+    assert got == {"a": ("f.parquet", (), {"stopping": "auto"}),
+                   "b": ("f.parquet", ("race",), {"minutes_dist": "none", "stopping": "auto"})}
+    for mode in M.STOPPINGS:                                              # the stopping study sets its own per arm
+        with pytest.raises(ValueError, match="can't be overridden"):
+            M.with_stopping(M.STOP_ARMS, mode)
+    with pytest.raises(ValueError, match="stopping must be"):
+        M.with_stopping(arms, "early")
+
+
+def test_main_passes_stopping(monkeypatch):
+    calls = []
+    monkeypatch.setattr(M, "ablate", lambda *a, **k: calls.append(k))
+    M.main(["calibrate", "--stopping", "auto", "--no-log"])
+    M.main(["minutes", "--no-log"])
+    M.main(["stopping", "--no-log"])
+    assert [c["stopping"] for c in calls] == ["auto", None, None]
+    assert [c["study"] for c in calls] == ["calibrate", "minutes", "stopping"]
+    with pytest.raises(SystemExit):                                       # the stopping study compares the modes
+        M.main(["stopping", "--stopping", "auto"])
 
 
 def test_binner_matches_hgb_bins_and_keeps_nan():
@@ -227,10 +378,12 @@ def test_isotonic_is_fit_on_out_of_fold_predictions(df, iso):
     pop = E.p_play_rows(tr)
     x = model.binner.transform(tr[model.features]).loc[pop, model.p_play_features]
     y, season = tr.loc[pop, "played"].astype(int), tr.loc[pop, "season"]
+    val = tr.loc[pop, "nba_player_id"].isin(model.val_players).to_numpy()
     oof = np.full(len(y), np.nan)
     for s in (2023, 2024):                                         # each season scored by a model fit on the other
         held = (season == s).to_numpy()
-        m = HistGradientBoostingClassifier(random_state=M.SEED, **SMALL).fit(x[~held], y[~held])
+        m = _grouped(HistGradientBoostingClassifier(random_state=M.SEED, early_stopping=True, **SMALL),
+                     x, y, ~held & ~val, ~held & val)
         oof[held] = m.predict_proba(x[held])[:, 1]
     grid = np.linspace(0, 1, 201)
     fitted_map = model.models["p_play_cal"].predict(grid)
@@ -290,10 +443,12 @@ def test_residual_quantiles_come_from_out_of_fold_residuals(df, mdist):
         pytest.skip("residual arm only")
     tr = df[(df["split"] == "train") & (df["played"] == 1)]
     x = model.binner.transform(tr[model.features])
+    val = tr["nba_player_id"].isin(model.val_players).to_numpy()
     oof = np.full(len(tr), np.nan)
     for s in (2023, 2024):
         held = (tr["season"] == s).to_numpy()
-        m = HistGradientBoostingRegressor(random_state=M.SEED, **SMALL).fit(x[~held], tr["minutes"][~held])
+        m = _grouped(HistGradientBoostingRegressor(random_state=M.SEED, early_stopping=True, **SMALL),
+                     x, tr["minutes"], ~held & ~val, ~held & val)
         oof[held] = np.clip(m.predict(x[held]), 0, M.MAX_MINUTES)
     r = model.models["minutes_resid"]
     b = np.searchsorted(r["edges"], oof, side="right")
@@ -354,7 +509,7 @@ def test_residual_bins_survive_ties_and_lookup_matches_fit():
     import unittest.mock as um
     oof = np.r_[np.zeros(300), np.linspace(1, 30, 700)]          # 30% tie at the minimum: bin 0 is empty
     with um.patch.object(M.Composite, "_oof", lambda self, *a, **k: oof.copy()):
-        r = m._fit_residual(x, y, season)
+        r = m._fit_residual(x, y, season, np.zeros(len(y), bool))
     assert np.isfinite(r["table"]).all()
     resid = y.to_numpy() - oof
     np.testing.assert_allclose(r["table"][0], np.quantile(resid, list(M.MINUTES_Q.values())))   # pooled fallback
@@ -377,12 +532,13 @@ def test_cqr_offsets_come_from_out_of_fold_tails(df, mdist):
     tr = df[(df["split"] == "train") & (df["played"] == 1)]
     x = model.binner.transform(tr[model.features])
     y = tr["minutes"].to_numpy()
+    val = tr["nba_player_id"].isin(model.val_players).to_numpy()
     want = {}
     for k, side in (("minutes_p10", "lo"), ("minutes_p90", "hi")):
         oof = np.full(len(tr), np.nan)
         for s in (2023, 2024):
             held = (tr["season"] == s).to_numpy()
-            m = model._quantile_model(M.MINUTES_Q[k]).fit(x[~held], y[~held])
+            m = _grouped(model._quantile_model(M.MINUTES_Q[k]), x, y, ~held & ~val, ~held & val)
             oof[held] = m.predict(x[held])
         want[side] = np.quantile(oof - y if side == "lo" else y - oof, 0.9)
     assert model.models["minutes_cqr"] == pytest.approx(want)
@@ -400,7 +556,8 @@ def test_minutes_study_end_to_end(tmp_path):
     d.to_parquet(tmp_path / M.CURRENT, index=False)
     import unittest.mock as um
     with um.patch.object(M, "fit_arm", lambda d, drop=(), hgb=None, **opts: _fit_small(d, drop, **opts)):
-        out = M.ablate(tmp_path, boot=20, log=False, study="minutes", save_dir=tmp_path / "out")
+        out = M.ablate(tmp_path, boot=20, log=False, study="minutes", save_dir=tmp_path / "out", stopping="auto")
+    assert {m.stopping for m in out["fitted"].values()} == {"auto"}          # --stopping reaches every arm
     assert out["decision"] in ("quantile", "residual", "neither")
     assert out["table"]["score"].abs().max() < 1e-12                  # only minutes differ between the arms
     assert set(out["minutes_diag"]["arm"]) == {"residual", "quantile", "quantile_cqr"}
@@ -590,6 +747,41 @@ def test_makes_study_end_to_end(tmp_path):
     (saved,) = (tmp_path / "out").iterdir()
     assert {"makes_diag.csv", "make_prior.csv", "decision.txt", "compare_makes_betabin.csv"} <= {
         f.name for f in saved.iterdir()}
+
+
+def test_stopping_study_logs_n_iter(tmp_path, monkeypatch):
+    """The stopping study end to end, logged to a local MLflow store: each arm's child run has the stopping params
+    and every fit's n_iter_ (a param summary and one fit.n_iter.* metric per fit)."""
+    mlflow = pytest.importorskip("mlflow")
+    import functools
+    import unittest.mock as um
+
+    from fbb.ml import tracking
+    monkeypatch.setattr(tracking, "LOCAL_DIR", tmp_path / "mlruns")
+    monkeypatch.setattr(tracking, "start_run", functools.partial(tracking.start_run, env={}))   # never the real store
+    d = make_features(seed=5)
+    d.to_parquet(tmp_path / M.CURRENT, index=False)
+    with um.patch.object(M, "fit_arm", lambda d, drop=(), hgb=None, **opts: _fit_small(d, drop, **opts)), \
+            um.patch.object(F, "load_player_seasons", lambda: PS.iloc[:0]), \
+            um.patch.object(M, "v0_bar_scored", lambda ref: M.fit_arm(ref, minutes_dist="none")[1]):
+        out = M.ablate(tmp_path, boot=20, log=True, study="stopping", save_dir=None)
+    assert out["fitted"]["auto"].stopping == "auto" and out["fitted"]["grouped_cqr"].stopping == "grouped"
+    runs = mlflow.search_runs(experiment_names=["projections"], output_format="list")
+    children = {r.data.tags["arm"]: r for r in runs if "arm" in r.data.tags}
+    assert set(children) == set(M.STOP_ARMS)
+    for arm, r in children.items():
+        model = out["fitted"][arm]
+        assert r.data.params["es_validation_group"] == ("row (random)" if arm == "auto" else "nba_player_id")
+        assert r.data.params["n_iter"] == model.params()["n_iter"]
+        if arm != "auto":
+            assert r.data.params["es_val_players_sha"] == M.val_players_sha(model.val_players)
+            assert r.data.params["best_iter"] == model.params()["best_iter"]
+            assert "fit.best_iter.p_play" in r.data.metrics and "fit.loss_gap.p_play" in r.data.metrics
+        fits = {k for k in model.fit_info if k.startswith("n_iter.")}
+        assert {f"fit.{k}" for k in fits} <= set(r.data.metrics) and "fit.n_iter.p_play" in r.data.metrics
+    assert "fit.n_iter.oof_minutes_p10.2023" in children["grouped_cqr"].data.metrics
+    parent = next(r for r in runs if "arm" not in r.data.tags)
+    assert "valid.headline.score_stopping_grouped" in parent.data.metrics
 
 
 def test_loso_folds():
