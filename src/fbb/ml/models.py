@@ -95,7 +95,7 @@ stopping (diagnosis only, the minutes rule is not re-run); per-fit n_iter_ is lo
 mostly noise. Result (MLflow run c290a0bf, 2026-12-18, from an uncommitted tree; the rule and the result landed in
 the same commit): kept by the correctness rule; no detectable difference (+0.12% [-0.16, +0.39]); up to +0.39% worse
 is not excluded. "auto" reproduced the earlier runs exactly; the quantile p10 model still stops at max_iter (100).
-Reproduced from the clean commit: run <pending>.
+Reproduced from the clean commit 77141b5: run 0dc6a1f4 (summary.csv identical to c290a0bf's; data/ml/stopping/20261218-114854).
 The record is MLflow run 19e70a6b (2026-12-17), on the v4 builds with the earlier availability rows (min_ewm >= 10
 only). The arms still read the v4 files, but a re-run uses the current evaluate.p_play_rows (param p_play_pop)
 and the current Composite defaults (betabin make%), so its numbers (fgm/ftm too) differ slightly from that record.
