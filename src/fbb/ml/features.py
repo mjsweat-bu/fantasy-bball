@@ -195,20 +195,24 @@ def load_player_seasons(path=AGES_CSV) -> pd.DataFrame:
 # ---------------------------------------------------------------------------------------------- building
 
 def build(pg: pd.DataFrame, player_seasons: pd.DataFrame, positions: pd.DataFrame | None = None,
-          conferences: dict[str, str] | None = None) -> pd.DataFrame:
+          conferences: dict[str, str] | None = None, rotation_min: float | None = None,
+          fresh_min: float | None = None) -> pd.DataFrame:
     """The feature table from box scores, the player-season file and positions (espn_player_id, position).
     Pure: no database, no network. Without positions, `position` is blank. `conferences` (team -> conference)
-    defaults to CONFERENCES."""
+    defaults to CONFERENCES. `rotation_min` (default ROTATION_MIN) is the rotation cutoff for stint extensions,
+    returns and teammates out; `fresh_min` (default: rotation_min) overrides it for teammates out only."""
+    rotation_min = ROTATION_MIN if rotation_min is None else rotation_min
+    fresh_min = rotation_min if fresh_min is None else fresh_min
     pg = pg.copy()
     pg["game_date"] = pd.to_datetime(pg["game_date"])
     pg["minutes"] = pd.to_numeric(pg["minutes"], errors="coerce").fillna(0.0)
     pg = pg.sort_values(["nba_player_id", "season", "game_date", "game_id"], kind="stable").reset_index(drop=True)
     tg = team_games(pg, conferences)
-    df = expected_games(pg, tg, stints(pg, tg))
+    df = expected_games(pg, tg, stints(pg, tg, rotation_min))
     df = add_team_totals(df, tg)
     df = add_player_history(df)
-    df = add_return(df)
-    df = add_team_context(df, tg)
+    df = add_return(df, rotation_min)
+    df = add_team_context(df, tg, fresh_min)
     df = add_prior_season(df, player_seasons, pg)
     df = add_position(df, positions)
     df["split"] = df["season"].map(SPLITS).fillna("live")
@@ -325,8 +329,9 @@ def _count_in_window(tg: pd.DataFrame, days: int) -> pd.Series:
     return out
 
 
-def stints(pg: pd.DataFrame, tg: pd.DataFrame) -> pd.DataFrame:
+def stints(pg: pd.DataFrame, tg: pd.DataFrame, rotation_min: float | None = None) -> pd.DataFrame:
     """One row per stint (consecutive appearances for one team) with the date range its rows cover."""
+    rotation_min = ROTATION_MIN if rotation_min is None else rotation_min
     keys = ["nba_player_id", "season"]
     a = pg[keys + ["team", "game_date", "minutes"]].copy()             # pg is sorted by player, season, date
     a["run"] = (a["team"] != a.groupby(keys, sort=False)["team"].shift(1)).astype(int).groupby(_by(a, keys)).cumsum()
@@ -340,7 +345,7 @@ def stints(pg: pd.DataFrame, tg: pd.DataFrame) -> pd.DataFrame:
     st["is_last"] = st["run"] == st.groupby(keys)["run"].transform("max")
     span = tg.groupby(["season", "team"])["game_date"].agg(team_first="min", team_last="max").reset_index()
     st = st.merge(span, on=["season", "team"], how="left")
-    rotation = st["tail_min"] >= ROTATION_MIN
+    rotation = st["tail_min"] >= rotation_min
     st["start"], st["end"] = st["first"], st["last"]
     st.loc[st["is_last"] & rotation, "end"] = st["team_last"]
     # head: ended last season with this team as a rotation player
@@ -348,7 +353,7 @@ def stints(pg: pd.DataFrame, tg: pd.DataFrame) -> pd.DataFrame:
         columns={"team": "prev_team", "tail_min": "prev_tail_min"})
     prev["season"] = prev["season"] + 1
     st = st.merge(prev, on=keys, how="left")
-    head = (st["run"] == 1) & (st["prev_team"] == st["team"]) & (st["prev_tail_min"] >= ROTATION_MIN)
+    head = (st["run"] == 1) & (st["prev_team"] == st["team"]) & (st["prev_tail_min"] >= rotation_min)
     st.loc[head, "start"] = st["team_first"]
     return st[keys + ["run", "team", "first", "last", "start", "end"]]
 
@@ -451,21 +456,22 @@ def add_player_history(df: pd.DataFrame) -> pd.DataFrame:
     return df
 
 
-def add_return(df: pd.DataFrame) -> pd.DataFrame:
+def add_return(df: pd.DataFrame, rotation_min: float | None = None) -> pd.DataFrame:
     """Games since he came back from his latest absence of RETURN_MIN_ABSENCE+ games, and its length.
 
-    Only for a rotation player going into the absence (min_ewm >= ROTATION_MIN). Known before tip-off:
+    Only for a rotation player going into the absence (min_ewm >= rotation_min, default ROTATION_MIN). Known before tip-off:
     while missed_streak is that long he is "still out or back tonight" (0, and the streak so far). Otherwise the count is carried from his last game played: the first game after such an
     absence counts 1, each later game played adds 1. Sitting a game or two afterwards doesn't reset it.
     Season-scoped, like missed_streak: a March injury isn't a return in October, and a player who joined a new
     team out injured has no missed games before his debut (only head-extended players do). Serving must count
     missed_streak over his team's games the same way.
     """
+    rotation_min = ROTATION_MIN if rotation_min is None else rotation_min
     keys = ["nba_player_id", "season"]
     # a rotation player going in (min_ewm is as of his last game played, so from before the absence):
     # runs of DNP-CDs for deep-bench players aren't injuries. Blank min_ewm = no game played yet this season;
     # that long an absence before a first game exists only for head-extended (last season's rotation) players.
-    rotation = (df["min_ewm"] >= ROTATION_MIN) | df["min_ewm"].isna()
+    rotation = (df["min_ewm"] >= rotation_min) | df["min_ewm"].isna()
     out = (df["missed_streak"] >= RETURN_MIN_ABSENCE) & rotation
     p = df[df["played"] == 1]
     starts = out[p.index]                                         # played rows that end an absence
@@ -498,8 +504,10 @@ def add_position(df: pd.DataFrame, positions: pd.DataFrame | None) -> pd.DataFra
     return df
 
 
-def add_team_context(df: pd.DataFrame, tg: pd.DataFrame) -> pd.DataFrame:
-    """Schedule, team and opponent features, and the rotation teammates who start sitting tonight."""
+def add_team_context(df: pd.DataFrame, tg: pd.DataFrame, fresh_min: float | None = None) -> pd.DataFrame:
+    """Schedule, team and opponent features, and the rotation teammates (min_ewm >= fresh_min, default
+    ROTATION_MIN) who start sitting tonight."""
+    fresh_min = ROTATION_MIN if fresh_min is None else fresh_min
     t = tg[["game_id", "team", "days_rest", "is_b2b", "team_games_last7", "team_game_no", "team_win_pct",
             "team_pace", "conf_rank", "playin_margin", "eliminated", "clinched_top6", "opp_pace", "opp_allowed_pts",
             "opp_allowed_reb", "opp_allowed_ast", "opp_allowed_fg3m", "opp_forced_tov", "opp_own_tov", "opp_own_fga"]]
@@ -507,7 +515,7 @@ def add_team_context(df: pd.DataFrame, tg: pd.DataFrame) -> pd.DataFrame:
     df["is_home"] = df["is_home"].astype(float)
 
     # rotation players sitting this game after playing recently, weighted by their minutes going in; minus himself
-    fresh = (df["played"] == 0) & (df["min_ewm"] >= ROTATION_MIN) & (df["missed_streak"] < FRESH_ABSENCE)
+    fresh = (df["played"] == 0) & (df["min_ewm"] >= fresh_min) & (df["missed_streak"] < FRESH_ABSENCE)
     own_min = df["min_ewm"].fillna(0) * fresh
     own_shots = df["_shots_ewm"].fillna(0) * fresh
     by = _by(df, ["game_id", "team"])
@@ -586,17 +594,30 @@ def file_sha256(path) -> str:
     return h.hexdigest()
 
 
-def log_to_mlflow(df: pd.DataFrame, path) -> str:
+def build_suffix(rotation_min: float, fresh_min: float) -> str:
+    """'' for the default build, else ' rot15' / ' fresh15' parts naming the cutoffs that differ."""
+    parts = []
+    if rotation_min != ROTATION_MIN:
+        parts.append(f"rot{rotation_min:g}")
+    if fresh_min != rotation_min:
+        parts.append(f"fresh{fresh_min:g}")
+    return "".join(f" {x}" for x in parts)
+
+
+def log_to_mlflow(df: pd.DataFrame, path, rotation_min: float | None = None, fresh_min: float | None = None) -> str:
     """One run in experiment `features`: the Parquet file and its hash, the catalog, blank rates, row counts."""
     import mlflow
     from fbb.ml import tracking
 
+    rotation_min = ROTATION_MIN if rotation_min is None else rotation_min
+    fresh_min = rotation_min if fresh_min is None else fresh_min
     cutoff = df["game_date"].max().date().isoformat()
-    with tracking.start_run("features", run_name=f"features v{FEATURE_VERSION}", data_cutoff=cutoff,
+    with tracking.start_run("features", run_name=f"features v{FEATURE_VERSION}{build_suffix(rotation_min, fresh_min)}",
+                            data_cutoff=cutoff,
                             feature_version=FEATURE_VERSION) as run:
         mlflow.log_params({"seasons": f"{df.season.min()}-{df.season.max()}", "ewm_halflife": EWM_HALFLIFE,
                            "fg_prior_attempts": FG_PRIOR_ATTEMPTS, "ft_prior_attempts": FT_PRIOR_ATTEMPTS,
-                           "rotation_min": ROTATION_MIN, "fresh_absence": FRESH_ABSENCE,
+                           "rotation_min": rotation_min, "fresh_min": fresh_min, "fresh_absence": FRESH_ABSENCE,
                            "return_min_absence": RETURN_MIN_ABSENCE, "return_window": RETURN_WINDOW,
                            "playin_spots": PLAYIN_SPOTS, "direct_spots": DIRECT_SPOTS, "season_games": SEASON_GAMES,
                            "n_features": len(FEATURE_COLUMNS), "splits": str(SPLITS),
@@ -615,17 +636,24 @@ def main(argv=None):
 
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     p.add_argument("--no-log", action="store_true", help="don't log the build to MLflow")
-    p.add_argument("--out", type=Path, default=OUT_DIR / f"features_v{FEATURE_VERSION}.parquet",
-                   help="Parquet file to write (default: data/ml/features_v<N>.parquet)")
+    p.add_argument("--rotation-min", type=float, default=ROTATION_MIN,
+                   help=f"rotation cutoff in recent minutes (default {ROTATION_MIN})")
+    p.add_argument("--fresh-min", type=float, default=None,
+                   help="cutoff for teammates out only (default: --rotation-min)")
+    p.add_argument("--out", type=Path, default=None,
+                   help="Parquet file to write (default: data/ml/features_v<N>[_rot<R>][_fresh<F>].parquet)")
     a = p.parse_args(argv)
-    df = build(load_player_games(), load_player_seasons(), load_positions())
+    fresh = a.rotation_min if a.fresh_min is None else a.fresh_min
+    a.out = a.out or OUT_DIR / f"features_v{FEATURE_VERSION}{build_suffix(a.rotation_min, fresh).replace(' ', '_')}.parquet"
+    df = build(load_player_games(), load_player_seasons(), load_positions(), rotation_min=a.rotation_min,
+               fresh_min=fresh)
     a.out.parent.mkdir(parents=True, exist_ok=True)
     df.to_parquet(a.out, index=False)
     print(f"{len(df):,} rows x {len(FEATURE_COLUMNS)} features -> {a.out}")
     for k, v in summary(df).items():
         print(f"  {k}: {v:,}")
     if not a.no_log:
-        print("MLflow run:", log_to_mlflow(df, a.out))
+        print("MLflow run:", log_to_mlflow(df, a.out, a.rotation_min, fresh))
 
 
 if __name__ == "__main__":
