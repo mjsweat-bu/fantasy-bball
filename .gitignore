@@ -5,6 +5,7 @@ data/*
 !data/nba_player_seasons.csv
 pgdata/
 mlruns/
+mlartifacts/
 *.pkl
 .ipynb_checkpoints/
 __pycache__/

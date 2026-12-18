@@ -64,3 +64,55 @@ payload -> 'settings' -> 'proTeams'                    array, one element per NB
   `jsonb_array_elements(payload #> '{settings,proTeams}')` → `jsonb_each(team -> 'proGamesByScoringPeriod')` → `jsonb_array_elements(each.value)`
 - ESPN team abbreviations differ from the NBA's for two teams (PHL/PHI, PHO/PHX).
   Use `core.nba_team_abbrev()` when joining to `core.player_games`.
+
+---
+
+## raw.espn_injury_daily
+
+**Grain:** one row per day (`snapshot_date`, US Eastern) per ESPN player in the player pool, rostered
+and free agents alike. Append-only history, written by `src/fbb/ingest_injuries.py`; never rebuilt.
+
+| Column | Type | Notes |
+|---|---|---|
+| `snapshot_date` | date | **PK.** Eastern date of the capture (ESPN's fantasy days are Eastern) |
+| `espn_player_id` | int | **PK.** Joins `core.players.player_id`, `core.player_days.player_id`, `ref.player_xwalk.espn_player_id` |
+| `season` | int | Season under way on `snapshot_date` (2026-27 → 2027) |
+| `captured_at` | timestamptz | When ESPN answered for the capture that fills the row (see Freshness); every column below except `first_*` is from it |
+| `player_name` | text | `player.fullName` |
+| `pro_team_id` / `pro_team` | int / text | `player.proTeamId` and its ESPN abbreviation (PHL / PHO; `FA` = no NBA team) |
+| `injury_status` | text | `player.injuryStatus`: ACTIVE, DAY_TO_DAY, OUT, SUSPENSION. **Null** = ESPN sent no tag (mostly deep free agents) |
+| `injured` | bool | `player.injured` (true for OUT, false for DAY_TO_DAY) |
+| `active` | bool | `player.active` |
+| `roster_status` | text | Pool entry `status`: ONTEAM, FREEAGENT, WAIVERS |
+| `on_team_id` | int | Fantasy team holding the player, 0 = none |
+| `percent_owned` / `percent_started` | numeric | `player.ownership`; null on `box_scores` rows |
+| `last_news_at` | timestamptz | `player.lastNewsDate` (epoch ms): ESPN's latest news item on him; null on `box_scores` rows |
+| `source` | text | `player_pool` (kona_player_info, the whole pool) or `box_scores` (backfill, rostered players only) |
+| `first_captured_at` / `first_injury_status` | timestamptz / text | Earliest capture that day and its tag |
+
+**Freshness**
+- Every `python -m fbb.refresh` / `python -m fbb.ingest` of the current season writes a snapshot from the
+  player pool it already fetches (no extra request), in the same transaction as `raw.espn_players`.
+  `--skip-load` writes none. `python -m fbb.ingest_injuries` saves only the snapshot (2 requests).
+- Several captures in a day merge into one row. A `player_pool` capture fills the row ahead of any
+  `box_scores` one, whatever their times (box-score player objects have no ownership or news fields);
+  among captures of the same source the latest wins. `first_*` keep the earliest capture of any source.
+  The rule doesn't depend on load order, so re-running a load or the backfill gives the same table;
+  `captured_at` can move back only when a pool capture replaces a later box-score one.
+- A day without a load has no rows. Nothing can recover a missed day: ESPN never returns past tags.
+- History starts 2026-11-12. `python -m fbb.ingest_injuries --backfill` rebuilt the days before the
+  table existed from player objects already stored in `raw.espn_players` and `raw.espn_scoring_periods`
+  (each load's tags are as of its `fetched_at`): 2026-11-12, 11-16 and 11-18 cover rostered players
+  only (~220-280); 2026-12-09 onward covers the whole pool (~1,100). The first backfill ran before the
+  pool-first rule, so on 2026-12-09 the 278 rostered players' rows came from `box_scores` (same tags,
+  null ownership / news fields) until a rerun of `--backfill` while `raw.espn_players` still holds that load. Past seasons have no history: they were all
+  loaded in Nov 2026, so their stored tags describe Nov 2026, and the backfill skips them.
+
+**Gotchas**
+- A tag is as of `captured_at`, not as of the day's games. A load after tip-off can show the result of
+  that night's game (hurt in the game → OUT). For "status before the game" compare `captured_at` (or
+  `first_captured_at`) with the tip-off time: `core.team_schedule` keeps only `game_date`; the time is
+  `game ->> 'date'` (epoch ms, UTC) in `raw.espn_pro_schedule`.
+- ESPN has no expected-return date on this payload (`injuryDetails` isn't sent by `kona_player_info`).
+- Statuses are ESPN's: a DAY_TO_DAY player often plays. Don't read DAY_TO_DAY as out.
+- `pro_team` uses ESPN abbreviations. Use `core.nba_team_abbrev()` before joining to `core.player_games`.

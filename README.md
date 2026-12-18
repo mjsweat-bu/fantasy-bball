@@ -41,6 +41,7 @@ python -m fbb.refresh --history     # first time: every season the league has ex
 python -m fbb.refresh               # daily: current season (new days + last 3 refetched)
 python -m fbb.refresh --skip-load   # rebuild tables only
 python -m fbb.validate              # data checks only (also run at the end of every refresh)
+python -m fbb.ingest_injuries       # only today's ESPN injury tags (refresh saves them too)
 ```
 
 Seasons are named by the year they end (2026-27 = **2027**). Full detail (daily box scores,
@@ -65,6 +66,16 @@ A full season is ~350 requests (one per day for box scores, one per day for tran
 | `core.player_stat_splits` | player × season × split (total, last 7/15/30, projected) |
 | `core.draft_picks` | pick: round, team, player, auction bid, keeper |
 | `core.transactions` / `core.transaction_items` | adds, drops, waivers (with FAAB bids), trades, lineup moves |
+
+### Injury tag history
+
+ESPN only returns today's injury tags, so every load of the current season saves them: one row per
+player in ESPN's pool (rostered and free agents) per day. Kept forever, never rebuilt. To save only the
+tags (2 requests): `python -m fbb.ingest_injuries`. Columns and gotchas: [docs/data_contracts.md](docs/data_contracts.md).
+
+| Table | Grain |
+|---|---|
+| `raw.espn_injury_daily` | **day × ESPN player** (Eastern date): injury tag, `injured`, NBA team, roster status, % owned, latest news time; `first_*` = earliest capture that day. History starts 2026-11-12 (rostered players only until 2026-12-09) |
 
 ### NBA game logs
 
@@ -200,6 +211,47 @@ and `--keep` protects players from being suggested as drops. The Claude Code ski
 
 Prints `NO_GAMES` when there are no NBA games today or no matchup this week. A scheduled cloud
 session runs it every morning (the environment must allow `lm-api-reads.fantasy.espn.com`).
+
+### Experiment tracking (MLflow): `src/fbb/ml/`
+
+Models are tracked with MLflow, hosted entirely on Neon: runs, metrics and the model registry live in a
+separate Postgres database (`mlflow`), and artifacts (models, plots, datasets) in a Neon Object Storage
+bucket through its S3 API. The settings are in `.env.example`; without them, runs stay local in `mlruns/`.
+
+```bash
+python -m fbb.ml.tracking --check   # log a run, a file and a model, read them back, register the model
+python -m fbb.ml.tracking --ui      # browse runs at http://127.0.0.1:5000 (Ctrl+C when done)
+```
+
+```python
+import mlflow
+from fbb.ml import tracking
+with tracking.start_run("projections", run_name="baseline", data_cutoff="2026-12-16"):
+    mlflow.log_metric("pts_deviance", 0.91)   # every run is tagged with git SHA, branch and data cutoff
+```
+
+There's no always-on tracking server: the client writes straight to Postgres and the bucket, so the Neon
+compute can scale to zero between runs.
+
+#### Training data: `python -m fbb.ml.features`
+
+One row per player x team game, built from `core.player_games` as known before tip-off: availability
+(missed-game streak, share of recent games played), minutes and per-36 rates over several windows, shrunk
+FG%/FT%, usage share and position, last season's line, schedule (rest, back-to-backs), opponent pace and
+allowed stats, games since returning from an absence (and how long it was), conference standings and the
+playoff race (play-in margin, eliminated, clinched), and rotation teammates sitting tonight. Every column, with the reason it's there, is in `FEATURES` in
+`src/fbb/ml/features.py`; labels are played, minutes and the box score.
+
+- Rows cover every game of a player's team during his stints with it, so games he sat are rows too. A rotation
+  player's last stint runs to the end of the season, so injuries he never returned from are included.
+- Splits by season: train 2022-2024, validate 2025, test 2026, later seasons live.
+- Output: `data/ml/features_v<N>.parquet` (git-ignored, about 25 s to build), logged as a run in the MLflow
+  experiment `features` with the file, its SHA-256, the feature catalog and blank rates. `--no-log` skips MLflow.
+- `tests/test_ml_features.py` guards against leakage: changing a game's box score, or dropping a player's later
+  games, must not move any feature for that game or earlier.
+- `python analysis/feature_report.py` writes feature diagnostics as JSON to `data/ml/feature_page/` (git-ignored):
+  each feature's spread and signal, opponent and schedule effects, a roster's games, and the rotation cutoff
+  rebuilt at several values. Needs the full `requirements.txt` (sklearn, pyarrow) and the database.
 
 ### Notebooks
 
