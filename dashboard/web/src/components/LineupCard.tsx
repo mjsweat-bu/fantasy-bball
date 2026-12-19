@@ -1,5 +1,5 @@
 import type { LineupResponse } from "../types";
-import { STATUS_SHORT, dayLabel, pct, pts, tipTime } from "../format";
+import { STATUS_SHORT, dayLabel, pct, projLabel, pts, tipTime } from "../format";
 
 function Tag({ kind }: { kind: "lock" | "tossup" }) {
   return kind === "lock" ? (
@@ -38,6 +38,18 @@ export function LineupCard({ data }: { data: LineupResponse }) {
           {data.sims.toLocaleString()} simulated weeks · {tipTime(data.generated_at)}
         </span>
       </div>
+      {data.proj_source && (
+        <p
+          className="small muted"
+          title={
+            data.blend_players?.length
+              ? `${data.proj_source.note}. No model line, blend used for: ${data.blend_players.join(", ")}`
+              : data.proj_source.note
+          }
+        >
+          {projLabel(data.proj_source)}
+        </p>
+      )}
 
       <div className="hero">
         <div>

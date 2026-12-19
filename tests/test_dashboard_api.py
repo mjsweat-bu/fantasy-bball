@@ -199,3 +199,63 @@ def test_site_leak_check_would_catch_a_plain_league_file():
     pattern = re.search(r"grep -l -E '([^']+)'", wf).group(1)
     plain = json.dumps(app.clean(t.ls.payload(t.seasons(), t.teams(), t.matchups(), t.cats(), t.bench(), 2026)))
     assert re.search(pattern, plain)
+
+
+def test_load_projections_model_blend_and_fallbacks():
+    import pandas as pd
+    from fbb.ml import projections as ml_proj
+
+    def missing_table(sql):
+        raise RuntimeError('relation "ml.player_projections" does not exist')   # what runs today
+    proj, src = app.load_projections("model", lambda: ml_proj.load(read=missing_table))
+    assert proj is None and src["used"] == "blend" and src["requested"] == "model"
+    assert "unavailable" in src["fallback"] and src["note"].startswith("blend (fallback: ")
+
+    def boom():
+        raise ConnectionError("second read failed")
+    assert app.load_projections("model", boom)[1]["fallback"].startswith("model projections unreadable")
+
+    rows = pd.DataFrame({"espn_player_id": [1], "game_date": ["2026-12-18"], "p_play": [0.9], "minutes": [30.0]})
+    served = ml_proj.Projections(rows, "3", pd.Timestamp("2026-12-18T10:00Z"))
+    proj, src = app.load_projections("model", lambda: (served, served.label))
+    assert proj is served and src["used"] == "model" and src["version"] == "3" and src["fallback"] is None
+    assert src["note"] == f"model {served.label}"
+
+    proj, src = app.load_projections("blend", lambda: pytest.fail("blend never reads the table"))
+    assert proj is None and src["used"] == "blend" and src["fallback"] is None
+    with pytest.raises(app.HTTPException):
+        app.load_projections("espn")
+
+
+def test_lineup_and_waivers_pass_projections_and_report_source(monkeypatch):
+    sys.path.insert(0, str(ROOT / "analysis"))
+    import daily_lineup
+    from fbb import espn_live
+    src = {"requested": "model", "used": "blend", "version": None, "fallback": "ml.player_projections unavailable",
+           "note": "blend (fallback: ml.player_projections unavailable)"}
+    seen = {}
+    monkeypatch.setattr(app, "league_teams", lambda: [{"team_id": 4}])
+    monkeypatch.setattr(app, "projections", lambda kind="model": (None, {**src, "requested": kind}))
+    monkeypatch.setattr(app, "lineup_payload", lambda R: {"date": R["date"]})
+
+    def fake_analyze(team, date, overrides, sims, proj, proj_note):
+        seen["lineup"] = (proj, proj_note)
+        return {"date": date, "blend_players": []}
+    monkeypatch.setattr(app.lineup, "analyze", fake_analyze)
+
+    def fake_build(live, team, week_no, avail, keep, proj, proj_note):
+        seen["waivers"] = (proj, proj_note)
+        return "md", {"win": 0.5, "pickups": []}
+    monkeypatch.setattr(daily_lineup, "build", fake_build)
+    monkeypatch.setattr(espn_live, "LiveLeague", lambda season: None)
+    app._cache.clear()
+
+    out = app.get_lineup(date="2026-12-18", sims=500, avail=None, team=4)
+    assert out["proj_source"]["fallback"] and out["blend_players"] == []
+    assert seen["lineup"] == (None, src["note"])
+    w = app.get_waivers(week=None, avail=None, keep=None, team=4)
+    assert w["proj_source"]["used"] == "blend" and seen["waivers"] == (None, src["note"])
+    assert app.get_lineup(date="2026-12-18", sims=500, avail=None, team=4, proj="blend")["proj_source"]["requested"] == "blend"
+    with pytest.raises(app.HTTPException):
+        app.get_lineup(date="2026-12-18", sims=500, avail=None, team=4, proj="espn")
+    app._cache.clear()

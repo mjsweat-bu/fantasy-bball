@@ -12,7 +12,9 @@ To save only the tags: python -m fbb.ingest_injuries (2 ESPN requests).
 Run from anywhere. Connects through fbb.db: DATABASE_URL (Neon) if set, otherwise the
 local Docker database. No psql or Docker CLI needed.
 Each build script runs in a transaction, so a failure leaves that table as it was.
-After the build, the data checks in fbb.validate run; a failed check exits with code 1.
+After the build, a current-season refresh serves the champion projection model (python -m fbb.ml.score:
+ml.player_projections; --skip-score skips it, and a failure there only warns). Then the data checks in
+fbb.validate run; a failed check exits with code 1.
 """
 import argparse, sys, time
 
@@ -42,6 +44,16 @@ def build():
         conn.close()
 
 
+def serve_projections():
+    """fbb.ml.score as of today. Never fails the refresh: the lineup tools fall back to their blend, and
+    fbb.validate warns when the table is stale."""
+    try:
+        from fbb.ml import score
+        score.main([])
+    except Exception as e:                      # noqa: BLE001 (no MLflow store, no model, ...)
+        print(f"--- WARN  projections not served: {type(e).__name__}: {str(e).strip()[:300]}")
+
+
 def summary():
     conn = get_conn()
     try:
@@ -65,6 +77,7 @@ if __name__ == "__main__":
     p.add_argument("--history", action="store_true", help="load every season of the league")
     p.add_argument("--full", action="store_true", help="refetch every day, not just new/recent")
     p.add_argument("--skip-load", action="store_true", help="rebuild only, no API calls")
+    p.add_argument("--skip-score", action="store_true", help="don't serve projections (fbb.ml.score)")
     a = p.parse_args()
 
     if not a.skip_load:
@@ -72,6 +85,8 @@ if __name__ == "__main__":
         ingest.main(argv + (["--full"] if a.full else []))
         ingest_nba.main([str(a.season)])   # NBA game logs; backfill with python -m fbb.ingest_nba 2022 2027
     build()
+    if not a.skip_score and not a.history and a.season == config.current_season():
+        serve_projections()
     summary()
     if not validate.run():
         sys.exit(1)

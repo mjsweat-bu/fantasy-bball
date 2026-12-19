@@ -5,15 +5,19 @@
     python analysis/lineup.py --team 4 --week               # a lineup for every remaining day of the week
     python analysis/lineup.py --team 4 --avail "Jalen Duren=0.5" --sims 20000
 
-Reads live from ESPN, not the database, because a lineup decision depends on today's rosters,
-injury tags and matchup score. Needs only .api.env.
+Reads rosters, injury tags and the matchup score live from ESPN. Player lines come from the served
+model projections (ml.player_projections, fbb.ml.score) by default; --proj blend uses ESPN's splits.
 
 Method:
-  1. Projection: each player's per-game line blends this season (weight = games played), the last
-     15 days (half weight) and ESPN's preseason projection (worth 8 games). Shooting is projected as
-     attempts and makes, so FG% and FT% come out of the simulated totals.
-  2. Availability: ACTIVE players play 95% of their team's games and DAY_TO_DAY players 60%.
-     OUT, suspended and IR-slot players don't play. Change this with --avail "Name=p".
+  1. Projection (--proj model, default): each player's line given he plays and his P(plays) for the
+     target day's game (else his next one) from ml.player_projections, mapped to ESPN ids through
+     ref.player_xwalk. When the table is missing or older than 36 hours, or a player has no rows,
+     the blend is used (with a warning): this season (weight = games played), the last 15 days (half
+     weight) and ESPN's preseason projection (worth 8 games). Shooting is projected as attempts and
+     makes, so FG% and FT% come out of the simulated totals.
+  2. Availability: OUT, suspended and IR-slot players don't play. With the model, ACTIVE players
+     play with the model's P(plays) and DAY_TO_DAY ones with the smaller of it and 60%; with the
+     blend, ACTIVE = 95% and DAY_TO_DAY = 60%. Change this with --avail "Name=p".
   3. Simulation: each simulated game multiplies the player's line by one random factor, which
      stands in for minutes, foul trouble and blowouts. Counting stats are then Poisson draws, and
      makes are binomial draws from the simulated attempts.
@@ -82,17 +86,36 @@ def projection(p, season):
     return np.clip(line, 0, None), gp
 
 
-def roster(team, season, overrides):
+MODEL_COLS = {'PTS': 'pts', 'REB': 'reb', 'AST': 'ast', 'STL': 'stl', 'BLK': 'blk', 'FG3M': 'fg3m', 'TOV': 'tov',
+              'FGM': 'fgm', 'FGA': 'fga', 'FTM': 'ftm', 'FTA': 'fta'}
+
+
+def model_line(row):
+    """A served projection row (fbb.ml.projections) as a LINE array, makes capped at attempts."""
+    line = np.array([float(row[MODEL_COLS[c]]) for c in LINE])
+    line[I['FGM']] = min(line[I['FGM']], line[I['FGA']]); line[I['FTM']] = min(line[I['FTM']], line[I['FTA']])
+    return np.clip(line, 0, None)
+
+
+def roster(team, season, overrides, proj=None, day=None):
+    """Players with a line. proj (fbb.ml.projections.Projections) gives the line and P(plays) of his game on
+    `day` (else his next); a player without rows gets the blend and source 'blend'."""
+    from fbb.ml.projections import combine_p_play
     rows = []
     for e in team['roster']['entries']:
         p = e['playerPoolEntry']['player']
         line, gp = projection(p, season)
         status = p.get('injuryStatus', 'ACTIVE')
         pp = 0.0 if e['lineupSlotId'] == IR_SLOT else P_PLAY.get(status, 0.0)
+        source = 'blend'
+        row = proj.get(p['id'], day) if proj is not None else None
+        if row is not None:
+            line, source = model_line(row), 'model'
+            if e['lineupSlotId'] != IR_SLOT: pp = combine_p_play(row['p_play'], status, P_PLAY, 0.0)
         pp = overrides.get(p['fullName'], pp)
         rows.append({'name': p['fullName'], 'pro': p['proTeamId'], 'status': status, 'slot': e['lineupSlotId'],
                      'elig': {SLOT_OF_ID[s] for s in p['eligibleSlots'] if s in SLOT_OF_ID}, 'p_play': pp,
-                     'line': line, 'gp': gp})
+                     'line': line, 'gp': gp, 'source': source})
     return [r for r in rows if r['line'] is not None]
 
 
@@ -174,13 +197,14 @@ class LineupError(Exception):
     """No decision to make for that day (no games, day already past, nobody left to start)."""
 
 
-def analyze(team, target_date=None, overrides=None, sims=10000, seed=7):
+def analyze(team, target_date=None, overrides=None, sims=10000, seed=7, proj=None, proj_note='blend (--proj blend)'):
     """Everything the report and the notebook need, as a dict.
-    target_date None: today if any of your players' games are still to start, else the next such day."""
+    target_date None: today if any of your players' games are still to start, else the next such day.
+    proj: served model projections (fbb.ml.projections.load()), or None for the blend."""
     if target_date is None:
         start = datetime.now(ET).date()
         for k in range(8):
-            try: return analyze(team, start + timedelta(days=k), overrides, sims, seed)
+            try: return analyze(team, start + timedelta(days=k), overrides, sims, seed, proj, proj_note)
             except LineupError: continue
         raise LineupError(f'no day in the next week where you have a player left to start')
     season = config.current_season()
@@ -228,11 +252,12 @@ def analyze(team, target_date=None, overrides=None, sims=10000, seed=7):
     sim_days = list(range(lo, hi + 1))
 
     teams = {t['id']: t for t in d['teams']}
-    mine, theirs = roster(teams[team], season, overrides), roster(teams[opp_id], season, overrides)
+    mine = roster(teams[team], season, overrides, proj, target_date)
+    theirs = roster(teams[opp_id], season, overrides, proj, target_date)
     unknown = [n for n in overrides if not any(p['name'] == n for p in mine + theirs)]
 
     # 9-cat value (z9 vs the top 156 rostered players) ranks players for the other days' lineups
-    allp = [p for t in d['teams'] for p in roster(t, season, {})]
+    allp = [p for t in d['teams'] for p in roster(t, season, {}, proj, target_date)]
     pool = pd.DataFrame([dict(zip(LINE, p['line'])) | {'GP': max(p['gp'], 1)} for p in allp])
     _, params = zscore_season(pool, 0, CATS)
     zline = lambda p: zrows(pd.Series(dict(zip(LINE, p['line']))), params, CATS)
@@ -298,6 +323,7 @@ def analyze(team, target_date=None, overrides=None, sims=10000, seed=7):
                 base_me=base_me, base_opp=base_opp, mine=mine, theirs=theirs, cands=C_, rest_me=rest_me,
                 tot_opp=tot_opp, tdraw=tdraw, plays=plays, evals=evals, best=best, compared=compared,
                 marginal=marginal, sims_for=sims_for, find=find, unknown=unknown, sims=S,
+                proj_note=proj_note, blend_players=[p['name'] for p in mine + theirs if p['source'] == 'blend'] if proj else [],
                 tied=tied, locks=locks, tossups=tossups)
 
 
@@ -326,6 +352,8 @@ def report(R):
     pct = lambda x: f'{100 * x:.1f}%'
     names, S, best = R['names'], R['sims'], R['best']
     for n in R['unknown']: print(f'warning: --avail name not on either roster: {n}')
+    print(f"projections: {R['proj_note']}")
+    if R['blend_players']: print(f"warning: no model projection, blend used for: {', '.join(R['blend_players'])}")
     print(f"{names[R['team']]} vs {names[R['opp_id']]}: matchup period {R['mp']}, days {R['lo']}-{R['hi']} "
           f"({R['sp_dates'][R['lo']]:%a %b %d} - {R['sp_dates'][R['hi']]:%a %b %d})")
     if R['live']:
@@ -373,14 +401,14 @@ def report(R):
     print('  toss-ups for the remaining spots: ' + (', '.join(C_[j]['name'] for j in sorted(R['tossups'])) or '-'))
 
 
-def plan_week(team, overrides=None, sims=10000, seed=7):
+def plan_week(team, overrides=None, sims=10000, seed=7, proj=None, proj_note='blend (--proj blend)'):
     """analyze() for the next day you can set and every later day of the same matchup week.
     Each day is optimized with the other days played by the best 9-cat lineup, from today's
     injury tags, so the later days are a plan: rerun each morning."""
-    first = analyze(team, None, overrides, sims, seed)
+    first = analyze(team, None, overrides, sims, seed, proj, proj_note)
     days = [first]
     for sp in range(first['target'] + 1, first['hi'] + 1):
-        try: days.append(analyze(team, first['sp_dates'][sp], overrides, sims, seed))
+        try: days.append(analyze(team, first['sp_dates'][sp], overrides, sims, seed, proj, proj_note))
         except LineupError: continue
     return days
 
@@ -402,6 +430,18 @@ def week_table(days):
     return pd.DataFrame(rows)
 
 
+def load_projections(kind, load=None):
+    """(Projections or None, note) for --proj; 'model' falls back to the blend with a warning on stderr."""
+    if kind == 'blend': return None, 'blend (--proj blend)'
+    if load is None:
+        from fbb.ml.projections import load
+    proj, note = load()
+    if proj is None:
+        print(f'warning: model projections not used ({note}); falling back to the blend', file=sys.stderr)
+        return None, f'blend (fallback: {note})'
+    return proj, f'model {note}'
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--team', type=int, required=True, help='your ESPN team_id')
@@ -410,11 +450,14 @@ def main(argv=None):
     ap.add_argument('--avail', action='append', default=[], help='"Name=0.5": chance a player plays each game')
     ap.add_argument('--sims', type=int, default=10000)
     ap.add_argument('--seed', type=int, default=7)
+    ap.add_argument('--proj', choices=['model', 'blend'], default='model',
+                    help='player lines: served model projections (default; falls back to the blend) or the ESPN blend')
     a = ap.parse_args(argv)
     overrides = {k.strip(): float(v) for k, v in (s.rsplit('=', 1) for s in a.avail)}
+    proj, note = load_projections(a.proj)
     try:
-        if not a.week: return report(analyze(a.team, a.date, overrides, a.sims, a.seed))
-        days = plan_week(a.team, overrides, a.sims, a.seed)
+        if not a.week: return report(analyze(a.team, a.date, overrides, a.sims, a.seed, proj, note))
+        days = plan_week(a.team, overrides, a.sims, a.seed, proj, note)
     except LineupError as e:
         sys.exit(str(e))
     report(days[0])

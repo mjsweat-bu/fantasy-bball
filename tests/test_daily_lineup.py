@@ -238,3 +238,47 @@ def test_week_flag_plans_even_without_games_today():
     md, reason = dl.build(FakeLive(games_today=False), team_id=4, week_no=2)
     assert md is not None, reason
     assert "## Rest of the week" in md
+
+
+# --- served model projections --------------------------------------------------------
+
+def fake_proj(ids, pts=25.0, p_play=0.7):
+    import datetime as dt
+
+    import pandas as pd
+
+    from fbb.ml.projections import Projections
+    line = {"pts": pts, "reb": 5.0, "ast": 4.0, "stl": 1.0, "blk": 1.0, "tov": 2.0, "fg3m": 2.0, "fgm": 9.0,
+            "fga": 18.0, "ftm": 4.0, "fta": 5.0}
+    rows = pd.DataFrame([{"espn_player_id": i, "game_date": dt.date(2099, 1, 1), "p_play": p_play, "minutes": 30.0,
+                          **line} for i in ids])
+    return Projections(rows, "3", pd.Timestamp("2026-12-18T10:00Z"))
+
+
+def test_apply_projections_sets_lines_and_p_play():
+    a, b = player(1, [0]), player(2, [0])
+    a.status = "DAY_TO_DAY"
+    missing = dl.apply_projections([a, b], fake_proj([1], p_play=0.9), None)
+    assert missing == ["P2"] and b.model_p_play is None and b.play_prob == 1.0
+    assert a.line[dl.PTS] == 25.0 and a.line[dl.TPM] == 2.0 and a.line[dl.TPA] == pytest.approx(2.8)   # 3PA: blend
+    assert a.play_prob == dl.PLAY_PROB["DAY_TO_DAY"]           # the tag caps the model's 0.9
+    a.status = "ACTIVE"
+    assert a.play_prob == 0.9
+    a.status = "OUT"
+    assert a.play_prob == 0.0
+
+
+def test_report_with_model_projections_and_fallback_names():
+    ids = [100 + i for i in range(7)] + [200 + i for i in range(8)]       # Mine Hurt (107) has no rows
+    md, summary = dl.build(FakeLive(), team_id=4, proj=fake_proj(ids), proj_note="model fbb-projection v3")
+    assert md is not None, summary
+    assert summary["projections"] == "model fbb-projection v3" and summary["blend_players"] == ["Mine Hurt"]
+    assert "_Projections: model fbb-projection v3; blend for Mine Hurt._" in md
+    _, blend = dl.build(FakeLive(), team_id=4)
+    assert blend["projections"] == "blend" and blend["blend_players"] == []
+
+
+def test_load_projections_falls_back_with_a_warning(capsys):
+    assert dl.load_projections("blend") == (None, "blend (--proj blend)")
+    p, note = dl.load_projections("model", load=lambda: (None, "ml.player_projections unavailable (OperationalError)"))
+    assert p is None and note.startswith("blend (fallback") and "falling back" in capsys.readouterr().err

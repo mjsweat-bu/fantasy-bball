@@ -20,6 +20,7 @@ class Check:
     name: str
     sql: str                 # returns offending rows; zero rows = pass
     severity: str = "error"  # "error" fails the run, "warn" only reports
+    requires: str = ""       # a table that may not exist yet: missing (to_regclass) = this check's severity
 
 
 CHECKS = [
@@ -226,6 +227,23 @@ CHECKS = [
         FROM raw.espn_injury_daily
         WHERE injury_status NOT IN ('ACTIVE', 'DAY_TO_DAY', 'OUT', 'SUSPENSION')
         GROUP BY injury_status""", severity="warn"),
+
+    # ---- ml.player_projections: served by fbb.ml.score after each refresh (warn: a refresh still succeeds) ----
+    Check("ml.player_projections", "scored within the last 36 hours while NBA games are scheduled", """
+        SELECT max(scored_at) AS last_scored FROM ml.player_projections
+        HAVING coalesce(max(scored_at), '-infinity') < now() - interval '36 hours'
+           AND EXISTS (SELECT 1 FROM core.team_schedule
+                       WHERE game_date BETWEEN current_date AND current_date + 7)""", severity="warn",
+          requires="ml.player_projections"),
+
+    Check("ml.player_projections", "every team playing today has projections for today", """
+        SELECT DISTINCT core.nba_team_abbrev(s.team) AS team, s.game_date
+        FROM core.team_schedule s
+        WHERE s.game_date = (now() AT TIME ZONE 'America/New_York')::date
+          AND NOT EXISTS (SELECT 1 FROM ml.player_projections p
+                          WHERE p.game_date = s.game_date AND p.team = core.nba_team_abbrev(s.team)
+                            AND p.model_version <> 'v0')""", severity="warn",
+          requires="ml.player_projections"),
 ]
 
 SHOW_ROWS = 5
@@ -245,6 +263,13 @@ def run(only=None):
             if c.table != table:
                 table = c.table
                 print(f"\n{table}")
+            if c.requires:
+                cur.execute("SELECT to_regclass(%s)", (c.requires,))
+                if cur.fetchone()[0] is None:
+                    label = "FAIL" if c.severity == "error" else "warn"
+                    errors += c.severity == "error"
+                    print(f"  {label}  {c.name}  ({c.requires} does not exist)")
+                    continue
             cur.execute(f"SELECT * FROM ({c.sql}) bad LIMIT {SHOW_ROWS + 1}")
             bad = cur.fetchall()
             if not bad:

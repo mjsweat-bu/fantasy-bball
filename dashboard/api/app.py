@@ -8,6 +8,9 @@ Endpoints (JSON; all GET but the two POSTs at the end). Every GET but /api/teams
     /api/teams                                             the league's teams this season
     /api/lineup?date=YYYY-MM-DD&sims=4000&avail=Name=0.5   analysis/lineup.py analyze() for one day
     /api/waivers?week=9&avail=...&keep=Name                analysis/daily_lineup.py build(): pickups
+        both take &proj=model|blend (default model): player lines from the served ML projections
+        (ml.player_projections via src/fbb/ml/projections.py), falling back to the ESPN blend when the
+        table is missing, empty or stale; the payload's proj_source says which was used and why
     /api/schedule                                          sql/analysis/dashboard_schedule.sql
     /api/form                                              sql/analysis/dashboard_form.sql
     /api/zscores                                           the z-score pool for team fit (league-wide)
@@ -139,6 +142,51 @@ def cats9(v):
 
 
 # ---------------------------------------------------------------- start/sit
+PROJ_KINDS = ("model", "blend")
+
+
+def load_projections(kind="model", load=None):
+    """(Projections or None, proj_source) for ?proj=. 'model' reads ml.player_projections through
+    fbb.ml.projections.load() and falls back to the blend when it's missing, empty, stale or unreadable.
+    proj_source: {requested, used, version, fallback (reason or None), note (the tools' proj_note)}."""
+    if kind not in PROJ_KINDS:
+        raise HTTPException(400, f"proj must be one of {PROJ_KINDS}, got {kind!r}")
+    src = {"requested": kind, "used": "blend", "version": None, "fallback": None, "note": "blend (?proj=blend)"}
+    if kind == "blend":
+        return None, src
+    if load is None:
+        from fbb.ml.projections import load
+    try:
+        proj, note = load()
+    except Exception as e:                       # load() guards its first read only
+        proj, note = None, f"model projections unreadable ({type(e).__name__})"
+    if proj is None:
+        return None, {**src, "fallback": note, "note": f"blend (fallback: {note})"}
+    return proj, {**src, "used": "model", "version": str(proj.version), "note": f"model {note}"}
+
+
+_proj_cache, _proj_lock = {}, threading.Lock()
+
+
+def projections(kind="model"):
+    """load_projections(kind), shared by requests for CACHE_SECONDS. Its own lock, not memo's: a slow DB read
+    (Neon waking up) must not stall the other memo users (the trade Model, League)."""
+    with _proj_lock:
+        hit = _proj_cache.get(kind)
+        if hit and time.time() - hit[0] < CACHE_SECONDS:
+            return hit[1]
+        value = load_projections(kind)
+        _proj_cache[kind] = (time.time(), value)
+        return value
+
+
+def lineup_result(team, date, overrides, sims, kind="model"):
+    """The /api/lineup payload (also used by the static export)."""
+    proj, src = projections(kind)
+    R = lineup.analyze(team, date, overrides, sims=sims, proj=proj, proj_note=src["note"])
+    return {**lineup_payload(R), "proj_source": src, "blend_players": R.get("blend_players", [])}
+
+
 def lineup_payload(R):
     C, best = R["cands"], R["best"]
     target = R["target"]
@@ -219,14 +267,16 @@ def get_teams():
 
 @app.get("/api/lineup")
 def get_lineup(date: str | None = None, sims: Annotated[int, Query(ge=500, le=20000)] = 4000,
-               avail: Annotated[list[str] | None, Query()] = None, team: int = TEAM_ID):
+               avail: Annotated[list[str] | None, Query()] = None, team: int = TEAM_ID, proj: str = "model"):
     check_team(team)
     overrides = parse_avail(avail)
-    key = ("lineup", team, date, sims, tuple(sorted(overrides.items())))
+    if proj not in PROJ_KINDS:
+        raise HTTPException(400, f"proj must be one of {PROJ_KINDS}, got {proj!r}")
+    key = ("lineup", team, date, sims, tuple(sorted(overrides.items())), proj)
 
     def run():
         try:
-            return lineup_payload(lineup.analyze(team, date, overrides, sims=sims))
+            return lineup_result(team, date, overrides, sims, proj)
         except lineup.LineupError as e:
             raise HTTPException(409, str(e))
     return cached(key, run)
@@ -235,19 +285,22 @@ def get_lineup(date: str | None = None, sims: Annotated[int, Query(ge=500, le=20
 # ---------------------------------------------------------------- waiver wire
 @app.get("/api/waivers")
 def get_waivers(week: int | None = None, avail: Annotated[list[str] | None, Query()] = None,
-                keep: Annotated[list[str] | None, Query()] = None, team: int = TEAM_ID):
+                keep: Annotated[list[str] | None, Query()] = None, team: int = TEAM_ID, proj: str = "model"):
     import daily_lineup                                   # analysis/daily_lineup.py
     from fbb.espn_live import LiveLeague
     check_team(team)
     overrides = parse_avail(avail)
-    key = ("waivers", team, week, tuple(sorted(overrides.items())), tuple(sorted(keep or [])))
+    if proj not in PROJ_KINDS:
+        raise HTTPException(400, f"proj must be one of {PROJ_KINDS}, got {proj!r}")
+    key = ("waivers", team, week, tuple(sorted(overrides.items())), tuple(sorted(keep or [])), proj)
 
     def run():
+        model, src = projections(proj)
         md, summary = daily_lineup.build(LiveLeague(season=SEASON), team, week_no=week,
-                                         avail=overrides, keep=keep or [])
+                                         avail=overrides, keep=keep or [], proj=model, proj_note=src["note"])
         if md is None:
-            return {"reason": summary, "pickups": []}
-        return clean({**summary, "markdown": md})
+            return {"reason": summary, "pickups": [], "proj_source": src}
+        return clean({**summary, "markdown": md, "proj_source": src})
     return cached(key, run)
 
 
@@ -471,6 +524,8 @@ def refresh_cache():
         _cache.clear()
     with _memo_lock:
         _memo.clear()
+    with _proj_lock:
+        _proj_cache.clear()
     _teams["rows"] = None
     return {"ok": True}
 

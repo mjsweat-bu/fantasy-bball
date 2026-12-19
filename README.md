@@ -88,6 +88,7 @@ game type. Backfill with `python -m fbb.ingest_nba 2022 2027`; `fbb.refresh` kee
 | `core.team_schedule` | NBA team × game: opponent, home/away, fantasy week, previous game, `days_since_last_game`, `is_back_to_back` (every game appears twice, once per side) |
 | `ref.player_xwalk` | NBA player id ↔ ESPN player id, with `match_method` (manual / name / name_team) |
 | `ref.player_xwalk_manual` | your hand fixes, kept across rebuilds |
+| `ml.player_projections` | **NBA player × game date × model version** (`'3'`, ... = the fbb-projection version that was `@champion`; `'v0'` = the v0 bar on the same rows): P(plays), line given he plays, minutes quantiles, `asof_date`, `scored_at`. Written by `python -m fbb.ml.score` (not rebuilt); each run replaces the rows dated from its as-of day on |
 | `core.xwalk_unmatched` | NBA players with no ESPN match, most minutes first |
 
 To fix an unmatched player: `INSERT INTO ref.player_xwalk_manual VALUES (<nba id>, <espn id>, 'note');`
@@ -119,7 +120,12 @@ Picks the lineup for one day that gives the best chance to win the current week'
 python analysis/lineup.py --team 4                          # today until your last tip-off, then tomorrow
 python analysis/lineup.py --team 4 --week                   # plus a lineup for every remaining day of the week
 python analysis/lineup.py --team 4 --date 2026-11-18 --avail "Andrew Nembhard=0.3"
+python analysis/lineup.py --team 4 --proj blend             # ESPN blend instead of the model projections
 ```
+
+Player lines and P(plays) come from `ml.player_projections` (`--proj model`, the default; the served
+`fbb-projection@champion`). When the table is missing or older than 36 hours, or a player has no rows, the ESPN
+blend is used with a warning. Injury tags still apply: OUT / IR = 0, day-to-day caps the model's P(plays) at 60%.
 
 Lineups lock per game, so today's games that haven't tipped off are still simulated and can be chosen.
 In `--week` mode, each later day is optimized with the other days at the best 9-cat lineup, using
@@ -178,8 +184,9 @@ so they count every game loaded by the last `python -m fbb.refresh`; the cache o
 ### Daily lineup report: `analysis/daily_lineup.py`
 
 Who to start today to win this week's matchup, and which free agents would help more than someone
-on the roster. Reads ESPN live (`fbb.espn_live`), not the database, because lineups, injury tags,
-the week's category totals and the free-agent pool change during the day.
+on the roster. Reads ESPN live (`fbb.espn_live`) for lineups, injury tags, the week's category totals
+and the free-agent pool, which change during the day. Player lines come from `ml.player_projections`
+(`--proj model`, default; `--proj blend` or a missing/stale table uses the ESPN blend, with a warning).
 
 ```bash
 python analysis/daily_lineup.py --team 4              # Markdown report on stdout
@@ -400,6 +407,26 @@ Both refuse to run unless the checkout is clean (no tracked change anywhere, no 
 `tests/`, `sql/` or `analysis/`), the model version was logged from the current commit (its
 `git_sha` tag equals HEAD, from a clean tree) on the current feature version (v7), and no finished run of that version exists yet; a crashed run can be
 rerun. Tests: `tests/test_ml_backtest.py`, `tests/test_ml_pyfunc.py`.
+
+#### Serving the champion: `python -m fbb.ml.score`
+
+```bash
+python -m fbb.ml.score                 # as of today: 21 days of games -> ml.player_projections
+python -m fbb.ml.score --dry-run       # the same rows to data/ml/projections/, no database write
+python -m fbb.ml.score --compare       # served projections vs actuals on finished dates, model vs v0 (MLflow)
+```
+
+`python -m fbb.refresh` runs it after the build for the current season (owner role; `--skip-score` skips it; a
+failure only warns, and `fbb.validate` warns when the table is older than 36 hours or misses a team playing
+today). Rows are built as of the morning of the as-of day with the backtest's builder: box scores before that day,
+then one row per player × scheduled game (`core.team_schedule`) with that game's schedule and opponent. It loads
+`models:/fbb-projection@champion`, refuses a champion whose `feature_version` tag differs from the code's, predicts
+through the pyfunc guard, and writes the v0 bar's projections for the same rows (`model_version = 'v0'`), so the
+live comparison is a query. `--compare` scores both against `core.player_games` (P(plays) log loss / Brier,
+minutes MAE, Poisson deviance per stat) and logs a run in `backtests` (tag `kind=live`).
+A write as of a day before today (ET) or before the table's newest `asof_date` is refused (served history stays as served); if the v0 bar can't be built (no local feature table), only the champion's rows are written.
+Known gaps: `--days` beyond the published schedule just yields fewer dates, and a player traded since his last game is projected on his old team until he plays for the new one (the team comes from his last box score).
+Tests: `tests/test_ml_score.py`, `tests/test_lineup.py`, `tests/test_daily_lineup.py`.
 
 ### Notebooks
 
