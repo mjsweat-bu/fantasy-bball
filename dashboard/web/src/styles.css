@@ -439,3 +439,12 @@ tr.is-me > .lg-sticky { background: linear-gradient(var(--you-wash), var(--you-w
 .lg-rec-score { font-weight: 700; text-align: right; }
 .lg-rec-body { min-width: 0; }
 @media (max-width: 520px) { .lg-hide-sm { display: none; } }
+
+/* Model health (?view=model) */
+.mh-tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; }
+.mh-tile { background: var(--surface-2); border-radius: 8px; padding: 10px 12px; }
+.mh-value { font-size: 24px; font-weight: 650; text-align: left; margin: 2px 0; }
+.mh-details { margin-top: 12px; }
+.mh-details summary { cursor: pointer; color: var(--ink-2); margin-bottom: 6px; }
+.mh-flag { border-left: 4px solid var(--warning); }
+.mh-rule { margin: 0; }

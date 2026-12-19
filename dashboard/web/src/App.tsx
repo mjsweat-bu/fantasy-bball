@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  ApiError, formUrl, getJSON, leagueUrl, lineupUrl, playerMapUrl, postApi, scheduleUrl, setTeamInUrl, setTradeInUrl, setViewInUrl, teamFromUrl,
+  ApiError, formUrl, getJSON, leagueUrl, lineupUrl, modelHealthUrl, playerMapUrl, postApi, scheduleUrl, setTeamInUrl, setTradeInUrl, setViewInUrl, teamFromUrl,
   tradeFromUrl, tradeValuesUrl, viewFromUrl, waiversUrl, type TradeState, type View,
 } from "./api";
 import { Login } from "./components/Login";
@@ -9,7 +9,7 @@ import { STATIC } from "./staticData";
 interface StaticMeta { generated_at: string; sims: number; days: string[]; weeks: number[] }
 const fmtUpdated = (iso: string) =>
   new Date(iso).toLocaleString(undefined, { weekday: "short", month: "numeric", day: "numeric", hour: "numeric", minute: "2-digit" });
-import type { Day, FormRow, LeagueResponse, LineupResponse, PlayerMapResponse, ScheduleRow, TeamsResponse, TradeValuesResponse, WaiverResponse } from "./types";
+import type { Day, FormRow, LeagueResponse, LineupResponse, ModelHealthResponse, PlayerMapResponse, ScheduleRow, TeamsResponse, TradeValuesResponse, WaiverResponse } from "./types";
 import { dayLabel, monthDay, weekday } from "./format";
 import { LineupCard } from "./components/LineupCard";
 import { CategoryOdds } from "./components/CategoryOdds";
@@ -23,6 +23,7 @@ import { TeamFit } from "./components/TeamFit";
 import { PlayerMap } from "./components/PlayerMap";
 import { Trade } from "./components/Trade";
 import { League } from "./components/League";
+import { ModelHealth } from "./components/ModelHealth";
 import { MY_BUILD, replacement, type ZScores } from "./zfit";
 import { CATS, type Cat } from "./types";
 
@@ -82,6 +83,9 @@ export default function App() {
   // the league page (?view=league): one league-wide payload, loaded the first time the tab opens
   const [leagueData, setLeagueData] = useState<LeagueResponse | null>(null);
   const [leagueError, setLeagueError] = useState<string | null>(null);
+  // the model health page (?view=model): one league-wide payload, loaded the first time the tab opens
+  const [healthData, setHealthData] = useState<ModelHealthResponse | null>(null);
+  const [healthError, setHealthError] = useState<string | null>(null);
 
   const [teams, setTeams] = useState<TeamsResponse | null>(null);
   const [team, setTeam] = useState<number | null>(null);
@@ -239,6 +243,15 @@ export default function App() {
     if (view === "league" && !leagueData && !leagueError) loadLeague();
   }, [view, leagueData, leagueError, loadLeague]);
 
+  const loadHealth = useCallback(() => {
+    if (team == null) return;
+    setHealthError(null);
+    getJSON<ModelHealthResponse>(modelHealthUrl(team)).then(setHealthData).catch((e) => setHealthError(errText(e)));
+  }, [team]);
+  useEffect(() => {
+    if (view === "model" && !healthData && !healthError) loadHealth();
+  }, [view, healthData, healthError, loadHealth]);
+
   const wKey = `${team}:${week}`;
   const loadWaivers = () => {
     if (team == null) return;
@@ -261,6 +274,8 @@ export default function App() {
     setTradeError(null);
     setLeagueData(null);
     setLeagueError(null);
+    setHealthData(null);
+    setHealthError(null);
     setApplied((a) => ({ ...a }));          // re-runs the simulation
   };
 
@@ -280,7 +295,7 @@ export default function App() {
   return (
     <div className="page">
       <nav className="tabs" aria-label="Pages">
-        {([["start", "Start/sit"], ["map", "Player map"], ["trade", "Trade"], ["league", "League"]] as const).map(([k, label]) => (
+        {([["start", "Start/sit"], ["map", "Player map"], ["trade", "Trade"], ["league", "League"], ["model", "Model health"]] as const).map(([k, label]) => (
           <button key={k} className={k === view ? "on" : ""} aria-current={k === view ? "page" : undefined} onClick={() => setView(k)}>
             {label}
           </button>
@@ -288,7 +303,7 @@ export default function App() {
       </nav>
       <header className="top">
         <div>
-          <h1>{view === "map" ? "Player map" : view === "trade" ? "Trade" : view === "league" ? "League" : "Start / Sit"}</h1>
+          <h1>{view === "map" ? "Player map" : view === "trade" ? "Trade" : view === "league" ? "League" : view === "model" ? "Model health" : "Start / Sit"}</h1>
           {teams && team != null && (
             <label className="team-pick">
               <span className="muted small">Team</span>
@@ -308,6 +323,8 @@ export default function App() {
               "What a trade does to your categories, your dynasty value, and whether they'd take it"
             ) : view === "league" ? (
               "State of the league: this week's matchups, standings and luck, all-time records, head-to-head"
+            ) : view === "model" ? (
+              "Is the live projection model still beating the v0 baseline? Week by week on finished games"
             ) : m ? (
               <>
                 {m.me} vs <strong>{m.opp}</strong> · week {m.period}, {dayLabel(m.first_day)} – {dayLabel(m.last_day)}
@@ -397,6 +414,23 @@ export default function App() {
             </section>
           )}
           {leagueData && team != null && <League data={leagueData} team={team} />}
+        </main>
+      )}
+
+      {view === "model" && (
+        <main className="grid">
+          {healthError && (
+            <section className="card span-2 error">
+              Couldn't load model health: {healthError} <button type="button" onClick={loadHealth}>Try again</button>
+            </section>
+          )}
+          {!healthError && !healthData && (
+            <section className="card span-2 loading" aria-live="polite">
+              <div className="spinner" aria-hidden />
+              <strong>Scoring the served projections…</strong>
+            </section>
+          )}
+          {healthData && <ModelHealth data={healthData} />}
         </main>
       )}
 

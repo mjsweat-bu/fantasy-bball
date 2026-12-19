@@ -380,3 +380,32 @@ export interface LeagueResponse {
   records: LeagueRecords;
   bench: { managers: BenchManager[]; weeks: BenchWeek[] };
 }
+
+// ---- Model health (/api/model-health, analysis/model_health.py)
+/** compare_frame metrics, all lower-is-better: P(plays) log loss / Brier, minutes MAE, Poisson deviance per stat. */
+export type HealthMetrics = Record<string, number | null>;
+export interface HealthWindow {
+  week: number | null;           // ESPN matchup period (null: a 7-day fallback bucket)
+  start: string;                 // first / last day scored
+  end: string;
+  first_day: string;             // the week's first / last NBA game day
+  last_day: string;
+  complete: boolean;             // every game day of the week scored
+  version: string;               // the champion's registry version ("3")
+  rows: number;
+  played: number;
+  metrics: { model: HealthMetrics; v0: HealthMetrics | null; diff: HealthMetrics | null };
+}
+export interface ModelHealthResponse {
+  as_of: string;
+  first_date: string | null;
+  last_date: string | null;
+  version: string | null;
+  metrics: string[];
+  windows: HealthWindow[];
+  retrain: { flag: boolean; metrics: string[]; weeks: (number | null)[]; rule: string };
+  reference: Record<string, number> | null;
+  reference_note: string;
+  source: string | null;
+  note: string | null;
+}
