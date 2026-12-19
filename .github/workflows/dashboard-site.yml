@@ -64,7 +64,7 @@ jobs:
       - name: Make sure nothing readable leaks
         run: |
           # every data file but the manifest must be ciphertext: no player names, no JSON keys from the export
-          if grep -l -E '"player_name"|"team_name"|"pickups"' dashboard/web/dist/data/*.json; then
+          if grep -l -E '"player_name"|"team_name"|"pickups"|"pplay_brier"' dashboard/web/dist/data/*.json; then
             echo "::error::unencrypted data in the site"; exit 1
           fi
       - uses: actions/configure-pages@v5

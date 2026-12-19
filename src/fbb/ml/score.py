@@ -4,6 +4,7 @@
     python -m fbb.ml.score --dry-run          # same rows, saved to data/ml/projections/ instead (no database write)
     python -m fbb.ml.score --days 7 --asof 2026-12-18
     python -m fbb.ml.score --compare          # served projections vs actuals on finished dates, model vs v0 (MLflow)
+    python -m fbb.ml.score --weekly           # each finished fantasy week, logged once (fbb.refresh runs this)
 
 `fbb.refresh` runs it after the build (owner role; `--skip-score` skips it). Rows are built as of the morning of
 the as-of day with the backtest's builder (fbb.ml.backtest.asof_build + game_rows): features.build on last season's
@@ -224,6 +225,8 @@ def compare_frame(proj: pd.DataFrame, actual: pd.DataFrame) -> pd.DataFrame:
     n_versions = proj["model_version"].nunique()
     common = proj.groupby(["nba_player_id", "game_date"])["model_version"].transform("nunique") == n_versions
     proj = proj[common]
+    if proj.empty:                              # no row every version has (e.g. two champions, never on one day)
+        return pd.DataFrame()
     a = act.groupby(["nba_player_id", "game_date"], as_index=False)[["minutes", *STATS]].sum()
     df = proj.merge(a, on=["nba_player_id", "game_date"], how="left", suffixes=("", "_act"))
     df["played"] = (df["minutes_act"].fillna(0) > 0).astype(float)
@@ -248,6 +251,19 @@ def compare_frame(proj: pd.DataFrame, actual: pd.DataFrame) -> pd.DataFrame:
     return out
 
 
+def newest_champion(proj: pd.DataFrame) -> pd.DataFrame:
+    """Served rows of the newest champion's days plus v0's on those days: compare_frame compares one model with v0,
+    so when the champion changed in the range only the newest one's days are kept (as the Model health tab does)."""
+    version = proj["model_version"].astype(str)
+    models = proj[version != "v0"]
+    if models["model_version"].astype(str).nunique() <= 1:
+        return proj
+    newest = str(models.sort_values("game_date")["model_version"].iloc[-1])
+    days = set(models.loc[models["model_version"].astype(str) == newest, "game_date"])
+    print(f"the champion changed in this range: comparing v{newest}'s days only")
+    return proj[version.isin([newest, "v0"]) & proj["game_date"].isin(days)]
+
+
 def run_compare(asof, since=None, log: bool = True) -> pd.DataFrame:
     """compare_frame on every finished date before `asof` (from `since`), logged to MLflow (experiment backtests,
     tag kind=live)."""
@@ -258,6 +274,7 @@ def run_compare(asof, since=None, log: bool = True) -> pd.DataFrame:
     if proj.empty:
         print(f"no served projections before {pd.Timestamp(asof).date()} yet")
         return pd.DataFrame()
+    proj = newest_champion(proj)
     d0, d1 = pd.to_datetime(proj["game_date"]).min().date(), pd.to_datetime(proj["game_date"]).max().date()
     actual = read_sql(f"""
         SELECT nba_player_id, team, game_date, minutes, {', '.join(STATS)} FROM core.player_games
@@ -281,6 +298,73 @@ def run_compare(asof, since=None, log: bool = True) -> pd.DataFrame:
             mlflow.log_text(table.to_csv(index=False), "live/compare.csv")
         print(f"MLflow run {run.info.run_id} (experiment {LIVE_EXPERIMENT})")
     return table
+
+
+def newest_box_score():
+    """Newest regular-season game_date in core.player_games (None when empty)."""
+    from fbb.db import read_sql
+    d = read_sql("SELECT max(game_date) AS d FROM core.player_games WHERE season_type = 'Regular Season'")["d"].iloc[0]
+    return None if pd.isna(d) else pd.Timestamp(d).date()
+
+
+def window_tag(w: dict) -> str:
+    """MLflow `window` tag of a Model health window: 'week 9', or 'days <start>..<end>' for a 7-day fallback."""
+    return f"week {w['week']}" if w["week"] is not None else f"days {w['first_day']}..{w['last_day']}"
+
+
+def logged_windows(client=None) -> set[str]:
+    """`window` tags of the finished live runs in the live experiment."""
+    import mlflow
+
+    from fbb.ml import tracking
+    if client is None:
+        tracking.configure()
+        client = mlflow.tracking.MlflowClient()
+    exp = client.get_experiment_by_name(LIVE_EXPERIMENT)
+    if exp is None:
+        return set()
+    runs = client.search_runs([exp.experiment_id], filter_string="tags.kind = 'live' and attributes.status = 'FINISHED'")
+    return {r.data.tags["window"] for r in runs if r.data.tags.get("window")}
+
+
+def log_window(w: dict) -> str:
+    """One live run for a scored Model health window: metrics live.<version>.*, live.v0.*, live.diff.*."""
+    import mlflow
+
+    from fbb.ml import tracking
+    tag = window_tag(w)
+    names = {str(w["version"]): w["metrics"]["model"], "v0": w["metrics"]["v0"], "diff": w["metrics"]["diff"]}
+    metrics = {f"live.{v}.{k}": float(x) for v, m in names.items() if m for k, x in m.items()
+               if x is not None and pd.notna(x)}
+    with tracking.start_run(LIVE_EXPERIMENT, run_name=f"live: fbb-projection v{w['version']} vs v0, {tag} "
+                            f"({w['start']}..{w['end']})", data_cutoff=w["end"], feature_version=F.FEATURE_VERSION,
+                            tags={"kind": "live", "window": tag, "first_date": str(w["start"]),
+                                  "last_date": str(w["end"])}) as run:
+        mlflow.log_params({"table": TABLE, "first_date": str(w["start"]), "last_date": str(w["end"]),
+                           "versions": str(w["version"]), "windows": "analysis/model_health.py"})
+        mlflow.log_metrics(metrics | {"live.rows": float(w["rows"]), "live.played": float(w["played"])})
+    return run.info.run_id
+
+
+def weekly_compare(today=None, client=None, payload=None, newest=newest_box_score, log=None) -> str:
+    """Log each finished fantasy week's live comparison to MLflow once, tag window='week N': the same windows and
+    numbers as the dashboard's Model health tab (analysis/model_health.py, which also keeps only the newest champion's
+    days when the champion changed mid-week). fbb.refresh calls it on every run: logged weeks are skipped, missed ones
+    catch up, and a week waits for a box score dated after its last game day (so late Sunday games are in).
+    Returns what it did. payload / newest / log are for tests."""
+    import model_health as MH                  # analysis/, on sys.path via fbb.ml.backtest
+
+    today = pd.Timestamp(today or dt.datetime.now(ET).date()).date()
+    pay = payload if payload is not None else MH.payload(config.current_season(today), today)
+    last = newest()
+    ready = [w for w in pay["windows"] if w["complete"] and last is not None and w["last_day"] < last]
+    if not ready:
+        return f"no finished week to log yet ({pay.get('note') or f'box scores through {last}'})"
+    done = logged_windows(client)
+    todo = [w for w in ready if window_tag(w) not in done]
+    for w in todo:
+        (log or log_window)(w)
+    return f"logged {', '.join(map(window_tag, todo))}" if todo else f"{window_tag(ready[-1])} already logged"
 
 
 # ---------------------------------------------------------------------------------------------- main
@@ -332,7 +416,11 @@ def main(argv=None):
     p.add_argument("--compare", action="store_true", help="served projections vs actuals on finished dates (MLflow)")
     p.add_argument("--since", default=None, help="--compare: first date (default: all)")
     p.add_argument("--no-log", action="store_true", help="--compare: don't log to MLflow")
+    p.add_argument("--weekly", action="store_true", help="log each finished fantasy week's comparison to MLflow once")
     a = p.parse_args(argv)
+    if a.weekly:
+        print(weekly_compare(a.asof))
+        return 0
     if a.compare:
         run_compare(a.asof or dt.datetime.now(ET).date(), a.since, log=not a.no_log)
         return 0

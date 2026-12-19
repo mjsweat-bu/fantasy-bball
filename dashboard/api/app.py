@@ -23,6 +23,12 @@ Endpoints (JSON; all GET but the two POSTs at the end). Every GET but /api/teams
     /api/league                                            analysis/league_state.py build(): the League page, standings,
                                                            luck, all-time records by manager, head-to-head, records book,
                                                            activity, bench losses (sql/analysis/league_*.sql; league-wide)
+    /api/model-health                                      analysis/model_health.py payload(): the served projection model
+                                                           (fbb-projection @champion) vs the v0 bar per fantasy week on
+                                                           finished days, fbb.ml.score.compare_frame on ml.player_projections
+                                                           and core.player_games (sql/analysis/model_health_*.sql), plus
+                                                           the retrain flag (league-wide; empty windows + note until the
+                                                           first served day is scored; never queries MLflow)
     POST /api/trade-sim                                    analysis/trade_values.py simulate_trade(): rest-of-season
                                                            league simulation, as is vs a trade (live app only)
     POST /api/refresh-cache                                forget cached results
@@ -515,6 +521,17 @@ def get_league(team: int = TEAM_ID):
     import league_state                                   # analysis/league_state.py
     check_team(team)
     return cached(("league",), lambda: clean(league_state.build(SEASON)))
+
+
+# ---------------------------------------------------------------- model health
+@app.get("/api/model-health")
+def get_model_health(team: int = TEAM_ID):
+    """The Model health tab: is the live projection model still beating the v0 bar? Weekly windows (ESPN fantasy
+    weeks) of fbb.ml.score.compare_frame on served projections vs box scores, diff = model - v0 (negative = model
+    winning), and the retrain flag. League-wide: ?team= is only checked, so the static site needs one file."""
+    import model_health                                   # analysis/model_health.py
+    check_team(team)
+    return cached(("model-health",), lambda: clean(model_health.payload(SEASON)))
 
 
 @app.post("/api/refresh-cache")

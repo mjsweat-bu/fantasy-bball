@@ -259,3 +259,35 @@ def test_lineup_and_waivers_pass_projections_and_report_source(monkeypatch):
     with pytest.raises(app.HTTPException):
         app.get_lineup(date="2026-12-18", sims=500, avail=None, team=4, proj="espn")
     app._cache.clear()
+
+
+def test_model_health_endpoint_checks_team_and_caches(monkeypatch):
+    sys.path.insert(0, str(ROOT / "analysis"))
+    import model_health
+    monkeypatch.setattr(app, "league_teams", lambda: [{"team_id": 4}])
+    calls = []
+    monkeypatch.setattr(model_health, "payload", lambda season: calls.append(season) or {"windows": [], "note": "x"})
+    app._cache.clear()
+    assert app.get_model_health(team=4) == {"windows": [], "note": "x"}
+    assert app.get_model_health(team=4) == {"windows": [], "note": "x"} and calls == [app.SEASON]
+    with pytest.raises(app.HTTPException):
+        app.get_model_health(team=99)
+    app._cache.clear()
+
+
+def test_static_export_writes_model_health_error_instead_of_failing():
+    spec2 = importlib.util.spec_from_file_location("export_static4", ROOT / "dashboard" / "export_static.py")
+    ex = importlib.util.module_from_spec(spec2)
+    spec2.loader.exec_module(ex)
+
+    class FakeApp:
+        def get_model_health(self, team):
+            raise RuntimeError("database asleep")
+
+    class OkApp:
+        def get_model_health(self, team):
+            return {"windows": []}
+
+    assert ex.model_health_or_error(FakeApp(), 4) == {
+        "__error": "couldn't build the model health page (RuntimeError: database asleep)"}
+    assert ex.model_health_or_error(OkApp(), 4) == {"windows": []}
