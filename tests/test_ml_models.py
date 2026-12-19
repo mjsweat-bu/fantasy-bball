@@ -23,7 +23,8 @@ def make_features(n_players=30, n_games=30, seed=0, extra_rows=0):
             for g in range(n_games):
                 rows.append({"season": season, "split": split, "game_id": f"{season}{g:03d}{p % 30:02d}",
                              "game_date": dates[g], "team": f"T{p % 30}", "opponent": "X", "nba_player_id": p,
-                             "espn_player_id": p, "player_name": f"p{p}", "stint_game_no": g + 1, "extended": 0})
+                             "espn_player_id": p, "player_name": f"p{p}", "stint_game_no": g + 1, "extended": 0,
+                             "head_eligible": float(p % 3 == 0)})
     df = pd.DataFrame(rows)
     n = len(df)
     for c in F.FEATURE_COLUMNS:
@@ -34,7 +35,7 @@ def make_features(n_players=30, n_games=30, seed=0, extra_rows=0):
     df["missed_streak"] = rng.choice([0, 0, 0, 1, 5], n)
     df["eliminated"] = (rng.random(n) < 0.05).astype(float)
     df["clinched_top6"] = 0.0
-    df["out_min_tonight"] = np.where(rng.random(n) < 0.3, 20.0, 0.0)
+    df["out_min_prev"] = np.where(rng.random(n) < 0.3, 20.0, 0.0)
     p_play = 1 / (1 + np.exp(-(1.5 - 0.6 * df["missed_streak"])))
     df["played"] = (rng.random(n) < p_play).astype(int)
     mins = np.clip(df["min_ewm"] + rng.normal(0, 4, n), 1, 48)
@@ -92,9 +93,31 @@ def test_makes_are_attempts_times_make_pct(df, fitted):
 def test_p_play_never_reads_same_day_features(df, fitted):
     model, _ = fitted
     assert not set(F.SAME_DAY_FEATURES) & set(model.p_play_features)
+    assert F.SAME_DAY_FEATURES == [] and model.p_play_features == model.features     # v7: none left to drop
+
+
+def test_biased_first_rows_get_v0_streak_p_play(df, fitted):
+    """A stint's first row that isn't head-eligible (debut, trade) is outside P(plays)'s rows: v0's streak lookup,
+    fit on the same training rows, answers instead; every other row keeps the classifier's answer."""
+    from fbb.ml import baseline as B
+
+    model, _ = fitted
     v = df[df["split"] == "valid"]
-    changed = v.assign(out_min_tonight=99.0, out_shots_tonight=50.0)
-    np.testing.assert_array_equal(model.predict(v)["p_play"], model.predict(changed)["p_play"])
+    fb = E.biased_first_rows(v)
+    assert fb.any() and (~fb).any()
+    assert ((v["stint_game_no"] == 1) & (v["head_eligible"] == 1) & ~fb).any()     # head-eligible first rows stay
+    tr = df[df["split"] == "train"]
+    x = B.inputs(tr).assign(miss_streak=B.streak_inputs(tr)["miss_streak"])   # (made-up streaks; a real build's
+    v0 = B.V0(p_play_method="streak").fit(tr, x)                               # agree: test_ml_baseline)
+    got = model.predict(v)["p_play"]
+    want = v0.p_play(B.streak_inputs(v))
+    np.testing.assert_allclose(got[fb], want[fb])
+    raw = M.Composite(model.features, hgb=SMALL, p_play_fallback="none")
+    raw.binner, raw.models = model.binner, {k: m for k, m in model.models.items() if k != "p_play_fallback"}
+    np.testing.assert_array_equal(got[~fb], raw.predict(v)["p_play"][~fb])
+    assert not np.allclose(got[fb], raw.predict(v)["p_play"][fb])
+    with pytest.raises(KeyError):
+        model.predict(v.drop(columns=["head_eligible", "stint_game_no"]))
 
 
 def test_fit_reads_training_rows_only(df, fitted):
@@ -461,8 +484,9 @@ def test_isotonic_changes_only_p_play(df, fitted, iso):
     pd.testing.assert_frame_equal(cal.drop(columns="p_play"), raw.drop(columns="p_play"))
     assert cal["p_play"].between(M.P_CLIP, 1 - M.P_CLIP).all()
     assert not np.allclose(cal["p_play"], raw["p_play"])
-    order = np.argsort(raw["p_play"].to_numpy(), kind="stable")
-    assert (np.diff(cal["p_play"].to_numpy()[order]) >= -1e-12).all()   # a non-decreasing map of the raw value
+    keep = ~E.biased_first_rows(valid).to_numpy()                       # (fallback rows: v0's lookup, both ways)
+    order = np.argsort(raw["p_play"].to_numpy()[keep], kind="stable")
+    assert (np.diff(cal["p_play"].to_numpy()[keep][order]) >= -1e-12).all()   # a non-decreasing map of the raw value
     assert a.params()["p_play_calibration"] == "none" and "isotonic" in b.params()["p_play_calibration"]
 
 
@@ -988,3 +1012,23 @@ def test_main_makes_loso_dispatch(monkeypatch):
     monkeypatch.setattr(M, "ablate", lambda *a, **k: calls.append("ablate"))
     M.main(["makes", "--loso", "--boot", "0"])
     assert calls == ["loso"]
+
+
+def test_refit_with_other_features_uses_them_for_p_play(df):
+    """p_play_features reads the fitted classifier's columns, so fit() must not see the previous fit's."""
+    m = M.Composite(M.feature_list(), hgb=SMALL).fit(df[df["split"] == "train"])
+    m.features = [c for c in m.features if c != "missed_streak"]
+    m.fit(df[df["split"] == "train"])
+    assert "missed_streak" not in m.p_play_features
+
+
+def test_params_report_the_fallback_a_model_really_has(fitted):
+    import copy
+
+    model = fitted[0]
+    assert model.params()["p_play_fallback"].startswith("v0's streak")
+    old = copy.copy(model)                         # as unpickled from v1 / v2: no lookup, no instance setting
+    old.models = {k: v for k, v in model.models.items() if k != "p_play_fallback"}
+    old.__dict__.pop("p_play_fallback", None)
+    assert old.p_play_fallback == "v0_streak"      # the class default would claim it ...
+    assert old.params()["p_play_fallback"] == "none"   # ... params() doesn't

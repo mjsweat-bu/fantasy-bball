@@ -93,12 +93,12 @@ roster = read_sql(f"SELECT player_id AS espn_player_id FROM core.rosters "
                   f"WHERE season = {int(SEASON)} AND team_id = {int(args.team)}")
 cols = ["game_date", "player_name", "team", "opponent", "played", "minutes", "pts", "reb", "ast", "stl", "blk",
         "fg3m", "tov", "missed_streak", "played_share_l10", "min_ewm", "min_avg5", "min_trend", "pts_p36_l10",
-        "fg_pct_shrunk", "ft_pct_shrunk", "usage_l10", "position", "games_since_return", "out_min_tonight", "is_b2b", "days_rest", "opp_allowed_pts", "opp_pace",
+        "fg_pct_shrunk", "ft_pct_shrunk", "usage_l10", "position", "games_since_return", "out_min_prev", "is_b2b", "days_rest", "opp_allowed_pts", "opp_pace",
         "extended", "espn_player_id"]
 mine = df[(df.season == SEASON) & df.espn_player_id.isin(roster.espn_player_id)][cols].copy()
 mine["game_date"] = mine.game_date.dt.strftime("%Y-%m-%d")
 mine["row_id"] = mine.espn_player_id.astype(int).astype(str) + "_" + mine.game_date
-for c in ["min_ewm", "min_avg5", "min_trend", "pts_p36_l10", "out_min_tonight", "opp_allowed_pts", "opp_pace"]:
+for c in ["min_ewm", "min_avg5", "min_trend", "pts_p36_l10", "out_min_prev", "opp_allowed_pts", "opp_pace"]:
     mine[c] = mine[c].round(1)
 for c in ["fg_pct_shrunk", "ft_pct_shrunk", "played_share_l10", "usage_l10"]:
     mine[c] = mine[c].round(3)
@@ -147,7 +147,7 @@ specs = {
     "team_game_no": lambda d: bins(d.team_game_no, [0, 20, 40, 60, 70, 82],
                                    ["1-20", "21-40", "41-60", "61-70", "71-82"]),
     "team_win_pct": lambda d: bins(d.team_win_pct, [-0.01, 0.35, 0.5, 0.65, 1], ["<35%", "35-50%", "50-65%", ">65%"]),
-    "out_min_tonight": lambda d: bins(d.out_min_tonight, [-1, 0, 25, 50, 999], ["0", "1-25", "26-50", "51+"]),
+    "out_min_prev": lambda d: bins(d.out_min_prev, [-1, 0, 25, 50, 999], ["0", "1-25", "26-50", "51+"]),
     "is_home": lambda d: d.is_home.map({0.0: "away", 1.0: "home"}),
     "games_since_return": lambda d: bins(d.games_since_return, [-1, 0, 1, 2, 4, 10],
                                          ["0 (still out or first game back)", "1", "2", "3-4", "5-10"]).fillna("blank (no 3+ game absence)"),
@@ -193,8 +193,8 @@ try:
             "players_extended": int(b[b.extended == 1].nba_player_id.nunique()),
             "p_plays_20plus_pct": round(100 * long.played.mean(), 1),
             "rows_20plus": len(long),
-            "nights_with_fresh_out_pct": round(100 * (reg.out_min_tonight > 0).mean(), 1),
-            "min_per_10_out": round(10 * np.polyfit(reg.out_min_tonight, reg.minutes - reg.min_ewm, 1)[0], 2),
+            "nights_with_fresh_out_pct": round(100 * (reg.out_min_prev > 0).mean(), 1),
+            "min_per_10_out": round(10 * np.polyfit(reg.out_min_prev, reg.minutes - reg.min_ewm, 1)[0], 2),
         })
 finally:
     F.ROTATION_MIN = ORIG

@@ -146,6 +146,7 @@ def frame_equal(a, b):
 
 
 PAIR_KEYS = ["game_id", "nba_player_id"]
+TEAMMATES = list(F.FEATURES["teammates_out"])
 
 
 @pytest.fixture(scope="module")
@@ -199,8 +200,9 @@ def test_no_peeking_at_the_game_itself(monkeypatch):
     assert not frame_equal(a.loc[~upto, "min_avg5"], b.loc[~upto, "min_avg5"])
 
 
-def test_who_sits_tonight_moves_only_the_same_day_group(base):
-    """A rotation player scratched from one game: teammates' out_* change for that game; nothing else up to it."""
+def test_who_sits_moves_teammates_out_at_the_next_game(base):
+    """A rotation player scratched from one game: nothing changes up to and including that game (v7: no same-day
+    features); his teammates' out_*_prev go up at their team's next game."""
     target = f"{SEASON}g016"
     pg = make_player_games()
     scratched = 21
@@ -208,10 +210,15 @@ def test_who_sits_tonight_moves_only_the_same_day_group(base):
     assert len(b_pg) == len(pg) - 1
     a, b = build_pair(b_pg, base=base)
     upto = a.game_date <= game_date(target)
-    for col in set(F.INPUT_COLUMNS) - set(F.SAME_DAY_FEATURES):
+    for col in F.INPUT_COLUMNS:
         assert frame_equal(a.loc[upto, col], b.loc[upto, col]), col
-    mates = (b.game_id == target) & (b.team == "BBB") & (b.nba_player_id != scratched)
-    assert (b.loc[mates, "out_min_tonight"] > a.loc[mates, "out_min_tonight"]).all()
+    bbb = b[(b.team == "BBB") & (b.game_date > game_date(target))].sort_values("game_date")
+    nxt = bbb.game_id.iloc[0]
+    mates = (b.game_id == nxt) & (b.team == "BBB") & (b.nba_player_id != scratched)
+    for col in TEAMMATES:
+        assert (b.loc[mates, col] > a.loc[mates, col]).all(), col
+    assert b.loc[(b.game_id == nxt) & (b.nba_player_id == scratched), "out_min_prev"].eq(
+        a.loc[(a.game_id == nxt) & (a.nba_player_id == scratched), "out_min_prev"]).all()    # never himself
 
 
 def test_later_games_dont_change_earlier_rows(base):
@@ -323,19 +330,31 @@ def test_windows_reset_at_the_season_boundary(built):
     assert player(built, 21, PREV).played.sum() > 0           # he did play last season
 
 
-def test_tonights_fresh_absences(built):
+def test_fresh_absences_at_the_previous_game(built):
+    """out_min_prev / out_shots_prev at a team game = the fresh absentees of the team's previous game, by hand."""
     inj = player(built, INJURED)
-    out = inj[(inj.played == 0) & (inj.extended == 0)]
+    games = built[built.team == "AAA"].drop_duplicates("game_id").sort_values("game_date")
+    nxt = dict(zip(games.game_id.iloc[:-1], games.game_id.iloc[1:]))
+    out = inj[(inj.played == 0) & (inj.extended == 0) & inj.game_id.isin(list(nxt))]
+    shots = {}
     for _, me in out.iterrows():
-        mates = built[(built.game_id == me.game_id) & (built.team == "AAA") & (built.nba_player_id != INJURED)
-                      & (built.played == 1)]
         others = built[(built.game_id == me.game_id) & (built.team == "AAA") & (built.nba_player_id != INJURED)
                        & (built.played == 0)]
         assert len(others) == 0                               # he's the only one out on those nights
-        expect = me.min_ewm if me.missed_streak < F.FRESH_ABSENCE else 0.0
-        assert np.allclose(mates.out_min_tonight, expect), (me.missed_streak, mates.out_min_tonight.tolist())
-        assert me.out_min_tonight == 0                        # never counts himself
-    assert (out.missed_streak >= F.FRESH_ABSENCE).any()       # the long part of the absence was checked too
+        mates = built[(built.game_id == nxt[me.game_id]) & (built.team == "AAA") & (built.nba_player_id != INJURED)]
+        fresh = me.missed_streak < F.FRESH_ABSENCE
+        expect = me.min_ewm if fresh else 0.0
+        assert np.allclose(mates.out_min_prev, expect), (me.missed_streak, mates.out_min_prev.tolist())
+        before = inj[(inj.game_date < me.game_date) & (inj.played == 1)]
+        if fresh:                                             # shot volume: ewm of FGA + 0.44 ewm of FTA, played games
+            ew = lambda c: before[c].ewm(halflife=F.EWM_HALFLIFE).mean().iloc[-1]  # noqa: E731
+            shots[me.game_id] = True
+            assert np.allclose(mates.out_shots_prev, ew("fga") + 0.44 * ew("fta"))
+        me_next = inj[inj.game_id == nxt[me.game_id]]
+        assert (me_next.out_min_prev == 0).all()              # never counts himself
+    assert (out.missed_streak >= F.FRESH_ABSENCE).any() and shots    # both parts of the absence were checked
+    first = built.groupby(["team", "season"]).game_date.transform("min") == built.game_date
+    assert (built.loc[first, TEAMMATES] == 0).all(axis=None)          # a team's first game: no previous game
 
 
 def test_schedule_by_hand(built):
@@ -665,9 +684,9 @@ def test_rotation_cutoff_is_a_build_setting(built):
     none = F.build(*args, rotation_min=100)
     assert none.extended.sum() == 0 and built.extended.sum() > 0 and len(none) < len(built)
     fresh = F.build(*args, fresh_min=100)
-    same = [c for c in fresh.columns if c not in F.SAME_DAY_FEATURES]
+    same = [c for c in fresh.columns if c not in TEAMMATES]
     pd.testing.assert_frame_equal(fresh[same], built[same])
-    assert (fresh[F.SAME_DAY_FEATURES] == 0).all().all() and (built["out_min_tonight"] > 0).any()
+    assert (fresh[TEAMMATES] == 0).all().all() and (built["out_min_prev"] > 0).any()
     assert F.build_suffix(F.ROTATION_MIN, F.ROTATION_MIN) == ""
     assert F.build_suffix(10, 10) == " rot10" and F.build_suffix(15, 10) == " fresh10"
     assert F.build_suffix(10, 15) == " rot10 fresh15"

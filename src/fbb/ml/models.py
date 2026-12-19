@@ -10,11 +10,14 @@
     python -m fbb.ml.models stopping             # early stopping: grouped (players) vs sklearn's random rows, logged
     python -m fbb.ml.models refit                # final fit: refit at fixed n_iter vs grouped early stopping, logged
     python -m fbb.ml.models register             # fit on the training seasons, log, register fbb-projection (fbb.ml.pyfunc)
+    python -m fbb.ml.models final-test --version 3   # deviance gate on the test season, once (guarded; fbb.ml.pyfunc)
 
 Components of Composite, each fit on the training seasons only:
 - P(plays): HistGradientBoostingClassifier on the availability rows (fbb.ml.evaluate.p_play_rows). It never
-  reads the same-day group (features.SAME_DAY_FEATURES, teammates out tonight): at serving that comes only
-  from injury tags.
+  reads the same-day group (features.SAME_DAY_FEATURES; empty since v7). Rows outside its population by
+  construction, the biased stint first rows (evaluate.biased_first_rows: a debut, a new signing, the first game
+  after a trade), get v0's "streak" P(plays) instead (p_play_fallback, fit on the same training rows): they need the
+  meta columns FALLBACK_COLS at predict time.
 - minutes | plays: HistGradientBoostingRegressor, squared error (the mean), on games played. The line uses this
   mean. Composite.minutes_dist adds a distribution as extra outputs minutes_p10 / _p50 / _p90 (MINUTES_QCOLS):
   "quantile": three quantile-loss regressors, sorted per row so they never cross; "quantile_cqr": the same with
@@ -64,7 +67,9 @@ fbb.ml.evaluate.compare(ref=features_v4). The decision is the selection `score` 
 (negative = the second model better). Comparisons, each "b vs a":
 - rotation cutoff 15 vs 10: the same feature list on the rot15 build (stint tails, return features and
   teammates out all use the cutoff).
-- teammates_out with vs without: the "with" gain is an upper bound (box scores in training, tags at serving).
+- teammates_out with vs without: on v4 the group was same-day, so the "with" gain was an upper bound (box scores in
+  training, tags at serving). Since v7 the group is lagged (known before tip-off) and this record no longer re-runs
+  (ablate raises: its arms point at v4 builds, which lack v7's columns).
 - race with vs without.
 - the full model vs the v0 bar, for context.
 
@@ -126,6 +131,7 @@ from dataclasses import dataclass, field
 import numpy as np
 import pandas as pd
 
+from fbb.ml import baseline as B
 from fbb.ml import evaluate as E
 from fbb.ml import features as F
 
@@ -135,6 +141,7 @@ MAKE_PCTS = ("shrunk", "betabin")
 MAKE_HISTORY = {mk: {"szn_m": f"mk_szn_{mk}", "szn_a": f"mk_szn_{att}", "prev_m": f"mk_prev_{mk}",
                      "prev_a": f"mk_prev_{att}"} for mk, (att, *_) in MAKES.items()}
 MAKE_HISTORY_COLS = [c for cols in MAKE_HISTORY.values() for c in cols.values()]
+FALLBACK_COLS = ["stint_game_no", "extended", "head_eligible"]   # meta columns the P(plays) fallback reads
 if set(MAKE_HISTORY_COLS) != set(F.MAKE_INPUT_COLUMNS):
     raise ImportError("models.MAKE_HISTORY_COLS and features.MAKE_INPUT_COLUMNS disagree")
 KAPPA_BOUNDS = (2.0, 1e5)   # beta prior strengths (pseudo-attempts) searched in this range
@@ -168,7 +175,7 @@ ARMS = {    # name -> (feature file in data/ml, feature groups left out[, Compos
 }
 COMPARISONS = [  # (key, name, a, b): score < 0 means b is better; key names the MLflow metric and files
     ("rot15", "rotation cutoff 15 vs 10", "full", "rot15"),
-    ("teammates_out", "teammates_out with vs without (upper bound)", "no_teammates_out", "full"),
+    ("teammates_out", "teammates_out with vs without (v4: same-day, an upper bound)", "no_teammates_out", "full"),
     ("race", "race with vs without", "no_race", "full"),
     ("vs_v0_bar", "full model vs v0 bar", "v0_bar", "full"),
 ]
@@ -412,6 +419,7 @@ class Composite:
     stopping: str = "refit"
     refit_mult: float = REFIT_MULT
     seed: int = SEED
+    p_play_fallback: str = "v0_streak"
     models: dict = field(default_factory=dict, repr=False)
     fit_info: dict = field(default_factory=dict, repr=False)     # n_iter_ per model, OOF diagnostics
     binner: Binner = field(default_factory=Binner, repr=False)
@@ -419,6 +427,11 @@ class Composite:
 
     @property
     def p_play_features(self) -> list[str]:
+        """The P(plays) classifier's columns: the ones it was fit on (a model fit before v7 left out that version's
+        same-day group), else the features minus features.SAME_DAY_FEATURES."""
+        fitted = getattr(self.models.get("p_play"), "feature_names_in_", None)
+        if fitted is not None:
+            return list(fitted)
         return [c for c in self.features if c not in F.SAME_DAY_FEATURES]
 
     def _kw(self) -> dict:
@@ -498,6 +511,7 @@ class Composite:
         if not df.index.is_unique:
             raise ValueError("fit needs a frame with a unique index")
         self.fit_info = {}
+        self.models.pop("p_play", None)     # p_play_features reads a fitted classifier's columns: not the last fit's
         self.val_players = (holdout_players(df[ES_GROUP], self.seed) if self.stopping in ("grouped", "refit")
                             else None)
         held = (df[ES_GROUP].isin(self.val_players) if self.val_players is not None
@@ -511,6 +525,14 @@ class Composite:
         xp, yp = xb.loc[pop, self.p_play_features], df.loc[pop, "played"].astype(int)
         self.models["p_play"] = self._fit_hgb(HistGradientBoostingClassifier(**self._kw()), xp, yp, "p_play",
                                               held[pop])
+        self.models.pop("p_play_fallback", None)
+        if self.p_play_fallback == "v0_streak":
+            if not set(FALLBACK_COLS) <= set(df.columns):
+                raise ValueError(f"p_play_fallback 'v0_streak' needs columns {FALLBACK_COLS}")
+            base, lookup = B.streak_lookup(yp, B.streak_inputs(df.loc[pop])["miss_streak"])
+            self.models["p_play_fallback"] = {"base_rate": base, "lookup": lookup}
+        elif self.p_play_fallback != "none":
+            raise ValueError(f"p_play_fallback must be 'v0_streak' or 'none', not {self.p_play_fallback!r}")
         self.models.pop("p_play_cal", None)
         if self.calibration == "isotonic":
             self.models["p_play_cal"] = self._fit_isotonic(xp, yp, df.loc[pop, "season"], held[pop])
@@ -653,6 +675,12 @@ class Composite:
         if calibrated and "p_play_cal" in self.models:
             p = np.clip(self.models["p_play_cal"].predict(p), P_CLIP, 1 - P_CLIP)
         out["p_play"] = p
+        if "p_play_fallback" in self.models:      # biased first rows (a debut, a trade): v0's "streak" P(plays)
+            fb = E.biased_first_rows(df).to_numpy()
+            if fb.any():
+                f = self.models["p_play_fallback"]
+                v0 = B.V0(p_play_method="streak", base_rate=f["base_rate"], lookups={"streak": f["lookup"]})
+                out.loc[fb, "p_play"] = v0.p_play(B.streak_inputs(df[fb])).to_numpy()
         out["minutes"] = np.clip(self.models["minutes"].predict(x), 0.0, MAX_MINUTES)
         for s in F.RATE_STATS:
             out[s] = out["minutes"] * self.models[s].predict(x)
@@ -669,6 +697,7 @@ class Composite:
                 "hgb": str(self.hgb or "defaults"),
                 "p_play_calibration": self.calibration if self.calibration == "none"
                 else f"{self.calibration} (leave-one-season-out, clip {P_CLIP:g})",
+                "p_play_fallback": self._fallback_param(),
                 "minutes_loss": "squared_error", "rate_loss": "poisson",
                 "minutes_dist": {"residual": f"residual (leave-one-season-out, {RESID_BINS} bins)",
                                  "quantile_cqr": "quantile_cqr (leave-one-season-out, one offset per tail)"
@@ -677,6 +706,14 @@ class Composite:
                                    'beta-binomial posterior mean (EB prior by position, drift)'}"
                                    for mk, m in self.make_methods().items()),
                 "prebinned": f"quantiles, {MAX_BINS} bins", **self.stopping_params()}
+
+    def _fallback_param(self) -> str:
+        """The P(plays) fallback as logged. A model pickled before the option existed (v1, v2) has no instance value
+        (the class default would claim "v0_streak"): it reports what it does, none."""
+        if "p_play_fallback" in self.models:
+            return "v0's streak lookup (fit on the same rows) on biased stint first rows (evaluate.biased_first_rows)"
+        setting = self.__dict__.get("p_play_fallback")
+        return "none" if setting in (None, "none") or self.models else f"{setting} (after fit)"
 
     def stopping_params(self) -> dict:
         """The early-stopping setting as logged, and (after fit) the iterations each HGB fit used."""
@@ -737,14 +774,15 @@ def reuse_arm(model: Composite, df: pd.DataFrame, **opts) -> tuple[Composite, pd
     return m, valid.join(m.predict(valid).add_prefix("pred_"))
 
 
-def v0_bar_scored(df: pd.DataFrame) -> pd.DataFrame:
-    """The v0 bar (fbb.ml.baseline.build_bar, as logged by fbb.ml.baseline), validation rows scored."""
+def v0_bar_scored(df: pd.DataFrame, split: str = "valid") -> pd.DataFrame:
+    """The v0 bar (fbb.ml.baseline.build_bar, as logged by fbb.ml.baseline), the split's rows scored. The bar is
+    fit on the training rows and picked on valid whatever the split (df must hold both)."""
     from fbb.ml import baseline as B
 
     x = B.inputs(df, F.load_player_seasons())
-    *_, bar = B.build_bar(df, x, splits=("valid",), boot=0)
-    valid = df["split"] == "valid"
-    return B.scored(df[valid], bar.predict(x[valid]))
+    *_, bar = B.build_bar(df, x, splits=tuple(dict.fromkeys(("valid", split))), boot=0)
+    rows = df["split"] == split
+    return B.scored(df[rows], bar.predict(x[rows]))
 
 
 def score_row(cmp: pd.DataFrame, slice_: str = "headline") -> pd.Series:
@@ -1035,8 +1073,10 @@ def ablate(features_dir=F.OUT_DIR, boot: int = E.BOOT, log: bool = True, arms=No
     except ValueError as e:
         if study != "ablate":
             raise
-        raise ValueError(f"{e}. The ablate study is the v4 record (MLflow 19e70a6b); re-running it needs ARMS / "
-                         "REFERENCE pointed at v6 builds at both rotation cutoffs, not just a new default build") from None
+        raise ValueError(f"{e}. The ablate study is the v4 record (MLflow 19e70a6b) and no longer re-runs: it needs "
+                         f"ARMS / REFERENCE pointed at v{F.FEATURE_VERSION} builds at both rotation cutoffs (the current "
+                         "feature_list, make% inputs, head_eligible for the P(plays) fallback), not just a new default "
+                         "build; since v7 teammates-out is lagged, so it is no longer an upper bound") from None
     ref = frames[reference]
     ref_valid = ref[ref["split"] == "valid"]
     fitted, scored, reports, shared = {}, {}, {}, {}
@@ -1222,7 +1262,16 @@ def main(argv=None):
     sp.add_argument("--boot", type=int, default=E.BOOT, help="bootstrap resamples (dates x players)")
     sp.add_argument("--features-dir", type=Path, default=F.OUT_DIR)
     sp.add_argument("--no-register", action="store_true", help="log the run and the model, no registry version")
+    sp = sub.add_parser("final-test", help="the pre-registered deviance gate: registered fbb-projection VERSION vs "
+                                           "the v0 bar on the test season, once (clean tree, model logged from HEAD)")
+    sp.add_argument("--version", type=int, required=True, help="fbb-projection version (the finalist)")
+    sp.add_argument("--features-dir", type=Path, default=F.OUT_DIR)
     a = p.parse_args(argv)
+    if a.cmd == "final-test":
+        from fbb.ml import pyfunc
+
+        pyfunc.final_test(a.version, a.features_dir)
+        return
     if a.cmd == "register":
         from fbb.ml import pyfunc
 

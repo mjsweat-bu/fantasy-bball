@@ -11,15 +11,16 @@ from them. Two extensions put back absences that don't end in a return, which th
   going in (>= ROTATION_MIN minutes over his last 10 appearances): season-ending and current injuries.
 - head: his first stint starts at his team's first game when he ended last season with the same team as a
   rotation player: injured on opening night.
-Rows added by an extension have `extended` = 1. What stays biased: non-rotation players' tails (waived or
-benched for good can't be told apart), and the first row of a stint that wasn't head-extended, which is a
-game played by construction (`stint_game_no` = 1). Train P(plays) without those first rows.
+Rows added by an extension have `extended` = 1. `head_eligible` = 1 marks the stints the head rule applied to (his
+first stint, same team as he ended last season, rotation then): their first row exists whether or not he played it.
+What stays biased: non-rotation players' tails (waived or benched for good can't be told apart), and the first row
+of any other stint (`stint_game_no` = 1, `head_eligible` = 0: a debut, a new signing, the first game after a trade),
+which is a game played by construction. Train P(plays) without those (fbb.ml.evaluate.p_play_rows).
 
 Features: FEATURES below lists every column by group, with the reason it's there. Every feature uses only
-games before the row's game, except the `teammates_out` group (SAME_DAY_FEATURES): rotation teammates who
-sit tonight after playing recently. In training that comes from the box score; when predicting it must come
-from teammates' injury tags (OUT, DAY_TO_DAY weighted by their chance of playing). The availability model
-should leave that group out. tests/test_ml_features.py changes a game's box score and asserts that no other
+games before the row's game. Through v5/v6 the `teammates_out` group read the game's own box score (teammates
+sitting tonight, SAME_DAY_FEATURES); v7 replaced it with the lagged version (teammates who sat his team's previous
+game), so SAME_DAY_FEATURES is empty. tests/test_ml_features.py changes a game's box score and asserts that no
 feature moves for that game or any earlier one. Windows of "last N games" count the player's games played,
 stay inside one season, and are empty (NaN) until he has played one; the models handle NaN, and `prior_*`
 columns (last season) carry the early-season signal.
@@ -52,7 +53,7 @@ import pandas as pd
 
 from fbb import config
 
-FEATURE_VERSION = 6        # v6: make% inputs (MAKE_INPUTS) moved into the table; features as in v5
+FEATURE_VERSION = 7        # v7: teammates-out lagged to the team's previous game; head_eligible (meta) added
 FIRST_SEASON = 2022                      # first season of NBA game logs in the database
 SPLITS = {2022: "train", 2023: "train", 2024: "train", 2025: "valid", 2026: "test"}   # later seasons: "live"
 AGES_CSV = config.ROOT / "data" / "nba_player_seasons.csv"
@@ -62,7 +63,7 @@ RATE_STATS = ["pts", "reb", "ast", "stl", "blk", "tov", "fg3m", "fga", "fta"]   
 BOX = ["minutes", "pts", "reb", "ast", "stl", "blk", "tov", "fg3m", "fgm", "fga", "ftm", "fta"]
 LABELS = ["played"] + BOX
 META = ["season", "split", "game_id", "game_date", "team", "opponent", "nba_player_id", "espn_player_id",
-        "player_name", "stint_game_no", "extended"]
+        "player_name", "stint_game_no", "extended", "head_eligible"]
 EWM_HALFLIFE = 5          # games played; weight halves every 5 games back
 FG_PRIOR_ATTEMPTS = 100   # shrink this season's FG% toward last season's as if it were worth 100 FGA
 FT_PRIOR_ATTEMPTS = 40    # same for FT%
@@ -138,9 +139,11 @@ FEATURES: dict[str, dict[str, str]] = {
         "team_game_no": "his team's game number this season; late-season rest and tanking",
     },
     "teammates_out": {
-        "out_min_tonight": f"recent minutes (min_ewm) of rotation teammates sitting tonight, out at most "
-                           f"{FRESH_ABSENCE} straight games (longer absences are already in everyone's minutes)",
-        "out_shots_tonight": "the same teammates' shot volume per game (FGA + 0.44 FTA): usage to redistribute",
+        "out_min_prev": f"recent minutes (min_ewm) of rotation teammates who sat his team's previous game, out at "
+                        f"most {FRESH_ABSENCE} straight games by then (longer absences are already in everyone's "
+                        "minutes); a fresh absence often continues, so its minutes are still to redistribute (v7: "
+                        "lagged from v6's same-day out_min_tonight, so it is known before tip-off)",
+        "out_shots_prev": "the same teammates' shot volume per game (FGA + 0.44 FTA): usage to redistribute",
     },
     "team_context": {
         "team_win_pct": "his team's win share so far; bad teams sit veterans late in the season",
@@ -172,7 +175,7 @@ FEATURES: dict[str, dict[str, str]] = {
     },
 }
 FEATURE_COLUMNS = [c for group in FEATURES.values() for c in group]
-SAME_DAY_FEATURES = list(FEATURES["teammates_out"])    # known at lineup time only through injury tags
+SAME_DAY_FEATURES: list[str] = []     # features reading the game's own box score: none since v7 (v5-v6: out_*_tonight)
 
 # Inputs of the beta-binomial make% (fbb.ml.models.betabin_pct), as of before the game. Not tree features: the trees
 # read FEATURE_COLUMNS, the make% prior reads these by name.
@@ -385,7 +388,8 @@ def stints(pg: pd.DataFrame, tg: pd.DataFrame, rotation_min: float | None = None
     st = st.merge(prev, on=keys, how="left")
     head = (st["run"] == 1) & (st["prev_team"] == st["team"]) & (st["prev_tail_min"] >= rotation_min)
     st.loc[head, "start"] = st["team_first"]
-    return st[keys + ["run", "team", "first", "last", "start", "end"]]
+    st["head_eligible"] = head.astype(float)
+    return st[keys + ["run", "team", "first", "last", "start", "end", "head_eligible"]]
 
 
 def expected_games(pg: pd.DataFrame, tg: pd.DataFrame, st: pd.DataFrame) -> pd.DataFrame:
@@ -541,7 +545,7 @@ def add_position(df: pd.DataFrame, positions: pd.DataFrame | None) -> pd.DataFra
 
 def add_team_context(df: pd.DataFrame, tg: pd.DataFrame, fresh_min: float | None = None) -> pd.DataFrame:
     """Schedule, team and opponent features, and the rotation teammates (min_ewm >= fresh_min, default
-    ROTATION_MIN) who start sitting tonight."""
+    ROTATION_MIN) who started sitting in his team's previous game."""
     fresh_min = ROTATION_MIN if fresh_min is None else fresh_min
     t = tg[["game_id", "team", "days_rest", "is_b2b", "team_games_last7", "team_game_no", "team_win_pct",
             "team_pace", "conf_rank", "playin_margin", "eliminated", "clinched_top6", "opp_pace", "opp_allowed_pts",
@@ -549,14 +553,25 @@ def add_team_context(df: pd.DataFrame, tg: pd.DataFrame, fresh_min: float | None
     df = df.merge(t, on=["game_id", "team"], how="left")
     df["is_home"] = df["is_home"].astype(float)
 
-    # rotation players sitting this game after playing recently, weighted by their minutes going in; minus himself
+    # rotation players who sat his team's previous game after playing recently, weighted by their minutes going into
+    # it; minus himself. Read from that game's rows only (the team's game before this one), so known before tip-off.
     fresh = (df["played"] == 0) & (df["min_ewm"] >= fresh_min) & (df["missed_streak"] < FRESH_ABSENCE)
-    own_min = df["min_ewm"].fillna(0) * fresh
-    own_shots = df["_shots_ewm"].fillna(0) * fresh
-    by = _by(df, ["game_id", "team"])
-    df["out_min_tonight"] = own_min.groupby(by).transform("sum") - own_min
-    df["out_shots_tonight"] = own_shots.groupby(by).transform("sum") - own_shots
-    return df
+    own = pd.DataFrame({"game_id": df["game_id"], "team": df["team"], "nba_player_id": df["nba_player_id"],
+                        "_om": df["min_ewm"].fillna(0) * fresh, "_os": df["_shots_ewm"].fillna(0) * fresh})
+    tot = own.groupby(["game_id", "team"], as_index=False)[["_om", "_os"]].sum()
+    order = tg[["season", "team", "game_id"]].copy()                     # tg is sorted by team, season, date
+    order["prev_game_id"] = order.groupby(["team", "season"], sort=False)["game_id"].shift(1)
+    prev = order.merge(tot.rename(columns={"game_id": "prev_game_id", "_om": "_tm", "_os": "_ts"}),
+                       on=["prev_game_id", "team"], how="left")[["game_id", "team", "prev_game_id", "_tm", "_ts"]]
+    n = len(df)
+    df = df.merge(prev, on=["game_id", "team"], how="left")
+    df = df.merge(own.rename(columns={"game_id": "prev_game_id"}), on=["prev_game_id", "team", "nba_player_id"],
+                  how="left")
+    if len(df) != n:
+        raise ValueError("teammates out: duplicate rows")
+    df["out_min_prev"] = df["_tm"].fillna(0) - df["_om"].fillna(0)
+    df["out_shots_prev"] = df["_ts"].fillna(0) - df["_os"].fillna(0)
+    return df.drop(columns=["prev_game_id", "_tm", "_ts", "_om", "_os"])
 
 
 def add_prior_season(df: pd.DataFrame, ps: pd.DataFrame, pg: pd.DataFrame | None = None) -> pd.DataFrame:

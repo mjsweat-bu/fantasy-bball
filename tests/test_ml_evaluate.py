@@ -16,7 +16,7 @@ def make_scored(n=4000, seed=0, season=2025):
         "extended": (rng.random(n) < 0.1).astype(int), "stint_game_no": rng.integers(1, 40, n),
         "min_ewm": rng.uniform(2, 36, n), "prior_min": rng.uniform(0, 36, n), "missed_streak": rng.choice([0, 0, 0, 1, 4, 8, 20], n),
         "eliminated": (rng.random(n) < 0.05).astype(float), "clinched_top6": 0.0,
-        "out_min_tonight": np.where(rng.random(n) < 0.3, 20.0, 0.0)})
+        "out_min_prev": np.where(rng.random(n) < 0.3, 20.0, 0.0)})
     p = rng.uniform(0.3, 0.98, n)
     df["played"] = (rng.random(n) < p).astype(int)
     df["pred_p_play"] = p
@@ -52,7 +52,11 @@ def test_p_play_rows():
     df = pd.DataFrame({"min_ewm": [12, 12, 12, 9.9, np.nan, np.nan, np.nan, 12, np.nan],
                        "prior_min": [np.nan, 0, 30, 30, 9, 25, np.nan, 5, 25],
                        "stint_game_no": [1, 1, 2, 5, 5, 3, 3, 4, 1], "extended": [0, 1, 0, 0, 1, 1, 1, 0, 0]})
-    assert E.p_play_rows(df).tolist() == [False, True, True, False, False, True, False, True, False]
+    assert E.p_play_rows(df).tolist() == [False, True, True, False, False, True, False, True, False]   # pre-v7 files
+    # v7: a head-eligible stint's first row exists whether or not he played it, so it stays in
+    df["head_eligible"] = [1, 0, 0, 0, 0, 0, 0, 0, 0]
+    assert E.p_play_rows(df).tolist() == [True, True, True, False, False, True, False, True, False]
+    assert E.biased_first_rows(df).tolist() == [False] * 8 + [True]
 
 
 def test_evaluate_headline_matches_plain_means():

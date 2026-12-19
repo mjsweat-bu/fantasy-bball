@@ -2,6 +2,7 @@
 
     python -m fbb.ml.models register              # fit the composite on the training seasons, log, register
     python -m fbb.ml.models register --no-register  # log the run and the model, don't create a registry version
+    python -m fbb.ml.models final-test --version 3  # rule 1 on the test season, once per finalist (final_test)
 
 `fbb-projection` (CompositePyFunc) serves fbb.ml.models.Composite: input = feature-table rows, output per row =
 p_play, the mean line given he plays (minutes and every count stat, fgm / ftm included) and minutes_p10 / _p50 / _p90.
@@ -51,10 +52,18 @@ class V0PyFunc(mlflow.pyfunc.PythonModel):
 
 # ---------------------------------------------------------------------------------------------- serving guard
 
-def serving_columns(features) -> list[str]:
+def serving_columns(features, extra=()) -> list[str]:
+    """What a prediction reads: META_IN, the tree features, the make% inputs and `extra` (the P(plays) fallback's
+    meta columns, models.FALLBACK_COLS, for a model fit with one; fallback_columns gives them)."""
     from fbb.ml.models import MAKE_HISTORY_COLS
 
-    return META_IN + list(features) + MAKE_HISTORY_COLS
+    return META_IN + list(extra) + list(features) + MAKE_HISTORY_COLS
+
+
+def fallback_columns(model) -> list[str]:
+    from fbb.ml.models import FALLBACK_COLS
+
+    return list(FALLBACK_COLS) if "p_play_fallback" in getattr(model, "models", {}) else []
 
 
 def season_openers(df: pd.DataFrame) -> dict[int, str]:
@@ -73,7 +82,7 @@ def _fail(df: pd.DataFrame, bad, what: str):
                          "seasons (features.build on every game since last season's opener), then take the dates")
 
 
-def check_serving_input(df: pd.DataFrame, features, openers: dict | None = None) -> pd.DataFrame:
+def check_serving_input(df: pd.DataFrame, features, openers: dict | None = None, extra=()) -> pd.DataFrame:
     """df unchanged if it looks like rows of a full-season features.build, else ValueError. The rules:
     1. Columns: every tree feature and make% input (MAKE_HISTORY_COLS) present, plus season and game_date; no
        catalog feature (features.FEATURE_COLUMNS) the model wasn't fit on (a feature table of another version).
@@ -99,7 +108,7 @@ def check_serving_input(df: pd.DataFrame, features, openers: dict | None = None)
        A season that opens after Oct 31 without a recorded opener (a lockout) would trip it."""
     from fbb.ml.models import MAKE_HISTORY, MAKE_HISTORY_COLS
 
-    need = serving_columns(features)
+    need = serving_columns(features, extra)
     missing = [c for c in need if c not in df]
     if missing:
         raise ValueError(f"serving guard: missing columns {missing}: pass rows of a features v{F.FEATURE_VERSION} "
@@ -154,14 +163,14 @@ class CompositePyFunc(mlflow.pyfunc.PythonModel):
         self.openers = dict(openers or {})
 
     def predict(self, context, model_input: pd.DataFrame, params=None) -> pd.DataFrame:
-        check_serving_input(model_input, self.model.features, self.openers)
+        check_serving_input(model_input, self.model.features, self.openers, fallback_columns(self.model))
         return self.model.predict(model_input, calibrated=True)
 
 
-def serving_frame(df: pd.DataFrame, features) -> pd.DataFrame:
+def serving_frame(df: pd.DataFrame, features, extra=()) -> pd.DataFrame:
     """The serving columns with features.build's own dtypes (MLflow won't cast int64 to float64, so a signature
     of floats would reject a build's integer columns; a build never leaves those blank)."""
-    x = df[serving_columns(features)].copy()
+    x = df[serving_columns(features, extra)].copy()
     x["game_date"] = pd.to_datetime(x["game_date"])
     return x
 
@@ -171,7 +180,7 @@ def signature(model, frame: pd.DataFrame):
     guard still refuses a frame without them)."""
     from mlflow.models import infer_signature
 
-    x = serving_frame(frame, model.features)
+    x = serving_frame(frame, model.features, fallback_columns(model))
     return infer_signature(x, model.predict(x.head(200), calibrated=True))
 
 
@@ -190,6 +199,20 @@ def features_run_id(sha: str) -> str:
     return runs[0].info.run_id if runs else "none"
 
 
+def score_split(df: pd.DataFrame, model, split: str, boot: int):
+    """The split's rows of df scored by `model` and compared with the v0 bar (fit on train, picked on valid):
+    (scored rows, evaluate report, compare table, headline score row). register uses it on valid; final_test,
+    unchanged, on the test season."""
+    from fbb.ml import evaluate as E
+    from fbb.ml import models as M
+
+    rows = df[df["split"] == split]
+    scored = rows.join(model.predict(rows).add_prefix("pred_"))
+    report = E.evaluate(scored, boot=boot)
+    cmp = E.compare(M.v0_bar_scored(df, split), scored, ref=rows, boot=boot, allow_unmatched_headline=False)
+    return scored, report, cmp, M.score_row(cmp)
+
+
 def register(features_dir=F.OUT_DIR, boot: int | None = None, do_register: bool = True, fit=None) -> dict:
     """Fit Composite (current defaults) on the training seasons of the current build, score the validation season
     against the v0 bar, log one run in experiment `projections` with the model (signature, input example) and
@@ -204,16 +227,13 @@ def register(features_dir=F.OUT_DIR, boot: int | None = None, do_register: bool 
     boot = E.BOOT if boot is None else boot
     path = features_dir / M.CURRENT
     full = M.require_make_history(pd.read_parquet(path), "register")
-    check_serving_input(full, M.feature_list())          # a full build must pass the guard, every season
+    check_serving_input(full, M.feature_list(), extra=M.FALLBACK_COLS)   # a full build passes the guard, every season
     openers = season_openers(full)
     df = full[full["split"].isin(["train", "valid"])].reset_index(drop=True)
     train, valid = df[df["split"] == "train"], df[df["split"] == "valid"]
     seasons = sorted(int(s) for s in train["season"].unique())
     model = (fit or (lambda d: M.Composite(M.feature_list()).fit(d)))(train)
-    scored = valid.join(model.predict(valid).add_prefix("pred_"))
-    report = E.evaluate(scored, boot=boot)
-    cmp = E.compare(M.v0_bar_scored(df), scored, ref=valid, boot=boot, allow_unmatched_headline=False)
-    score = M.score_row(cmp)
+    scored, report, cmp, score = score_split(df, model, "valid", boot)
     sha = F.file_sha256(path)
     cutoff = pd.Timestamp(train["game_date"].max()).date().isoformat()
     tags = {"model": "composite-hgb", "training_seasons": ",".join(map(str, seasons)),
@@ -237,7 +257,7 @@ def register(features_dir=F.OUT_DIR, boot: int | None = None, do_register: bool 
         mlflow.log_figure(E.reliability_figure(report["calibration"], "composite P(plays), valid"),
                           "eval/valid_reliability.png")
         mlflow.log_text(cmp.to_csv(index=False), "compare/vs_v0_bar.csv")
-        example = serving_frame(train, model.features).dropna(subset=["min_szn", "prior_gp"]).head(3)
+        example = serving_frame(train, model.features, fallback_columns(model)).dropna(subset=["min_szn", "prior_gp"]).head(3)
         info = mlflow.pyfunc.log_model(name="model", python_model=CompositePyFunc(model, openers),
                                        signature=signature(model, train), input_example=example,
                                        pip_requirements=pip_requirements(("scikit-learn", "scipy")),
@@ -249,3 +269,162 @@ def register(features_dir=F.OUT_DIR, boot: int | None = None, do_register: bool 
     print(f"valid 2025 vs v0 bar: score {score['diff']:+.4f} [{score['lo']:+.4f}, {score['hi']:+.4f}]")
     print(E.headline_table({"valid": report}).to_string())
     return out
+
+
+# ------------------------------------------------------------------------------- the test season: once per finalist
+
+FINAL_TAG = "final_of_version"      # run tag on a test-season read: the fbb-projection version it scored
+FINAL_EXPERIMENT = "projections"    # where final_test logs (the step-B backtest logs to `backtests`)
+
+
+def test_season() -> int:
+    """The season features.SPLITS holds out as the test season."""
+    return next(s for s, v in F.SPLITS.items() if v == "test")
+
+
+UNTRACKED_BLOCKS = ("src/", "tests/", "sql/", "analysis/")   # untracked files here can be imported or run
+
+
+def blocking_paths(porcelain: str) -> list[str]:
+    """Paths in `git status --porcelain -uall` output that make the tree unclean for a test-season read: any change
+    to a tracked file (anywhere), and untracked files under UNTRACKED_BLOCKS. Other untracked files (a notebook
+    someone keeps locally, say) are ignored."""
+    out = []
+    for line in porcelain.splitlines():
+        if len(line) < 4:
+            continue
+        code, path = line[:2], line[3:].split(" -> ")[-1].strip('"')
+        if code != "??" or path.startswith(UNTRACKED_BLOCKS):
+            out.append(path)
+    return out
+
+
+def finalist_git_state(root=None) -> dict:
+    """HEAD and the finalist cleanliness rule (blocking_paths) of the checkout; git_dirty "true"/"false", or empty
+    values when git isn't available."""
+    import subprocess
+
+    from fbb import config
+
+    def git(*args):
+        try:
+            r = subprocess.run(["git", *args], cwd=root or config.ROOT, capture_output=True, text=True, timeout=10)
+        except (OSError, subprocess.SubprocessError):
+            return None
+        return r.stdout if r.returncode == 0 else None
+    head, status = git("rev-parse", "HEAD"), git("status", "--porcelain", "-uall")
+    if head is None or status is None:
+        return {"git_sha": "", "git_dirty": "", "dirty_paths": []}
+    paths = blocking_paths(status)
+    return {"git_sha": head.strip(), "git_dirty": str(bool(paths)).lower(), "dirty_paths": paths}
+
+
+def check_finalist(model_tags: dict, git: dict, label: str = "model") -> None:
+    """Raise unless a test-season read may run: the checkout is clean by finalist_git_state's rule (no tracked
+    change anywhere, no untracked file under src/ tests/ sql/ analysis/) and the model's run was logged from this
+    very commit, from a clean tree, on the current feature version. So the number can be reproduced from the commit
+    it names."""
+    head, sha = git.get("git_sha") or "", model_tags.get("git_sha") or ""
+    problems = []
+    if not head:
+        problems.append("git state unavailable")
+    if git.get("git_dirty") != "false":
+        shown = git.get("dirty_paths") or []
+        problems.append("uncommitted changes or untracked code" + (f" ({', '.join(shown[:5])})" if shown else ""))
+    if sha != head:
+        problems.append(f"{label} was logged from {sha[:8] or 'an unknown commit'}, HEAD is {head[:8] or 'unknown'}")
+    if model_tags.get("git_dirty") != "false":
+        problems.append(f"{label} was logged from a dirty tree")
+    if str(model_tags.get("feature_version")) != str(F.FEATURE_VERSION):
+        problems.append(f"{label} was fit on features v{model_tags.get('feature_version')}, "
+                        f"this build is v{F.FEATURE_VERSION}")
+    if problems:
+        raise RuntimeError("refusing to read the test season: " + "; ".join(problems))
+
+
+def finished_finals(client, experiment: str, version, model_run_id: str | None = None) -> list[str]:
+    """Run ids of finished test-season reads in `experiment` of `version`, or of the same model run under another
+    version number (a crashed or killed run doesn't count)."""
+    exp = client.get_experiment_by_name(experiment)
+    if exp is None:
+        return []
+    keys = [f"tags.{FINAL_TAG} = '{version}'"] + ([f"tags.model_run_id = '{model_run_id}'"] if model_run_id else [])
+    found = []
+    for key in keys:
+        found += [r.info.run_id for r in client.search_runs(
+            [exp.experiment_id], filter_string=f"{key} and attributes.status = 'FINISHED'")
+            if r.data.tags.get(FINAL_TAG) is not None]
+    return list(dict.fromkeys(found))
+
+
+def finalist_guard(version: int, experiment: str, client=None, git: dict | None = None) -> str:
+    """check_finalist on fbb-projection `version`, and refuse if `experiment` already holds a finished test-season
+    read of it (the rule: once per finalist; a crashed run is rerun unchanged). Returns the model's run id."""
+    import mlflow
+
+    from fbb.ml import tracking
+
+    if client is None:
+        tracking.configure()
+        client = mlflow.MlflowClient()
+    run_id = client.get_model_version(MODEL_NAME, str(version)).run_id
+    check_finalist(client.get_run(run_id).data.tags, finalist_git_state() if git is None else git,
+                   f"{MODEL_NAME} v{version}")
+    done = finished_finals(client, experiment, version, run_id)
+    if done:
+        raise RuntimeError(f"refusing to read the test season: {MODEL_NAME} v{version} (model run {run_id[:8]}) "
+                           f"already has a finished test-season run in {experiment} ({', '.join(r[:8] for r in done)})")
+    return run_id
+
+
+def load_composite(version: int):
+    """The fbb.ml.models.Composite inside registered fbb-projection `version`."""
+    return mlflow.pyfunc.load_model(f"models:/{MODEL_NAME}/{version}").unwrap_python_model().model
+
+
+def final_test(version: int, features_dir=F.OUT_DIR, client=None, git: dict | None = None, load=None) -> dict:
+    """Pre-registered deviance gate (rule 1): registered fbb-projection `version`, no refit, scores the test
+    season's rows of the current build against the v0 bar (fit on train, picked on valid) exactly as register
+    scores valid (score_split, E.BOOT dates x players resamples, E.SEED). Passes iff the headline score's 95% CI
+    upper bound < 0. Guarded (finalist_guard: clean tree, model logged from HEAD, not run before); logs one run in
+    `projections` tagged with the version. `client`, `git`, `load` are for tests."""
+    import mlflow
+
+    from fbb.ml import evaluate as E
+    from fbb.ml import models as M
+    from fbb.ml import tracking
+
+    model_run = finalist_guard(version, FINAL_EXPERIMENT, client, git)       # before any test-season row is read
+    model = (load or load_composite)(version)
+    season, boot = test_season(), E.BOOT
+    path = features_dir / M.CURRENT
+    full = M.require_make_history(pd.read_parquet(path), "final-test")
+    check_serving_input(full, model.features, extra=fallback_columns(model))
+    df = full[full["split"].isin(["train", "valid", "test"])].reset_index(drop=True)
+    scored, report, cmp, score = score_split(df, model, "test", boot)
+    passes = bool(score["hi"] < 0)
+    sha = F.file_sha256(path)
+    cutoff = pd.Timestamp(scored["game_date"].max()).date().isoformat()
+    tags = {FINAL_TAG: str(version), "test_season_read": "yes", "season": str(season), "model_run_id": model_run}
+    with tracking.start_run(FINAL_EXPERIMENT, run_name=f"{MODEL_NAME} v{version} final test {season} vs v0 bar",
+                            data_cutoff=cutoff, feature_version=F.FEATURE_VERSION, tags=tags) as run:
+        mlflow.log_params({"model_name": MODEL_NAME, "model_version": version, "model_run_id": model_run,
+                           "season": season, "features": path.name, "parquet_sha256": sha,
+                           "features_run_id": features_run_id(sha), "boot": boot, "seed": E.SEED,
+                           "test_rows": len(scored), "p_play_pop": E.P_PLAY_POP,
+                           "gate": "headline score vs the v0 bar: 95% CI upper bound < 0"})
+        mlflow.log_metrics(E.metrics_dict(report, "test"))
+        mlflow.log_metrics({"test.headline.score_vs_v0_bar": score["diff"],
+                            "test.headline.score_vs_v0_bar_lo": score["lo"],
+                            "test.headline.score_vs_v0_bar_hi": score["hi"], "gate.passes": float(passes)})
+        mlflow.log_text(report["table"].to_csv(index=False), "eval/test_slices.csv")
+        mlflow.log_text(report["calibration"].to_csv(index=False), "eval/test_calibration.csv")
+        mlflow.log_figure(E.reliability_figure(report["calibration"], f"{MODEL_NAME} v{version} P(plays), test"),
+                          "eval/test_reliability.png")
+        mlflow.log_text(cmp.to_csv(index=False), "compare/vs_v0_bar.csv")
+    print(f"MLflow run {run.info.run_id} (experiment {FINAL_EXPERIMENT}); {MODEL_NAME} v{version}, test {season}")
+    print(f"test {season} vs v0 bar: score {score['diff']:+.4f} [{score['lo']:+.4f}, {score['hi']:+.4f}]; "
+          f"rule CI upper < 0: {'PASS' if passes else 'FAIL'}")
+    print(E.headline_table({"test": report}).to_string())
+    return {"run_id": run.info.run_id, "model_run_id": model_run, "score_vs_v0_bar": score, "passes": passes,
+            "report": report, "season": season}

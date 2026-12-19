@@ -239,7 +239,8 @@ One row per player x team game, built from `core.player_games` as known before t
 (missed-game streak, share of recent games played), minutes and per-36 rates over several windows, shrunk
 FG%/FT%, usage share and position, last season's line, schedule (rest, back-to-backs), opponent pace and
 allowed stats, games since returning from an absence (and how long it was), conference standings and the
-playoff race (play-in margin, eliminated, clinched), and rotation teammates sitting tonight. Every column, with the reason it's there, is in `FEATURES` in
+playoff race (play-in margin, eliminated, clinched), and rotation teammates who sat the team's previous game
+(since `FEATURE_VERSION` 7; v4-v6 read tonight's box score). Every column, with the reason it's there, is in `FEATURES` in
 `src/fbb/ml/features.py`; labels are played, minutes and the box score. Since `FEATURE_VERSION` 6 the table also
 carries the make% inputs (`MAKE_INPUTS`, not tree features): `mk_szn_fgm/fga/ftm/fta`, this season's makes and
 attempts before the game, and `mk_prev_*`, last season's totals (2022's from the per-game file). They're built from
@@ -251,7 +252,10 @@ slice would give zero attempts).
   in-season position as of the latest load, which is what serving reads. A season with no pool raises.
 
 - Rows cover every game of a player's team during his stints with it, so games he sat are rows too. A rotation
-  player's last stint runs to the end of the season, so injuries he never returned from are included.
+  player's last stint runs to the end of the season, so injuries he never returned from are included, and his first
+  stint starts on opening night when he ended last season on the same team as a rotation player (`head_eligible` = 1:
+  that first row exists whether or not he played it). Any other stint's first row (a debut, a signing, the first
+  game after a trade) is a game played by construction.
 - Splits by season: train 2022-2024, validate 2025, test 2026, later seasons live.
 - Output: `data/ml/features_v<N>.parquet` (git-ignored, about 25 s to build), logged as a run in the MLflow
   experiment `features` with the file, its SHA-256, the feature catalog and blank rates. `--no-log` skips MLflow.
@@ -277,13 +281,13 @@ missed in a row); the bar uses whichever has the lowest log loss on the validati
 ```bash
 python -m fbb.ml.baseline                  # score train + valid, log one run per version (experiment `projections`)
 python -m fbb.ml.baseline --no-log --boot 200
-python -m fbb.ml.baseline --include-test   # the test season too (keep it for the final comparison)
 ```
 
 `fbb.ml.evaluate` scores any model's predictions (`pred_<column>` next to the feature table):
 - Poisson deviance per counting stat (makes and attempts separately, so FG%/FT% follow), minutes MAE, both on
   games played; P(plays) log loss, Brier score and calibration on the availability rows (10+ recent minutes, or last
-  season's minutes per game before his first game this season).
+  season's minutes per game before his first game this season), minus the stint first rows that exist only because
+  he played (`evaluate.biased_first_rows`: unextended and not head-eligible).
 - `ev_dev_<stat>`: deviance of P(plays) x line on the availability rows, games missed counted as 0 (the number a
   lineup decision uses). `wse_fg_pct` / `wse_ft_pct`: error of the implied FG%/FT%, weighted by attempts.
 - Selection score (`compare` only, fixed before any ablation): the relative change in `ev_dev`, averaged over the
@@ -301,9 +305,9 @@ python -m fbb.ml.baseline --include-test   # the test season too (keep it for th
 #### Models: `python -m fbb.ml.models`
 
 The projection model has the simulator's shape, line = P(plays) x minutes x per-minute rates, all
-HistGradientBoosting: a classifier for P(plays) (never reading the teammates-out features, which at serving
-come only from injury tags), a regressor for minutes on games played, and a Poisson-loss rate per counting stat
-with minutes as the exposure. Makes are attempts x an empirical-Bayes beta-binomial FG%/FT%: a Beta prior per
+HistGradientBoosting: a classifier for P(plays) on the availability rows (every feature is known before tip-off since
+v7, so it reads them all; the biased stint first rows get v0's streak P(plays) instead, `p_play_fallback`), a
+regressor for minutes on games played, and a Poisson-loss rate per counting stat with minutes as the exposure. Makes are attempts x an empirical-Bayes beta-binomial FG%/FT%: a Beta prior per
 position plus last season's makes, with a drift strength between seasons, fit by marginal likelihood on the training
 player-seasons, then updated with this season's makes before the game (`Composite(make_pct="shrunk")` keeps the feature
 table's fixed shrink). Features are pre-binned to HGB's quantile bins, which keeps the minutes-weighted fits fast.
@@ -337,9 +341,10 @@ but `stopping` and `refit`).
 mean): quantile-loss HGB, the same widened by conformalized quantile regression, or the mean plus leave-one-season-out
 residual quantiles. `fbb.ml.evaluate` scores it with pinball loss and [p10, p90] coverage.
 
-`ablate` fits one model per arm on 2022-24 and compares them on 2025 with `compare(ref=features_v4)`: rotation
-cutoff 15 vs 10, teammates-out with vs without (an upper bound: box scores in training, tags at serving), race
-group with vs without, and the full model vs the v0 bar. Results are saved to `data/ml/ablation/` (git-ignored)
+`ablate` is the v4 record (MLflow 19e70a6b): one model per arm on 2022-24, compared on 2025 with
+`compare(ref=features_v4)`: rotation cutoff 15 vs 10, teammates-out with vs without (then same-day, so an upper bound),
+race group with vs without, and the full model vs the v0 bar. It no longer re-runs (its arms are v4 builds, without
+v7's columns) and says so; the other studies use the current build. Results are saved to `data/ml/ablation/` (git-ignored)
 before they are logged as one parent run with a nested run per arm. The recorded run (on the v4 builds) used the
 earlier availability rows (`min_ewm >= 10` only); a re-run uses the current ones, logs `p_play_pop`, and uses beta-binomial
 make% (the current default), so its fgm/ftm numbers differ from that record too.
@@ -351,7 +356,8 @@ Tests: `tests/test_ml_models.py`.
 the v0 bar, and logs the model as an MLflow pyfunc with a signature and input example, registered as
 `fbb-projection`. It never moves the `@champion` alias (the Phase 4 backtest decides). Input: feature-table rows;
 output per row: `p_play`, the mean line given he plays (minutes and every count stat) and
-`minutes_p10` / `_p50` / `_p90`.
+`minutes_p10` / `_p50` / `_p90`. A model with the P(plays) fallback (v3 on) also needs the meta columns
+`stint_game_no`, `extended` and `head_eligible`; the guard checks them.
 
 **Build full seasons, then subset dates.** Run `features.build` on every game since last season's opener and take
 the dates to score from its output. A build on a date-filtered slice of the box scores restarts every
@@ -363,6 +369,37 @@ same row's season rates and minutes (zero-filled or from another build); or a te
 0.45 per day since opening night minus 5 (the slice; every full build 2022-27 clears it by at least 1.9 games; on real
 2025 and 2027 builds, slices that drop 2-3 weeks or more tripped on every date and ones that drop about a week
 didn't). Tests: `tests/test_ml_pyfunc.py`.
+
+#### Decision-level backtest: `python -m fbb.ml.backtest`
+
+Replays the league's real matchups of a season: at each week's start and mid-week, both teams' rest of the week is
+simulated (`analysis/lineup.py`'s model, the same random numbers for both arms) with v0's inputs and with the
+model's, and P(win each category) and P(win the week) are scored against the real results. Inputs are built as of
+the decision day: `features.build` on box scores before that day plus a placeholder game, then one row per remaining
+game with that game's schedule and opponent (`asof_build`, `game_rows`). A player's team is his last box-score team
+(there is no dated roster history). Logged to the MLflow experiment `backtests`; decisions are saved to
+`data/ml/backtest/` (git-ignored).
+
+```bash
+python -m fbb.ml.backtest --season 2025 --model-uri runs:/<run id>/model   # a logged model vs v0
+python -m fbb.ml.backtest --season 2025 --version 3                         # a registered version
+python -m fbb.ml.backtest --season 2025 --version 3 --no-log --limit 6      # quick look, first 6 matchups
+```
+
+The gate for `@champion`: the 95% upper bound (matchup-cluster bootstrap) of the mean Brier score over the 9
+P(win category) values, model minus v0, at most +0.009; the P(win week) Brier difference at most +0.01; and held-out
+deviance better than the v0 bar (CI upper bound below 0). Then the owner decides. Both test-season checks run once
+per finalist, with fixed settings:
+
+```bash
+python -m fbb.ml.models final-test --version 3    # deviance vs the v0 bar on the test season (experiment projections)
+python -m fbb.ml.backtest --final --version 3     # the backtest on the test season + the category gate (backtests)
+```
+
+Both refuse to run unless the checkout is clean (no tracked change anywhere, no untracked file under `src/`,
+`tests/`, `sql/` or `analysis/`), the model version was logged from the current commit (its
+`git_sha` tag equals HEAD, from a clean tree) on the current feature version (v7), and no finished run of that version exists yet; a crashed run can be
+rerun. Tests: `tests/test_ml_backtest.py`, `tests/test_ml_pyfunc.py`.
 
 ### Notebooks
 

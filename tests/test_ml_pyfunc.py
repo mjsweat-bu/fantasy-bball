@@ -57,6 +57,15 @@ def test_guard_passes_a_full_build_and_its_date_subsets(built, openers):
             P.check_serving_input(rows, FEATS, o)
 
 
+def test_fallback_columns_are_required_only_by_a_model_with_the_fallback(built, openers, model):
+    assert P.fallback_columns(model) == M.FALLBACK_COLS                  # fit with the v0 streak fallback (default)
+    bare = built.drop(columns=M.FALLBACK_COLS)
+    P.check_serving_input(bare, FEATS, openers)                          # a model without one (v1, v2) never asks
+    with pytest.raises(ValueError, match="missing columns"):
+        P.check_serving_input(bare, FEATS, openers, extra=P.fallback_columns(model))
+    assert P.fallback_columns(M.Composite(FEATS)) == []                 # unfit: no fallback lookup yet
+
+
 @pytest.mark.parametrize("keep_last_season", [True, False])
 def test_guard_trips_on_a_date_filtered_build(built, openers, keep_last_season):
     sl = sliced_build(20, keep_last_season)
@@ -124,7 +133,7 @@ def test_pyfunc_round_trip_and_guard(tmp_path, model, built, openers):
     still raises on a date-filtered build and on a missing column the signature marks optional."""
     mlflow.pyfunc.save_model(str(tmp_path / "m"), python_model=P.CompositePyFunc(model, openers),
                              signature=P.signature(model, built),
-                             input_example=P.serving_frame(built, FEATS).head(3),
+                             input_example=P.serving_frame(built, FEATS, P.fallback_columns(model)).head(3),
                              pip_requirements=P.pip_requirements(("scikit-learn", "scipy")))
     loaded = mlflow.pyfunc.load_model(str(tmp_path / "m"))
     got = loaded.predict(built)
@@ -154,7 +163,7 @@ def test_register_logs_and_registers_without_alias(tmp_path, monkeypatch, model,
         seen.append(set(train["split"]))
         return model
 
-    monkeypatch.setattr(M, "v0_bar_scored", lambda d: (seen.append(set(d["split"])),
+    monkeypatch.setattr(M, "v0_bar_scored", lambda d, split="valid": (seen.append(set(d["split"])),
                                                        d[d["split"] == "valid"].join(
                                                            model.predict(d[d["split"] == "valid"])
                                                            .assign(minutes=lambda p: p["minutes"] + 1)
@@ -178,3 +187,135 @@ def test_main_dispatches_register(monkeypatch):
     monkeypatch.setattr(P, "register", lambda d, boot, do_register: got.update(boot=boot, reg=do_register))
     M.main(["register", "--boot", "7", "--no-register"])
     assert got == {"boot": 7, "reg": False}
+
+
+# ------------------------------------------------------------------------------------- final test (test season once)
+
+HEAD = "a" * 40
+CLEAN = {"git_sha": HEAD, "git_branch": "main", "git_dirty": "false"}
+
+
+def model_tags(**kw):
+    return {"git_sha": HEAD, "git_dirty": "false", "feature_version": str(F.FEATURE_VERSION), **kw}
+
+
+def test_check_finalist_needs_a_clean_tree_and_a_model_from_head():
+    P.check_finalist(model_tags(), CLEAN)                                # passes
+    bad = [(model_tags(), {**CLEAN, "git_dirty": "true"}, "uncommitted"),
+           (model_tags(), {**CLEAN, "git_sha": ""}, "git state unavailable"),
+           (model_tags(git_sha="b" * 40), CLEAN, "logged from bbbbbbbb, HEAD is aaaaaaaa"),
+           (model_tags(git_dirty="true"), CLEAN, "dirty tree"),
+           ({k: v for k, v in model_tags().items() if k != "git_dirty"}, CLEAN, "dirty tree"),   # untagged = dirty
+           (model_tags(feature_version="6"), CLEAN, "features v6")]
+    for tags, git, msg in bad:
+        with pytest.raises(RuntimeError, match=msg):
+            P.check_finalist(tags, git)
+
+
+@pytest.fixture
+def store(tmp_path, monkeypatch):
+    """A local MLflow store in tmp_path (never the real one) and a helper that registers a version whose run
+    carries the given tags."""
+    import functools
+
+    from fbb.ml import tracking
+    monkeypatch.setattr(tracking, "LOCAL_DIR", tmp_path / "mlruns")
+    monkeypatch.setattr(tracking, "start_run", functools.partial(tracking.start_run, env={}))
+    tracking.configure(env={})
+    monkeypatch.delenv("MLFLOW_EXPERIMENT_ID", raising=False)
+    mlflow.set_experiment("Default")        # an earlier test's active experiment id doesn't exist in this store
+    client = mlflow.MlflowClient()
+
+    def version(**tags):
+        with mlflow.start_run(tags=model_tags(**tags)) as r:
+            pass
+        if not client.search_registered_models(f"name = '{P.MODEL_NAME}'"):
+            client.create_registered_model(P.MODEL_NAME)
+        return int(client.create_model_version(P.MODEL_NAME, f"runs:/{r.info.run_id}/model", r.info.run_id).version)
+    return client, version
+
+
+def test_final_test_scores_the_test_season_once(tmp_path, monkeypatch, store, model, built):
+    client, version = store
+    v = version()
+    frame = built.assign(split=built["season"].map({T.PREV: "train", T.SEASON: "valid"}))
+    frame = pd.concat([frame, frame[frame["season"] == T.SEASON].assign(split="test")], ignore_index=True)
+    frame.to_parquet(tmp_path / M.CURRENT, index=False)
+    seen = []
+
+    def bar(d, split="valid"):          # v0 stand-in: the model's line with 1 more minute (so the model wins)
+        seen.append((set(d["split"]), split))
+        rows = d[d["split"] == split]
+        return rows.join(model.predict(rows).assign(minutes=lambda p: p["minutes"] + 1).add_prefix("pred_"))
+    monkeypatch.setattr(M, "v0_bar_scored", bar)
+    loaded = []
+    out = P.final_test(v, tmp_path, client=client, git=CLEAN, load=lambda ver: loaded.append(ver) or model)
+    assert loaded == [v] and seen == [({"train", "valid", "test"}, "test")]
+    assert out["report"]["table"]["n"].max() <= (frame["split"] == "test").sum()
+    assert out["passes"] == bool(out["score_vs_v0_bar"]["hi"] < 0)
+    run = mlflow.get_run(out["run_id"])
+    assert run.data.tags[P.FINAL_TAG] == str(v) and run.data.tags["test_season_read"] == "yes"
+    assert run.data.tags["model_run_id"] == client.get_model_version(P.MODEL_NAME, str(v)).run_id
+    assert "test.headline.score_vs_v0_bar_hi" in run.data.metrics and "gate.passes" in run.data.metrics
+    assert run.data.params["boot"] == "1000" and run.data.params["model_version"] == str(v)
+    with pytest.raises(RuntimeError, match="already has a finished"):       # once per finalist
+        P.final_test(v, tmp_path, client=client, git=CLEAN, load=lambda ver: model)
+    model_run = run.data.tags["model_run_id"]
+    again = int(client.create_model_version(P.MODEL_NAME, f"runs:/{model_run}/model", model_run).version)
+    with pytest.raises(RuntimeError, match="already has a finished"):       # same model under a new version number
+        P.finalist_guard(again, P.FINAL_EXPERIMENT, client, CLEAN)
+    client.set_terminated(out["run_id"], status="FAILED")                    # a crashed run may be rerun
+    assert P.finalist_guard(v, P.FINAL_EXPERIMENT, client, CLEAN)
+    assert P.finalist_guard(again, P.FINAL_EXPERIMENT, client, CLEAN)
+
+
+def test_final_test_refuses_before_reading_anything(tmp_path, store):
+    client, version = store
+    stale, dirty = version(git_sha="b" * 40), version(git_dirty="true")
+    nothing = tmp_path / "no-such-dir"                                       # reading features would fail differently
+    for v, git in ((stale, CLEAN), (dirty, CLEAN), (version(), {**CLEAN, "git_dirty": "true"})):
+        with pytest.raises(RuntimeError, match="refusing to read the test season"):
+            P.final_test(v, nothing, client=client, git=git, load=lambda ver: pytest.fail("loaded the model"))
+
+
+def test_main_dispatches_final_test(monkeypatch):
+    got = {}
+    monkeypatch.setattr(P, "final_test", lambda v, d: got.update(version=v))
+    M.main(["final-test", "--version", "3"])
+    assert got == {"version": 3}
+    with pytest.raises(SystemExit):
+        M.main(["final-test"])                                               # the version is required
+
+
+def test_untracked_files_block_only_under_code_dirs():
+    status = "\n".join([
+        "?? notebooks/shot_chart.ipynb",          # someone's local notebook: ignored
+        "?? data/ml/features_v7.parquet",
+        "?? scratch.py",
+        "?? src/fbb/ml/new_thing.py",              # importable: blocks
+        "?? tests/test_new.py", "?? sql/analysis/x.sql", "?? analysis/y.py",
+        " M README.md",                            # tracked change anywhere: blocks
+        "M  notebooks/losers.ipynb",
+        "R  src/a.py -> src/b.py",
+    ])
+    assert P.blocking_paths(status) == ["src/fbb/ml/new_thing.py", "tests/test_new.py", "sql/analysis/x.sql",
+                                        "analysis/y.py", "README.md", "notebooks/losers.ipynb", "src/b.py"]
+    assert P.blocking_paths("?? notebooks/shot_chart.ipynb\n") == []
+    P.check_finalist(model_tags(), {**CLEAN, "git_dirty": "false", "dirty_paths": []})
+
+
+def test_finalist_git_state_in_a_real_checkout(tmp_path):
+    import subprocess
+
+    def git(*a):
+        subprocess.run(["git", *a], cwd=tmp_path, check=True, capture_output=True)
+    git("init", "-q")
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "a.py").write_text("x = 1\n")
+    git("add", "."), git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "init")
+    (tmp_path / "notebooks").mkdir()
+    (tmp_path / "notebooks" / "shot_chart.ipynb").write_text("{}")
+    s = P.finalist_git_state(tmp_path)
+    assert s["git_dirty"] == "false" and len(s["git_sha"]) == 40
+    (tmp_path / "src" / "b.py").write_text("y = 2\n")
+    assert P.finalist_git_state(tmp_path)["dirty_paths"] == ["src/b.py"]

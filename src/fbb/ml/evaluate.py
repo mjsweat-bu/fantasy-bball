@@ -44,7 +44,8 @@ COUNT_STATS = ["pts", "reb", "ast", "stl", "blk", "tov", "fg3m", "fgm", "fga", "
 CATEGORIES = {"pts": ["pts"], "reb": ["reb"], "ast": ["ast"], "fg3m": ["fg3m"], "stl": ["stl"], "blk": ["blk"],
               "tov": ["tov"], "fg_pct": ["fgm", "fga"], "ft_pct": ["ftm", "fta"]}
 P_PLAY_MIN_EWM = 10.0      # availability rows: players averaging this many recent minutes (owner's call)
-P_PLAY_POP = f"coalesce(min_ewm, prior_min) >= {P_PLAY_MIN_EWM:g}, minus unextended stint first rows"  # logged
+P_PLAY_POP = (f"coalesce(min_ewm, prior_min) >= {P_PLAY_MIN_EWM:g}, minus unextended stint first rows that weren't "
+              "head-eligible")  # logged
 BOOT = 1000
 SEED = 20261217
 CLUSTERS = ("game_date", "nba_player_id")
@@ -70,12 +71,23 @@ def in_window(df: pd.DataFrame) -> pd.Series:
     return pd.to_datetime(df["game_date"]) <= end
 
 
+def biased_first_rows(df: pd.DataFrame) -> pd.Series:
+    """First rows of stints the head rule didn't apply to (features.py docstring): a debut, a new signing, the first
+    game after a trade. They exist only because he played (played = 1 by construction), so they carry no
+    availability signal. A head-eligible stint's first row exists whether or not he played it, so it stays in
+    (2026-12-18: dropping those too left "no game yet this season" with ~90% sitters, and P(plays) ~0.03 on opening
+    night). Frames without `head_eligible` (feature files before v7) count every unextended first row, as before."""
+    first = (df["stint_game_no"] == 1) & (df["extended"] == 0)
+    if "head_eligible" in df:
+        first &= df["head_eligible"].fillna(0) == 0
+    return first
+
+
 def p_play_rows(df: pd.DataFrame) -> pd.Series:
     """The rows P(plays) is trained and scored on: recent minutes (min_ewm, or last season's prior_min before his
-    first game this season, e.g. hurt on opening night; owner 2026-12-17) at least P_PLAY_MIN_EWM, minus the first
-    row of a stint that wasn't head-extended (played by construction)."""
-    first_row = (df["stint_game_no"] == 1) & (df["extended"] == 0)
-    return (df["min_ewm"].fillna(df["prior_min"]) >= P_PLAY_MIN_EWM) & ~first_row
+    first game this season, e.g. hurt on opening night; owner 2026-12-17) at least P_PLAY_MIN_EWM, minus the biased
+    first rows of stints (biased_first_rows)."""
+    return (df["min_ewm"].fillna(df["prior_min"]) >= P_PLAY_MIN_EWM) & ~biased_first_rows(df)
 
 
 def headline_rows(df: pd.DataFrame) -> pd.Series:
@@ -86,6 +98,7 @@ def slices(df: pd.DataFrame) -> dict[str, pd.Series]:
     """Named row masks. min_ewm bands: 10-15 is the band between the old (v4) and current ROTATION_MIN."""
     date = pd.to_datetime(df["game_date"])
     ms, m = df["missed_streak"], df["min_ewm"]
+    tmo = df["out_min_prev"] if "out_min_prev" in df else df["out_min_tonight"]    # v7 lagged; v4-v6 same-day
     out = {"headline": headline_rows(df), "all": pd.Series(True, index=df.index),
            "extended_0": df["extended"] == 0, "extended_1": df["extended"] == 1,
            "in_window": in_window(df), "april": date.dt.month == 4}
@@ -93,7 +106,7 @@ def slices(df: pd.DataFrame) -> dict[str, pd.Series]:
         out[f"missed_{name}"] = (ms >= lo) & (ms <= hi)
     out.update({"min_lt10": m < 10, "min_10_15": (m >= 10) & (m < 15), "min_15plus": m >= 15, "min_blank": m.isna(),
                 "eliminated": df["eliminated"] == 1, "clinched_top6": df["clinched_top6"] == 1,
-                "teammates_out": df["out_min_tonight"] > 0, "no_teammates_out": df["out_min_tonight"] == 0})
+                "teammates_out": tmo > 0, "no_teammates_out": tmo == 0})
     seasons = sorted(df["season"].unique())
     if len(seasons) > 1:
         out.update({f"season_{s}": df["season"] == s for s in seasons})
