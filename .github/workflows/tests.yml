@@ -24,7 +24,8 @@ jobs:
         with:
           python-version: "3.12"
       - name: Install (slim analysis set + dashboard server)
-        run: pip install -r requirements-analysis.txt -r dashboard/requirements.txt
+        # httpx: starlette's TestClient needs it for tests/test_dashboard_api.py (same pins as requirements.txt).
+        run: pip install -r requirements-analysis.txt -r dashboard/requirements.txt httpx==0.28.1 httpcore==1.0.9
       - name: Tests (offline)
         run: python -m pytest -q
       - uses: actions/setup-node@v5

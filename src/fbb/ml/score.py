@@ -314,10 +314,10 @@ def window_tag(w: dict) -> str:
 
 def logged_windows(client=None) -> set[str]:
     """`window` tags of the finished live runs in the live experiment."""
-    import mlflow
-
-    from fbb.ml import tracking
     if client is None:
+        import mlflow
+
+        from fbb.ml import tracking
         tracking.configure()
         client = mlflow.tracking.MlflowClient()
     exp = client.get_experiment_by_name(LIVE_EXPERIMENT)

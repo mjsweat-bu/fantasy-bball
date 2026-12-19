@@ -97,6 +97,7 @@ def test_compare_frame_with_no_common_rows_is_empty():
 
 
 def test_refresh_never_fails_on_the_compare(monkeypatch, capsys):
+    pytest.importorskip("nba_api")      # fbb.refresh imports the loaders; not in the slim install
     from fbb import refresh
 
     def boom():
