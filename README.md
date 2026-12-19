@@ -317,6 +317,8 @@ python -m fbb.ml.models makes              # make%: fixed shrink vs beta-binomia
 python -m fbb.ml.models makes --loso       # make%: leave-one-season-out check of the prior (no HGB, not logged, CSV in data/ml/makes/)
 python -m fbb.ml.models stopping           # early stopping: held-out players vs sklearn's random 10% of rows
 python -m fbb.ml.models refit              # final fit: refit at a fixed n_iter (no stopping) vs grouped stopping
+python -m fbb.ml.models register           # fit on 2022-24, log to `projections`, register `fbb-projection` (no alias)
+python -m fbb.ml.models register --no-register --boot 200   # log the run and model, no registry version; fewer bootstrap resamples
 ```
 
 Every HGB fit picks its number of trees by early stopping on the same held-out players (10% of the training
@@ -342,6 +344,25 @@ before they are logged as one parent run with a nested run per arm. The recorded
 earlier availability rows (`min_ewm >= 10` only); a re-run uses the current ones, logs `p_play_pop`, and uses beta-binomial
 make% (the current default), so its fgm/ftm numbers differ from that record too.
 Tests: `tests/test_ml_models.py`.
+
+#### Serving: `fbb-projection` (`src/fbb/ml/pyfunc.py`)
+
+`register` fits the composite with the current defaults on the training seasons (2022-24), scores 2025 against
+the v0 bar, and logs the model as an MLflow pyfunc with a signature and input example, registered as
+`fbb-projection`. It never moves the `@champion` alias (the Phase 4 backtest decides). Input: feature-table rows;
+output per row: `p_play`, the mean line given he plays (minutes and every count stat) and
+`minutes_p10` / `_p50` / `_p90`.
+
+**Build full seasons, then subset dates.** Run `features.build` on every game since last season's opener and take
+the dates to score from its output. A build on a date-filtered slice of the box scores restarts every
+season-to-date column at the slice (the make% inputs go to 0, so make% silently falls back to the prior).
+The pyfunc checks every input (`check_serving_input`) and raises instead of predicting when: a tree feature or make%
+input is missing, or the frame has catalog features the model wasn't fit on (direct calls only: a loaded model's
+signature drops extra columns first, so a scorer checks the model's `feature_version` tag itself); the make% inputs disagree with the
+same row's season rates and minutes (zero-filled or from another build); or a team has played fewer games than
+0.45 per day since opening night minus 5 (the slice; every full build 2022-27 clears it by at least 1.9 games; on real
+2025 and 2027 builds, slices that drop 2-3 weeks or more tripped on every date and ones that drop about a week
+didn't). Tests: `tests/test_ml_pyfunc.py`.
 
 ### Notebooks
 

@@ -9,6 +9,7 @@
     python -m fbb.ml.models makes --loso         # make% leave-one-season-out check (no HGB, not logged)
     python -m fbb.ml.models stopping             # early stopping: grouped (players) vs sklearn's random rows, logged
     python -m fbb.ml.models refit                # final fit: refit at fixed n_iter vs grouped early stopping, logged
+    python -m fbb.ml.models register             # fit on the training seasons, log, register fbb-projection (fbb.ml.pyfunc)
 
 Components of Composite, each fit on the training seasons only:
 - P(plays): HistGradientBoostingClassifier on the availability rows (fbb.ml.evaluate.p_play_rows). It never
@@ -1216,7 +1217,17 @@ def main(argv=None):
                              f"(default {REFIT_MULT})")
     sub.choices["makes"].add_argument("--loso", action="store_true",
                                       help="only the leave-one-season-out make%% check (no HGB, not logged)")
+    sp = sub.add_parser("register", help="fit the composite on the training seasons, log it and register it as "
+                                         "fbb-projection (no alias)")
+    sp.add_argument("--boot", type=int, default=E.BOOT, help="bootstrap resamples (dates x players)")
+    sp.add_argument("--features-dir", type=Path, default=F.OUT_DIR)
+    sp.add_argument("--no-register", action="store_true", help="log the run and the model, no registry version")
     a = p.parse_args(argv)
+    if a.cmd == "register":
+        from fbb.ml import pyfunc
+
+        pyfunc.register(a.features_dir, boot=a.boot, do_register=not a.no_register)
+        return
     if getattr(a, "loso", False):
         run_makes_loso(a.features_dir, boot=a.boot)
         return
