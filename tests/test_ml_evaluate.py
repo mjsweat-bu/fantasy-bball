@@ -201,5 +201,5 @@ def test_minutes_distribution_losses():
     np.testing.assert_allclose(out["below_minutes_p10"][0] + out["above_minutes_p90"][0]
                                + out["cover_minutes_80"][0], 1)
     np.testing.assert_allclose(out["width_minutes_80"][0], [6, 5, 8, 10])
-    from sklearn.metrics import mean_pinball_loss
-    assert np.isclose(out["pinball_minutes_p10"][0].mean(), mean_pinball_loss(y, pred["p10"], alpha=0.1))
+    metrics = pytest.importorskip("sklearn.metrics")       # cross-check only; not in the slim install
+    assert np.isclose(out["pinball_minutes_p10"][0].mean(), metrics.mean_pinball_loss(y, pred["p10"], alpha=0.1))

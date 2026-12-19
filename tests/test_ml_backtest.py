@@ -356,6 +356,7 @@ def test_opening_night_rows_and_the_p_play_fallback_flag(nba):
 # ------------------------------------------------------------------------------------------------- step B (--final)
 
 def test_final_runs_the_test_season_at_the_preregistered_settings():
+    pytest.importorskip("mlflow")       # final() imports fbb.ml.pyfunc; not in the slim install
     calls = []
     out = B.final(3, guard=lambda v, exp: calls.append(("guard", v, exp)),
                   runner=lambda *a, **k: calls.append(("run", a, k)) or {"gate": {"passes": False}})
@@ -367,6 +368,7 @@ def test_final_runs_the_test_season_at_the_preregistered_settings():
 
 
 def test_final_stops_when_the_guard_refuses():
+    pytest.importorskip("mlflow")
     def guard(v, exp):
         raise RuntimeError("refusing to read the test season: dirty")
     with pytest.raises(RuntimeError, match="refusing"):
