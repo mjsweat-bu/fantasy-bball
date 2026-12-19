@@ -8,7 +8,7 @@
 A load of the current season also saves today's ESPN injury tags to
 raw.espn_injury_daily (from the player pool it fetches anyway); --skip-load doesn't.
 To save only the tags: python -m fbb.ingest_injuries (2 ESPN requests).
-It also loads DraftKings betting lines (fbb.ingest_odds, raw.espn_game_odds) for games from
+It also loads betting lines (fbb.ingest_odds, raw.espn_game_odds) for games from
 yesterday to tomorrow after the NBA game logs; a failure there only warns. Backfill with
 python -m fbb.ingest_odds --backfill (~1,230 ESPN requests per season).
 
@@ -109,7 +109,7 @@ if __name__ == "__main__":
         ingest.main(argv + (["--full"] if a.full else []))
         ingest_nba.main([str(a.season)])   # NBA game logs; backfill with python -m fbb.ingest_nba 2022 2027
         if not a.history and a.season == config.current_season():
-            load_odds()                    # DraftKings lines; backfill with python -m fbb.ingest_odds --backfill
+            load_odds()                    # betting lines; backfill with python -m fbb.ingest_odds --backfill
     build()
     if not a.skip_score and not a.history and a.season == config.current_season():
         serve_projections()

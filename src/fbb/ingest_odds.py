@@ -1,4 +1,4 @@
-"""Load DraftKings betting lines for NBA games (from ESPN) into raw.espn_game_odds.
+"""Load betting lines for NBA games (from ESPN) into raw.espn_game_odds: DraftKings, ESPN BET for 2024-25.
 
     python -m fbb.ingest_odds                       -> current season: games from yesterday to
                                                        tomorrow (Eastern), plus any played game
@@ -8,9 +8,10 @@
 
 One request per game to ESPN's core API (no login):
     sports.core.api.espn.com/v2/sports/basketball/leagues/nba/events/{id}/competitions/{id}/odds
-It returns one item per sportsbook. Only the item named exactly 'DraftKings' is kept
-('DraftKings - Live Odds' is in-game and ignored; no other book is used as a fallback).
-A game with no DraftKings item still gets a row (payload null), so the backfill is
+It returns one item per sportsbook. One book per season is kept, by exact name (BOOKS):
+'DraftKings', except 2025 (2024-25), when ESPN carried only 'ESPN BET'. In-game items
+('... - Live Odds') and other books are ignored; there's no fallback within a season.
+A game with no item from its book still gets a row (payload null), so the backfill is
 resumable and doesn't ask for it again. Lines appear about a day before tip, so games
 from yesterday to tomorrow are always re-fetched: that locks in the closing line.
 A re-fetch that finds no line never erases one already stored.
@@ -31,7 +32,8 @@ from fbb.ingest import ensure_schema
 
 URL = ("https://sports.core.api.espn.com/v2/sports/basketball/leagues/nba"
        "/events/{id}/competitions/{id}/odds")
-PROVIDER = "DraftKings"
+BOOK = "DraftKings"
+BOOKS = {2025: "ESPN BET"}      # season -> book where it isn't DraftKings (ESPN had no DraftKings in 2024-25)
 FIRST_SEASON = 2022             # core.team_schedule starts here
 PAUSE = 0.25                    # seconds between requests
 TIMEOUT = 20                    # seconds per request
@@ -45,10 +47,16 @@ PRICE_FORMATS = {"value", "displayValue", "alternateDisplayValue", "decimal", "f
 
 # --- parsing (pure functions, tested offline) ---------------------------------------
 
-def pick_draftkings(response):
-    """The provider item named exactly 'DraftKings' from an /odds response, or None."""
+def book_for(season):
+    """The sportsbook stored for a season."""
+    return BOOKS.get(season, BOOK)
+
+
+def pick_line(response, season):
+    """The provider item named exactly as the season's book from an /odds response, or None."""
+    book = book_for(season)
     for item in (response or {}).get("items") or []:
-        if (item.get("provider") or {}).get("name") == PROVIDER:
+        if (item.get("provider") or {}).get("name") == book:
             return item
     return None
 
@@ -95,7 +103,7 @@ def _price(side, phase, market):
 
 
 def lines(payload):
-    """Spread, moneyline and total from a slimmed DraftKings item, as core.game_odds builds
+    """Spread, moneyline and total from a slimmed book item, as core.game_odds builds
     them: close where present, else current; open only where ESPN kept it.
     Spreads are from each team's side (negative = favorite). The item's top-level `spread`
     is the home team's line; it fills in when a team side has no pointSpread."""
@@ -139,8 +147,8 @@ def implied_points(total, spread):
 
 # --- loading -------------------------------------------------------------------------
 
-def fetch(session, game_id):
-    """The DraftKings item for a game (slimmed), or None if ESPN has no DraftKings line."""
+def fetch(session, game_id, season):
+    """The season's book's item for a game (slimmed), or None if ESPN has no line from that book."""
     for attempt in range(RETRIES):
         try:
             r = session.get(URL.format(id=game_id), params={"lang": "en", "region": "us"}, timeout=TIMEOUT)
@@ -149,7 +157,7 @@ def fetch(session, game_id):
             if r.status_code in (401, 403):
                 raise RuntimeError(f"ESPN answered {r.status_code} for game {game_id}; stopping")
             r.raise_for_status()
-            item = pick_draftkings(r.json())
+            item = pick_line(r.json(), season)
             return slim(item) if item else None
         except (requests.RequestException, ValueError) as e:
             wait = 5 * 2 ** attempt
@@ -200,7 +208,7 @@ def load(conn, seasons, today=None):
     batch, found = [], 0
     start = time.time()
     for i, (season, game_id, game_date) in enumerate(games, 1):
-        payload = fetch(session, game_id)
+        payload = fetch(session, game_id, season)
         found += payload is not None
         batch.append((game_id, season, Json(payload) if payload is not None else None))
         if len(batch) >= COMMIT_EVERY or i == len(games):
@@ -215,7 +223,7 @@ def load(conn, seasons, today=None):
 
 
 def main(argv=None):
-    p = argparse.ArgumentParser(description="Load DraftKings lines for NBA games from ESPN.")
+    p = argparse.ArgumentParser(description="Load NBA betting lines (DraftKings; ESPN BET for 2024-25) from ESPN.")
     p.add_argument("--backfill", nargs="*", type=int, metavar="SEASON",
                    help="every game without a row: all seasons since 2022, or the given ones (first last)")
     a = p.parse_args(argv)
@@ -232,7 +240,7 @@ def main(argv=None):
     try:
         ensure_schema(conn)
         n, found = load(conn, seasons)
-        print(f"--- odds: {n} games fetched, {found} with a DraftKings line")
+        print(f"--- odds: {n} games fetched, {found} with a line")
     finally:
         conn.close()
 

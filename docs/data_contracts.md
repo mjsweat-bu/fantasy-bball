@@ -129,12 +129,12 @@ Filled by `src/fbb/ingest_odds.py` from ESPN's core API, one request per game, n
 |---|---|---|
 | `espn_game_id` | bigint | **PK.** Same id as `core.team_schedule.espn_game_id` (ESPN's event and competition id) |
 | `season` | int | ESPN season (2026-27 → 2027) |
-| `payload` | jsonb | The provider item named exactly `DraftKings`, slimmed (below). **Null = ESPN had no DraftKings line** when fetched |
+| `payload` | jsonb | The provider item named exactly as the season's book, slimmed (below): `DraftKings`, or `ESPN BET` for season 2025. **Null = ESPN had no line from that book** when fetched |
 | `fetched_at` | timestamptz | Last fetch |
 
 **JSON paths** (prices are strings in `american`: `'-4.5'`, `'+160'`, `'236.5'`; parse with `core.american_num()`)
 ```
-payload -> 'provider' ->> 'name'                    'DraftKings' (provider id 40 until ~2025, then 100)
+payload -> 'provider' ->> 'name'                    'DraftKings' (provider id 40 until ~2025, then 100); 'ESPN BET' (58) in 2025
 payload ->> 'details'                               'NO -4.5': the favorite and its spread
 payload ->> 'spread'                                the HOME team's spread (negative = home favored)
 payload ->> 'overUnder'                             total (current)
@@ -150,20 +150,21 @@ payload -> 'homeTeamOdds' | 'awayTeamOdds'
 **Freshness**
 - Lines appear about a day before tip. Every load re-fetches games from yesterday to tomorrow (Eastern),
   so the stored line is the closing line once a game has been fetched after it started. A re-fetch that finds
-  no DraftKings item keeps the line already stored.
+  no item from its book keeps the line already stored.
 - A game fetched with no line is not asked again (except inside that window). `fbb.refresh` runs the daily load;
   `python -m fbb.ingest_odds --backfill [first last]` fills every game without a row.
 
 **Gotchas**
 - Slimmed to save space: `$ref`, `links`, `logos`, `propBets` are dropped; price objects keep only `american`
   (ESPN also sends value / decimal / fraction / display strings); `team` keeps only `{id}` from its `$ref`.
-- Only `DraftKings` is stored. `DraftKings - Live Odds` (in-game) and other books are ignored, with no fallback.
+- One book per season (`BOOKS` in fbb.ingest_odds): `DraftKings`, except season 2025, `ESPN BET`. In-game items
+  (`DraftKings - Live Odds`, `ESPN Bet - Live Odds`) and other books are ignored, with no fallback within a season.
 - Which parts exist depends on the season: seasons 2022 and 2023 have only `current` (no `open` or `close`,
   game or team side); from 2024 items have `open`, `close` and `current`. core.game_odds uses close, else current.
-- Coverage (loaded 2026-12-19): 2022-2024 have DraftKings on ~99% of games. **2025 (2024-25) has none**: ESPN's
-  book that season was ESPN BET (provider 58), and only DraftKings is stored, so those rows are all null.
-  2026 has DraftKings from 2025-11-25 on (~80% of the season); 2027 every game so far. To add another book later,
-  delete the null rows for those games and re-run the backfill with the new rule.
+- Coverage (loaded 2026-12-19): 2022-2024 have DraftKings on ~99% of games. 2025 (2024-25) has no DraftKings on
+  ESPN at all, so that season stores ESPN BET (provider 58). 2026 has DraftKings from 2025-11-25 on (~80% of the
+  season); 2027 every game so far. To change a season's book, delete its null rows and re-run the backfill.
+- One ESPN BET game (401704726, UTA-CHI 2024-11-04) has no spread, though its total and moneylines are there.
 - DraftKings' first days on ESPN (2025-11-24 to 26, plus 3 games on 2023-01-25) have partial items: a spread
   with no total, or a total with no moneyline.
 - The favorite's `pointSpread` can lack `value`; read `american`.

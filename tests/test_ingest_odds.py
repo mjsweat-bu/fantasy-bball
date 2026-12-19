@@ -1,4 +1,4 @@
-"""fbb.ingest_odds: pick the DraftKings item from ESPN's /odds response, slim it, and read the lines.
+"""fbb.ingest_odds: pick the season's book item from ESPN's /odds response, slim it, and read the lines.
 Offline: trimmed copies of real responses (game 401585184, NO @ DAL 2024-01-15; game 401360137, 2022),
 no database, no network."""
 import pytest
@@ -61,12 +61,24 @@ DK_2022 = {
 }
 
 
-def test_pick_draftkings_takes_the_exact_name_only():
-    assert odds.pick_draftkings(RESPONSE) is DK_2024
+def test_pick_line_takes_the_seasons_book_by_exact_name_only():
+    assert odds.pick_line(RESPONSE, 2024) is DK_2024
     live_only = {"items": [RESPONSE["items"][0], RESPONSE["items"][1]]}
-    assert odds.pick_draftkings(live_only) is None          # no fallback to another book or to live odds
-    assert odds.pick_draftkings({"count": 0, "items": []}) is None
-    assert odds.pick_draftkings(None) is None
+    assert odds.pick_line(live_only, 2024) is None          # no fallback to another book or to live odds
+    assert odds.pick_line({"count": 0, "items": []}, 2024) is None
+    assert odds.pick_line(None, 2024) is None
+
+
+def test_2024_25_takes_espn_bet_and_only_that_season():
+    espn_bet = {"provider": {"id": "58", "name": "ESPN BET"}, "spread": -9.5, "overUnder": 231.5}
+    espn_live = {"provider": {"id": "59", "name": "ESPN Bet - Live Odds"}, "spread": 3.0, "overUnder": 240.5}
+    response = {"items": [espn_live, espn_bet, DK_2024]}
+    assert odds.book_for(2025) == "ESPN BET"
+    assert odds.pick_line(response, 2025) is espn_bet       # not DraftKings, not live odds
+    for season in (2024, 2026, 2027):
+        assert odds.book_for(season) == "DraftKings"
+        assert odds.pick_line(response, season) is DK_2024
+    assert odds.pick_line({"items": [espn_live, espn_bet]}, 2026) is None   # no ESPN BET fallback in other seasons
 
 
 def test_slim_drops_links_and_duplicate_formats():

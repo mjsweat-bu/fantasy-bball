@@ -1,12 +1,13 @@
--- core.game_odds: DraftKings betting lines for NBA games, one row per team per game
--- (same grain and PK as core.team_schedule: espn_game_id x pro_team_id). Only games with a
--- DraftKings line appear: left join core.team_schedule to keep games without one.
+-- core.game_odds: betting lines for NBA games, one row per team per game: DraftKings, except
+-- 2025 (2024-25), when ESPN carried only ESPN BET (`book` says which). Same grain and PK as
+-- core.team_schedule (espn_game_id x pro_team_id). Only games with a line appear: left join
+-- core.team_schedule to keep games without one.
 -- Source: raw.espn_game_odds (python -m fbb.ingest_odds). Checks: python -m fbb.validate game_odds
 --
 -- Close = the line ESPN marks close, else its current one (seasons 2022 and 2023 only have current).
 -- Open = the opening line, where ESPN kept it (from season 2024; null before).
--- Coverage: 2022-2024 nearly every game; 2025 none (ESPN's book that season was ESPN BET, and only
--- DraftKings is kept); 2026 from 2025-11-25 on. A few early-DraftKings games lack a spread, total or moneyline.
+-- Coverage: 2022-2025 nearly every game (2025 is ESPN BET); 2026 from 2025-11-25 on (DraftKings' start on
+-- ESPN). A few early-DraftKings games and one ESPN BET game (401704726) lack a spread, total or moneyline.
 --   season, espn_game_id, pro_team_id, team, opponent, is_home, game_date: from core.team_schedule
 --                       (ESPN abbreviations PHL / PHO; core.nba_team_abbrev() for core.player_games)
 --   spread_open / spread_close   this team's point spread; negative = favorite (-4.5 = favored by 4.5).
@@ -24,6 +25,7 @@
 --   went_over                    team_pts + opponent_pts > total_close; null on a push or before the game
 --   favorite_flag                ESPN's favorite flag for this side (true for one side; can be null)
 --   details                      ESPN's summary of the close line, e.g. 'NO -4.5' (the favorite's side)
+--   book                         the sportsbook: 'DraftKings', or 'ESPN BET' (season 2025 only)
 --   line_fetched_at              when the line was fetched; a game's line is final once fetched after tip
 -- ESPN's spreadWinner / moneylineWinner fields are always false in these payloads, so covered and
 -- went_over come from the box scores instead.
@@ -112,6 +114,7 @@ SELECT
          WHEN sc.team_pts + sc.opponent_pts < i.total_close THEN false END    AS went_over,
     (i.side ->> 'favorite')::boolean                                           AS favorite_flag,
     i.payload ->> 'details'                                                    AS details,
+    i.payload #>> '{provider,name}'                                            AS book,
     i.fetched_at                                                               AS line_fetched_at
 FROM implied i
 -- The box score of this team pair nearest the scheduled date, within 3 days: ESPN's schedule keeps a moved or

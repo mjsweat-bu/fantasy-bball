@@ -228,8 +228,8 @@ CHECKS = [
         WHERE injury_status NOT IN ('ACTIVE', 'DAY_TO_DAY', 'OUT', 'SUSPENSION')
         GROUP BY injury_status""", severity="warn"),
 
-    # ---- raw.espn_game_odds / core.game_odds: DraftKings lines (fbb.ingest_odds) ----
-    Check("raw.espn_game_odds", "the stored item is DraftKings and its teams are the scheduled home and away teams", """
+    # ---- raw.espn_game_odds / core.game_odds: DraftKings lines, ESPN BET for 2025 (fbb.ingest_odds) ----
+    Check("raw.espn_game_odds", "the stored item is the season's book (ESPN BET in 2025, else DraftKings) and its teams are the scheduled ones", """
         WITH sched AS (SELECT espn_game_id,
                               max(pro_team_id) FILTER (WHERE is_home)     AS home_id,
                               max(pro_team_id) FILTER (WHERE NOT is_home) AS away_id
@@ -238,7 +238,8 @@ CHECKS = [
                o.payload #>> '{homeTeamOdds,team,id}' AS odds_home, o.payload #>> '{awayTeamOdds,team,id}' AS odds_away
         FROM raw.espn_game_odds o JOIN sched s USING (espn_game_id)
         WHERE o.payload IS NOT NULL
-          AND (o.payload #>> '{provider,name}' IS DISTINCT FROM 'DraftKings'
+          AND (o.payload #>> '{provider,name}' IS DISTINCT FROM
+                   CASE WHEN o.season = 2025 THEN 'ESPN BET' ELSE 'DraftKings' END   -- keep in step with ingest_odds.BOOKS
                OR (o.payload #>> '{homeTeamOdds,team,id}')::int IS DISTINCT FROM s.home_id
                OR (o.payload #>> '{awayTeamOdds,team,id}')::int IS DISTINCT FROM s.away_id)""",
         requires="raw.espn_game_odds"),
@@ -265,16 +266,15 @@ CHECKS = [
         WHERE abs(spread_close) > 25 OR abs(spread_open) > 25
            OR total_close NOT BETWEEN 180 AND 270 OR total_open NOT BETWEEN 180 AND 270""",
         severity="warn", requires="core.game_odds"),   # partial lines (a null total or spread) are known: data_contracts.md
-    # Played games only. Seasons start in 2022 with core.team_schedule. Known gaps are left out so a real drop
-    # shows: 2025 (2024-25) has no DraftKings on ESPN, and 2026 has it from 2025-11-25 on.
-    Check("core.game_odds", "at least 90% of played games each season have a DraftKings line", """
+    # Played games only. Seasons start in 2022 with core.team_schedule. The known gap is left out so a real drop
+    # shows: 2026 has DraftKings on ESPN from 2025-11-25 on (2025 is ESPN BET, and covered).
+    Check("core.game_odds", "at least 90% of played games each season have a line", """
         SELECT t.season, count(DISTINCT t.espn_game_id) AS games,
                count(DISTINCT g.espn_game_id) AS with_line,
                round(100.0 * count(DISTINCT g.espn_game_id) / count(DISTINCT t.espn_game_id), 1) AS pct
         FROM core.team_schedule t
         LEFT JOIN core.game_odds g USING (espn_game_id, pro_team_id)
         WHERE t.game_date < (now() AT TIME ZONE 'America/New_York')::date
-          AND t.season <> 2025
           AND NOT (t.season = 2026 AND t.game_date < DATE '2025-11-25')
         GROUP BY t.season
         HAVING count(DISTINCT g.espn_game_id) < 0.9 * count(DISTINCT t.espn_game_id)""",
