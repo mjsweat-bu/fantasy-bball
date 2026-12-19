@@ -1,4 +1,7 @@
 .env
+.env.*
+!.env.example
+!dashboard/web/.env.static
 .venv/
 # data/ is ignored except the age cache used by analysis/trade_eval.py
 data/*
@@ -17,8 +20,9 @@ logs/
 # database dumps (moving the database between machines)
 *.dump
 
-# personal Claude Code notes (roadmap / progress), not part of the portfolio
-CLAUDE.local.md
+# personal Claude Code notes (roadmap / progress) and settings, not part of the portfolio
+*.local.md
+.claude/settings.local.json
 
 # OS / editor files
 .DS_Store

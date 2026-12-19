@@ -30,7 +30,8 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 
-CATS = ["PTS", "REB", "AST", "3PM", "STL", "BLK", "TO", "FG%", "FT%"]
+from fbb.league import CATS
+
 COUNTS = ["PTS", "REB", "AST", "3PM", "STL", "BLK", "TO"]
 LOW = {"TO"}                                   # lower is better
 CAT_FORMATS = {"H2H_CATEGORY", "H2H_MOST_CATEGORIES"}

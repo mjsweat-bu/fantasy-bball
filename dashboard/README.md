@@ -48,7 +48,8 @@ Open <http://127.0.0.1:8000>. The API serves the built page too, so that's the o
 - Lineups within two standard errors of the best are statistically tied: their shared players are
   **locks**, the rest **toss-ups**. On Fast, toss-ups can swap between runs; use Accurate for close calls.
 - The API binds to localhost and uses the credentials in `.env` / `.api.env`, with no password, so
-  don't expose it to a network. To share the dashboard, use the static site below.
+  don't expose it to a network. It answers only requests addressed to `localhost` / `127.0.0.1`
+  (`ALLOWED_HOSTS` in `api/app.py`), and serves only files inside `web/dist`. To share the dashboard, use the static site below.
 - Rosters in the schedule grid and the game logs come from the database, so run `python -m fbb.refresh`
   first for today's numbers. The simulation and the waiver wire read ESPN live.
 

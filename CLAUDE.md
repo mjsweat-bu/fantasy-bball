@@ -21,6 +21,8 @@ Public repo that doubles as a portfolio: keep secrets, connection strings and pr
   (Trade page payload), `league_state.py` (League page payload).
 - `dashboard/`: endpoint map in the docstring at the top of `api/app.py`; panels and hosting in
   `dashboard/README.md`; one component per panel in `web/src/components/`.
+- `src/fbb/ml/`: the learned projection models (features, v0 baseline, models, evaluate, MLflow
+  tracking); method in the README's "Experiment tracking"; the fbb-modeler agent works there.
 - `sql/build/` rebuilds tables, `sql/analysis/` holds read-only queries, `notebooks/` one-off studies.
 - Read the docstring or README for the area you touch instead of opening whole files to orient.
 
@@ -43,6 +45,8 @@ Public repo that doubles as a portfolio: keep secrets, connection strings and pr
   $100 FAAB. The owner's team is Ligma Sugma, `team_id = 4`.
 - 9 categories: PTS REB AST 3PM STL BLK FG% FT% TO (TO: lower is better).
 - Daily lineup: PG SG SF PF C UT UT; 9 bench (BE), 2 IR.
+- In code: `src/fbb/league.py` holds `TEAM_ID`, `SLOTS`, the display `CATS` and `PLAY_PROB` (chance a
+  tagged player plays). Import them from there; don't redefine them in a script.
 - Seasons are named by the year they end: 2026-27 = `2027` (`config.current_season()`).
 
 ## Query gotchas

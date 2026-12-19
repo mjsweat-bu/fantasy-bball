@@ -8,6 +8,7 @@ import pandas as pd
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "analysis"))
 import lineup as lu  # noqa: E402
+from fbb import league  # noqa: E402
 
 from fbb.ml.projections import Projections  # noqa: E402
 
@@ -38,9 +39,9 @@ def test_roster_takes_model_lines_and_falls_back_per_player():
     m = r["Model Guy"]
     assert m["source"] == "model" and m["line"][lu.I["PTS"]] == 30.0 and m["p_play"] == 0.8
     assert m["line"][lu.I["FGM"]] == m["line"][lu.I["FGA"]] == 10.0
-    assert r["Hurt Guy"]["p_play"] == 0.6                               # DTD caps the model's 0.9
+    assert r["Hurt Guy"]["p_play"] == league.PLAY_PROB["DAY_TO_DAY"]                             # DTD caps the model's 0.9
     assert r["Blend Guy"]["source"] == "blend" and r["Blend Guy"]["line"][lu.I["PTS"]] == 12.0
-    assert r["Blend Guy"]["p_play"] == lu.P_PLAY["ACTIVE"]
+    assert r["Blend Guy"]["p_play"] == league.PLAY_PROB["ACTIVE"]
     assert r["On IR"]["p_play"] == 0.0                                  # IR never plays
     blend = {p["name"]: p for p in lu.roster(team, SEASON, {}, None, DAY)}
     assert blend["Model Guy"]["source"] == "blend" and blend["Model Guy"]["line"][lu.I["PTS"]] == 10.0

@@ -15,9 +15,10 @@ Method:
      the blend is used (with a warning): this season (weight = games played), the last 15 days (half
      weight) and ESPN's preseason projection (worth 8 games). Shooting is projected as attempts and
      makes, so FG% and FT% come out of the simulated totals.
-  2. Availability: OUT, suspended and IR-slot players don't play. With the model, ACTIVE players
-     play with the model's P(plays) and DAY_TO_DAY ones with the smaller of it and 60%; with the
-     blend, ACTIVE = 95% and DAY_TO_DAY = 60%. Change this with --avail "Name=p".
+  2. Availability: ESPN's injury tag gives the chance of playing each game (fbb.league.PLAY_PROB,
+     shared with daily_lineup.py); OUT, suspended and IR-slot players don't play. With the model,
+     ACTIVE players play with the model's P(plays) and other tags with the smaller of it and the
+     tag's chance. Change this with --avail "Name=p".
   3. Simulation: each simulated game multiplies the player's line by one random factor, which
      stands in for minutes, foul trouble and blowouts. Counting stats are then Poisson draws, and
      makes are binomial draws from the simulated attempts.
@@ -41,17 +42,16 @@ import pandas as pd
 from scipy.optimize import linear_sum_assignment
 
 from fbb import config
+from fbb.league import PLAY_PROB, SLOTS, play_prob
 from fbb.ingest import client, matchup_period_for_day
 from trade_eval import CATS, LINE, SIM_CATS, compare, zrows, zscore_season
 
 ET = ZoneInfo('America/New_York')
-SLOTS = ['PG', 'SG', 'SF', 'PF', 'C', 'UT', 'UT']
 SLOT_OF_ID = {0: 'PG', 1: 'SG', 2: 'SF', 3: 'PF', 4: 'C', 11: 'UT'}
 IR_SLOT, BENCH_SLOT = 13, 12
 STAT_ID = {'PTS': '0', 'REB': '6', 'AST': '3', 'STL': '2', 'BLK': '1', 'FG3M': '17', 'TOV': '11',
            'FGM': '13', 'FGA': '14', 'FTM': '15', 'FTA': '16'}
 I = {c: i for i, c in enumerate(LINE)}
-P_PLAY = {'ACTIVE': 0.95, 'DAY_TO_DAY': 0.6}     # any other status (OUT, SUSPENSION, ...) = 0
 PRIOR_GAMES = 8          # ESPN's preseason projection counts as this many games
 SHAPE = 8.0              # per-game gamma factor on the whole line: CV = 1/sqrt(8) ~ 0.35
 
@@ -106,12 +106,12 @@ def roster(team, season, overrides, proj=None, day=None):
         p = e['playerPoolEntry']['player']
         line, gp = projection(p, season)
         status = p.get('injuryStatus', 'ACTIVE')
-        pp = 0.0 if e['lineupSlotId'] == IR_SLOT else P_PLAY.get(status, 0.0)
+        pp = 0.0 if e['lineupSlotId'] == IR_SLOT else play_prob(status)
         source = 'blend'
         row = proj.get(p['id'], day) if proj is not None else None
         if row is not None:
             line, source = model_line(row), 'model'
-            if e['lineupSlotId'] != IR_SLOT: pp = combine_p_play(row['p_play'], status, P_PLAY, 0.0)
+            if e['lineupSlotId'] != IR_SLOT: pp = combine_p_play(row['p_play'], status, PLAY_PROB, 1.0)
         pp = overrides.get(p['fullName'], pp)
         rows.append({'name': p['fullName'], 'pro': p['proTeamId'], 'status': status, 'slot': e['lineupSlotId'],
                      'elig': {SLOT_OF_ID[s] for s in p['eligibleSlots'] if s in SLOT_OF_ID}, 'p_play': pp,

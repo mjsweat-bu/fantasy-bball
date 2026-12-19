@@ -23,13 +23,14 @@ import pandas as pd
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))   # run without pip install -e
 from fbb import config  # noqa: E402
 from fbb.ml import evaluate as E  # noqa: E402
+from fbb.league import TEAM_ID  # noqa: E402
 from fbb.ml import features as F  # noqa: E402
 
 ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
 ap.add_argument("--parquet", default="data/ml/features_v6.parquet", help="feature table, relative to the repo root")
 ap.add_argument("--run", default="", help="MLflow run id of that feature build, noted in each file")
 ap.add_argument("--out", default="data/ml/feature_page", help="output folder, relative to the repo root")
-ap.add_argument("--team", type=int, default=4, help="fantasy team_id whose roster gets the game-by-game section")
+ap.add_argument("--team", type=int, default=TEAM_ID, help="fantasy team_id whose roster gets the game-by-game section")
 args = ap.parse_args()
 
 ROOT = config.ROOT
