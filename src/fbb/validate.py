@@ -228,6 +228,63 @@ CHECKS = [
         WHERE injury_status NOT IN ('ACTIVE', 'DAY_TO_DAY', 'OUT', 'SUSPENSION')
         GROUP BY injury_status""", severity="warn"),
 
+    # ---- raw.espn_game_odds / core.game_odds: DraftKings lines (fbb.ingest_odds) ----
+    Check("raw.espn_game_odds", "the stored item is DraftKings and its teams are the scheduled home and away teams", """
+        WITH sched AS (SELECT espn_game_id,
+                              max(pro_team_id) FILTER (WHERE is_home)     AS home_id,
+                              max(pro_team_id) FILTER (WHERE NOT is_home) AS away_id
+                       FROM core.team_schedule GROUP BY espn_game_id)
+        SELECT o.espn_game_id, o.payload #>> '{provider,name}' AS provider, s.home_id, s.away_id,
+               o.payload #>> '{homeTeamOdds,team,id}' AS odds_home, o.payload #>> '{awayTeamOdds,team,id}' AS odds_away
+        FROM raw.espn_game_odds o JOIN sched s USING (espn_game_id)
+        WHERE o.payload IS NOT NULL
+          AND (o.payload #>> '{provider,name}' IS DISTINCT FROM 'DraftKings'
+               OR (o.payload #>> '{homeTeamOdds,team,id}')::int IS DISTINCT FROM s.home_id
+               OR (o.payload #>> '{awayTeamOdds,team,id}')::int IS DISTINCT FROM s.away_id)""",
+        requires="raw.espn_game_odds"),
+    # The top-level spread is the home team's line: negative exactly when ESPN flags the home side favorite.
+    Check("raw.espn_game_odds", "sign convention: spread < 0 means the home team is the favorite", """
+        SELECT espn_game_id, payload ->> 'details' AS details, payload ->> 'spread' AS spread,
+               payload #>> '{homeTeamOdds,favorite}' AS home_favorite
+        FROM raw.espn_game_odds
+        WHERE payload IS NOT NULL AND (payload ->> 'spread')::numeric <> 0
+          AND ((payload ->> 'spread')::numeric < 0) IS DISTINCT FROM (payload #>> '{homeTeamOdds,favorite}')::boolean""",
+        severity="warn", requires="raw.espn_game_odds"),
+    Check("core.game_odds", "one row per game and team, and the two sides mirror (spreads opposite, same total)", """
+        SELECT a.espn_game_id, a.team, a.spread_close, b.spread_close AS opp_spread,
+               a.total_close, b.total_close AS opp_total, a.win_prob + b.win_prob AS prob_sum
+        FROM core.game_odds a
+        LEFT JOIN core.game_odds b ON b.espn_game_id = a.espn_game_id AND b.pro_team_id <> a.pro_team_id
+        WHERE b.espn_game_id IS NULL
+           OR a.spread_close IS DISTINCT FROM -b.spread_close
+           OR a.total_close IS DISTINCT FROM b.total_close
+           OR abs(a.win_prob + b.win_prob - 1) > 0.0002""", requires="core.game_odds"),
+    Check("core.game_odds", "spreads and totals in sane ranges (|spread| <= 25, total 180-270)", """
+        SELECT espn_game_id, team, game_date, spread_open, spread_close, total_open, total_close
+        FROM core.game_odds
+        WHERE abs(spread_close) > 25 OR abs(spread_open) > 25
+           OR total_close NOT BETWEEN 180 AND 270 OR total_open NOT BETWEEN 180 AND 270""",
+        severity="warn", requires="core.game_odds"),   # partial lines (a null total or spread) are known: data_contracts.md
+    # Played games only. Seasons start in 2022 with core.team_schedule. Known gaps are left out so a real drop
+    # shows: 2025 (2024-25) has no DraftKings on ESPN, and 2026 has it from 2025-11-25 on.
+    Check("core.game_odds", "at least 90% of played games each season have a DraftKings line", """
+        SELECT t.season, count(DISTINCT t.espn_game_id) AS games,
+               count(DISTINCT g.espn_game_id) AS with_line,
+               round(100.0 * count(DISTINCT g.espn_game_id) / count(DISTINCT t.espn_game_id), 1) AS pct
+        FROM core.team_schedule t
+        LEFT JOIN core.game_odds g USING (espn_game_id, pro_team_id)
+        WHERE t.game_date < (now() AT TIME ZONE 'America/New_York')::date
+          AND t.season <> 2025
+          AND NOT (t.season = 2026 AND t.game_date < DATE '2025-11-25')
+        GROUP BY t.season
+        HAVING count(DISTINCT g.espn_game_id) < 0.9 * count(DISTINCT t.espn_game_id)""",
+        severity="warn", requires="core.game_odds"),
+    Check("core.game_odds", "known answer: 401585184 (NO @ DAL, 2024-01-15) closed NO -4.5, total 236.5", """
+        SELECT e.team, e.spread, e.implied, g.spread_close, g.total_close, g.implied_pts_close
+        FROM (VALUES ('NOP', -4.5, 120.5), ('DAL', 4.5, 116.0)) AS e(team, spread, implied)
+        LEFT JOIN core.game_odds g ON g.espn_game_id = 401585184 AND g.team = e.team
+        WHERE g.team IS NULL OR g.spread_close <> e.spread OR g.total_close <> 236.5
+           OR g.implied_pts_close <> e.implied""", requires="core.game_odds"),
     # ---- ml.player_projections: served by fbb.ml.score after each refresh (warn: a refresh still succeeds) ----
     Check("ml.player_projections", "scored within the last 36 hours while NBA games are scheduled", """
         SELECT max(scored_at) AS last_scored FROM ml.player_projections

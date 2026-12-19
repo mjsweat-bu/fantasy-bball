@@ -8,6 +8,9 @@
 A load of the current season also saves today's ESPN injury tags to
 raw.espn_injury_daily (from the player pool it fetches anyway); --skip-load doesn't.
 To save only the tags: python -m fbb.ingest_injuries (2 ESPN requests).
+It also loads DraftKings betting lines (fbb.ingest_odds, raw.espn_game_odds) for games from
+yesterday to tomorrow after the NBA game logs; a failure there only warns. Backfill with
+python -m fbb.ingest_odds --backfill (~1,230 ESPN requests per season).
 
 Run from anywhere. Connects through fbb.db: DATABASE_URL (Neon) if set, otherwise the
 local Docker database. No psql or Docker CLI needed.
@@ -21,7 +24,7 @@ fbb.validate run; a failed check exits with code 1.
 import argparse, sys, time
 
 from fbb import config
-from fbb import ingest, ingest_nba, validate
+from fbb import ingest, ingest_nba, ingest_odds, validate
 
 from fbb.db import get_conn
 
@@ -44,6 +47,15 @@ def build():
             print(f"--- built {path.name} ({time.time() - start:.0f}s)")
     finally:
         conn.close()
+
+
+def load_odds():
+    """fbb.ingest_odds for the current season. Never fails the refresh: core.game_odds just keeps
+    yesterday's lines, and the next run fetches what this one missed."""
+    try:
+        ingest_odds.main([])
+    except Exception as e:                      # noqa: BLE001 (ESPN down, throttled, ...)
+        print(f"--- WARN  odds not loaded: {type(e).__name__}: {str(e).strip()[:300]}")
 
 
 def serve_projections():
@@ -96,6 +108,8 @@ if __name__ == "__main__":
         argv = ["history"] if a.history else [str(a.season)]
         ingest.main(argv + (["--full"] if a.full else []))
         ingest_nba.main([str(a.season)])   # NBA game logs; backfill with python -m fbb.ingest_nba 2022 2027
+        if not a.history and a.season == config.current_season():
+            load_odds()                    # DraftKings lines; backfill with python -m fbb.ingest_odds --backfill
     build()
     if not a.skip_score and not a.history and a.season == config.current_season():
         serve_projections()

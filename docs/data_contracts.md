@@ -116,3 +116,60 @@ and free agents alike. Append-only history, written by `src/fbb/ingest_injuries.
 - ESPN has no expected-return date on this payload (`injuryDetails` isn't sent by `kona_player_info`).
 - Statuses are ESPN's: a DAY_TO_DAY player often plays. Don't read DAY_TO_DAY as out.
 - `pro_team` uses ESPN abbreviations. Use `core.nba_team_abbrev()` before joining to `core.player_games`.
+
+---
+
+## raw.espn_game_odds (input for core.game_odds)
+
+**Grain:** one row per NBA game, regular season from 2021-22 (the games in `core.team_schedule`).
+Filled by `src/fbb/ingest_odds.py` from ESPN's core API, one request per game, no login:
+`https://sports.core.api.espn.com/v2/sports/basketball/leagues/nba/events/{id}/competitions/{id}/odds`.
+
+| Column | Type | Notes |
+|---|---|---|
+| `espn_game_id` | bigint | **PK.** Same id as `core.team_schedule.espn_game_id` (ESPN's event and competition id) |
+| `season` | int | ESPN season (2026-27 → 2027) |
+| `payload` | jsonb | The provider item named exactly `DraftKings`, slimmed (below). **Null = ESPN had no DraftKings line** when fetched |
+| `fetched_at` | timestamptz | Last fetch |
+
+**JSON paths** (prices are strings in `american`: `'-4.5'`, `'+160'`, `'236.5'`; parse with `core.american_num()`)
+```
+payload -> 'provider' ->> 'name'                    'DraftKings' (provider id 40 until ~2025, then 100)
+payload ->> 'details'                               'NO -4.5': the favorite and its spread
+payload ->> 'spread'                                the HOME team's spread (negative = home favored)
+payload ->> 'overUnder'                             total (current)
+payload -> 'open' | 'close' | 'current'             game total: -> 'total' / 'over' / 'under' ->> 'american'
+payload -> 'homeTeamOdds' | 'awayTeamOdds'
+  ->> 'favorite'                                    boolean
+  ->> 'moneyLine' / 'spreadOdds'                    current moneyline / spread price, numbers
+  -> 'team' ->> 'id'                                ESPN team id = ref.pro_teams.pro_team_id
+  -> 'open' | 'close' | 'current'
+     -> 'pointSpread' | 'spread' | 'moneyLine' ->> 'american'    that side's spread / spread price / moneyline
+```
+
+**Freshness**
+- Lines appear about a day before tip. Every load re-fetches games from yesterday to tomorrow (Eastern),
+  so the stored line is the closing line once a game has been fetched after it started. A re-fetch that finds
+  no DraftKings item keeps the line already stored.
+- A game fetched with no line is not asked again (except inside that window). `fbb.refresh` runs the daily load;
+  `python -m fbb.ingest_odds --backfill [first last]` fills every game without a row.
+
+**Gotchas**
+- Slimmed to save space: `$ref`, `links`, `logos`, `propBets` are dropped; price objects keep only `american`
+  (ESPN also sends value / decimal / fraction / display strings); `team` keeps only `{id}` from its `$ref`.
+- Only `DraftKings` is stored. `DraftKings - Live Odds` (in-game) and other books are ignored, with no fallback.
+- Which parts exist depends on the season: seasons 2022 and 2023 have only `current` (no `open` or `close`,
+  game or team side); from 2024 items have `open`, `close` and `current`. core.game_odds uses close, else current.
+- Coverage (loaded 2026-12-19): 2022-2024 have DraftKings on ~99% of games. **2025 (2024-25) has none**: ESPN's
+  book that season was ESPN BET (provider 58), and only DraftKings is stored, so those rows are all null.
+  2026 has DraftKings from 2025-11-25 on (~80% of the season); 2027 every game so far. To add another book later,
+  delete the null rows for those games and re-run the backfill with the new rule.
+- DraftKings' first days on ESPN (2025-11-24 to 26, plus 3 games on 2023-01-25) have partial items: a spread
+  with no total, or a total with no moneyline.
+- The favorite's `pointSpread` can lack `value`; read `american`.
+- On a handful of games (e.g. 2024-04-02 PHL +5.5 with moneyline -148) the spread and moneyline name different
+  favorites. That's ESPN's data as sent; nothing corrects it.
+- `spreadWinner` / `moneylineWinner` are always false: don't use them. core.game_odds works out covered /
+  over from the NBA box scores.
+- ESPN abbreviations in `details` are ESPN's display ones (`NO`, `GS`, `NY`, `SA`, `UTAH`, `WSH`), not
+  `ref.pro_teams`. Join on `team ->> 'id'`, not on `details`.

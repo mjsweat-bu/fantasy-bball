@@ -14,3 +14,14 @@ CREATE OR REPLACE FUNCTION core.from_epoch_ms(ms bigint) RETURNS timestamptz
 LANGUAGE sql IMMUTABLE AS $$
     SELECT CASE WHEN ms IS NULL OR ms = 0 THEN NULL ELSE to_timestamp(ms / 1000.0) END
 $$;
+
+-- Sportsbook prices in ESPN's odds JSON are 'american' strings: '-4.5', '+160', '235.5'.
+-- As numbers; 'EVEN' = +100, 'PK' (pick'em spread) = 0; anything else ('OFF', null) = null.
+CREATE OR REPLACE FUNCTION core.american_num(t text) RETURNS numeric
+LANGUAGE sql IMMUTABLE AS $$
+    SELECT CASE
+        WHEN upper(btrim(t)) IN ('EVEN', 'EV') THEN 100
+        WHEN upper(btrim(t)) IN ('PK', 'PICK') THEN 0
+        WHEN btrim(t) ~ '^[+-]?[0-9]+(\.[0-9]+)?$' THEN btrim(t)::numeric
+    END
+$$;
