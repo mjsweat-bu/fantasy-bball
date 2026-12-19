@@ -3,7 +3,7 @@ import { CATS } from "../types";
 import { catValue, tipTime } from "../format";
 import { StatusPill } from "./LineupCard";
 
-const CHOICES = [0, 0.25, 0.5, 0.6, 0.75, 0.95, 1];
+const CHOICES = [0, 0.2, 0.5, 0.65, 0.9, 1];   // fbb.league.PLAY_PROB's levels
 
 interface Props {
   data: LineupResponse;

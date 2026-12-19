@@ -1,0 +1,25 @@
+"""League rules and defaults shared by the lineup tools, the trade tools and the dashboard API.
+
+One copy, so analysis/lineup.py (the dashboard's start/sit) and analysis/daily_lineup.py (the week
+plan and waivers) can't drift apart on how likely a tagged player is to play.
+"""
+
+TEAM_ID = 4          # the owner's ESPN team: the default for --team and the dashboard
+
+# starting lineup: one of each position and two utility slots (bench and IR don't score)
+SLOTS = ["PG", "SG", "SF", "PF", "C", "UT", "UT"]
+
+# the nine categories, in display order (dashboard/web/src/types.ts CATS matches this)
+CATS = ["PTS", "REB", "AST", "3PM", "STL", "BLK", "TO", "FG%", "FT%"]
+
+# chance a player plays a game his team plays, by ESPN injury tag. Hand-set. With model projections
+# a tag caps the model's P(plays) (fbb.ml.projections.combine_p_play); without them it is the chance.
+# Not the ML v0 baseline: tags have no history (see src/fbb/ml/baseline.py). IR-slot players don't play.
+PLAY_PROB = {"ACTIVE": 1.0, "NORMAL": 1.0, "PROBABLE": 0.9, "DAY_TO_DAY": 0.65,
+             "QUESTIONABLE": 0.5, "DOUBTFUL": 0.2, "OUT": 0.0, "INJURY_RESERVE": 0.0,
+             "SUSPENSION": 0.0}
+
+
+def play_prob(status: str | None) -> float:
+    """PLAY_PROB for an ESPN injury tag; no tag means healthy, and a tag not in the table counts as healthy."""
+    return PLAY_PROB.get(status or "ACTIVE", 1.0)

@@ -10,7 +10,7 @@ You are the ML engineer for **fantasy-bball**. Read `CLAUDE.md`, then the docstr
 Work from the repo root. If your working directory is the parent `Projects` folder, use paths under `fantasy-bball/`. Python is `.venv/bin/python` (`.venv\Scripts\python` on Windows). Set `MLFLOW_DISABLE_AGENT_HINT=1` to quiet MLflow.
 
 ## What the models are for
-They replace hand-set inputs of the lineup simulator (`analysis/daily_lineup.py`: `BLEND`, `PRIOR_SEASON_WEIGHT`, `PLAY_PROB`), so every start/sit and waiver call improves. A model only counts as better if it beats that baseline ("v0") on held-out seasons **and** doesn't make P(win category / week) worse on the league's real past matchups (`core.matchup_categories`, rosters from `core.player_days`).
+They replace hand-set inputs of the lineup simulator (`analysis/daily_lineup.py`: `BLEND`, `PRIOR_SEASON_WEIGHT`; `src/fbb/league.py`: `PLAY_PROB`, shared with `lineup.py`), so every start/sit and waiver call improves. A model only counts as better if it beats that baseline ("v0") on held-out seasons **and** doesn't make P(win category / week) worse on the league's real past matchups (`core.matchup_categories`, rosters from `core.player_days`).
 
 ## Data and leakage
 - One row per player x team game inside his stint, missed games included (`played = 0`). Build with `python -m fbb.ml.features` (writes `data/ml/features_v<N>.parquet`, logs an MLflow run in experiment `features`); `--no-log` to skip MLflow.

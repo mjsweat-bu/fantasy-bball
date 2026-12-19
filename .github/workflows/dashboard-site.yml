@@ -17,10 +17,9 @@ on:
     branches: [main]
     paths: ["dashboard/**", "analysis/**", "src/**", "sql/analysis/**", ".github/workflows/dashboard-site.yml"]
 
+# Least privilege: the build job (which runs npm packages) gets read-only tokens; only deploy can publish.
 permissions:
   contents: read
-  pages: write
-  id-token: write
 
 concurrency:
   group: pages
@@ -30,36 +29,50 @@ jobs:
   build:
     runs-on: ubuntu-latest
     timeout-minutes: 60
-    env:
-      DASHBOARD_PASSWORD: ${{ secrets.DASHBOARD_PASSWORD }}
-      DATABASE_URL: ${{ secrets.DATABASE_URL }}
-      ESPN_LEAGUE_ID: ${{ secrets.ESPN_LEAGUE_ID }}
-      ESPN_S2: ${{ secrets.ESPN_S2 }}
-      ESPN_SWID: ${{ secrets.ESPN_SWID }}
+    permissions:
+      contents: read
+      pages: read          # configure-pages reads the site's settings
+    # Secrets go only to the steps that read them (not job-wide), so the actions and npm packages
+    # in the other steps never see them. Actions are pinned to commit SHAs (tag in the comment).
     steps:
       - name: Check setup
+        env:
+          DASHBOARD_PASSWORD: ${{ secrets.DASHBOARD_PASSWORD }}
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          ESPN_LEAGUE_ID: ${{ secrets.ESPN_LEAGUE_ID }}
+          ESPN_S2: ${{ secrets.ESPN_S2 }}
+          ESPN_SWID: ${{ secrets.ESPN_SWID }}
         run: |
           missing=""
           for v in DASHBOARD_PASSWORD DATABASE_URL ESPN_LEAGUE_ID ESPN_S2 ESPN_SWID; do
             [ -n "${!v}" ] || missing="$missing $v"
           done
           if [ -n "$missing" ]; then echo "::error::Add these repository secrets:$missing"; exit 1; fi
-      - uses: actions/checkout@v5
-      - uses: actions/setup-python@v6
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09  # v5.1.0
+        with:
+          persist-credentials: false   # don't leave the token in .git/config for later steps
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1  # v6.3.0
         with:
           python-version: "3.12"
       - name: Install
         run: pip install -r dashboard/requirements.txt
       - name: Pre-compute (plain JSON stays in the runner's temp folder, never published)
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          ESPN_LEAGUE_ID: ${{ secrets.ESPN_LEAGUE_ID }}
+          ESPN_S2: ${{ secrets.ESPN_S2 }}
+          ESPN_SWID: ${{ secrets.ESPN_SWID }}
         run: python dashboard/export_static.py --out "$RUNNER_TEMP/plain" --days 8 --sims 4000
-      - uses: actions/setup-node@v5
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444  # v5.0.0
         with:
           node-version: "22"
       - name: Build the page
         working-directory: dashboard/web
-        run: npm ci --no-audit --no-fund && npm run build:static
+        run: npm ci --ignore-scripts --no-audit --no-fund && npm run build:static
       - name: Encrypt the data into the site
         working-directory: dashboard/web
+        env:
+          DASHBOARD_PASSWORD: ${{ secrets.DASHBOARD_PASSWORD }}
         run: node scripts/encrypt-data.mjs "$RUNNER_TEMP/plain" dist/data
       - name: Make sure nothing readable leaks
         run: |
@@ -67,17 +80,20 @@ jobs:
           if grep -l -E '"player_name"|"team_name"|"pickups"|"pplay_brier"' dashboard/web/dist/data/*.json; then
             echo "::error::unencrypted data in the site"; exit 1
           fi
-      - uses: actions/configure-pages@v5
-      - uses: actions/upload-pages-artifact@v3
+      - uses: actions/configure-pages@983d7736d9b0ae728b81ab479565c72886d7745b  # v5.0.0
+      - uses: actions/upload-pages-artifact@56afc609e74202658d3ffba0e8f6dda462b719fa  # v3.0.1
         with:
           path: dashboard/web/dist
 
   deploy:
     needs: build
     runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - id: deployment
-        uses: actions/deploy-pages@v4
+        uses: actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e  # v4.0.5

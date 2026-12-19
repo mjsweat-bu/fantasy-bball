@@ -291,3 +291,39 @@ def test_static_export_writes_model_health_error_instead_of_failing():
     assert ex.model_health_or_error(FakeApp(), 4) == {
         "__error": "couldn't build the model health page (RuntimeError: database asleep)"}
     assert ex.model_health_or_error(OkApp(), 4) == {"windows": []}
+
+
+def _spa_client(tmp_path):
+    """A test app with the API's host check and the SPA catch-all over a fake dist/, with a secret
+    .env next to it (where the repo's .env sits relative to dashboard/web/dist)."""
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from starlette.middleware.trustedhost import TrustedHostMiddleware
+
+    dist = tmp_path / "dashboard" / "web" / "dist"
+    (dist / "assets").mkdir(parents=True)
+    (dist / "index.html").write_text("<html>index</html>")
+    (dist / "logo.svg").write_text("<svg/>")
+    (tmp_path / ".env").write_text("SECRET=leaked")
+    (dist / "link.txt").symlink_to(tmp_path / ".env")
+    test_app = FastAPI()
+    test_app.add_middleware(TrustedHostMiddleware, allowed_hosts=app.ALLOWED_HOSTS)
+    app.mount_spa(test_app, dist)
+    return TestClient(test_app, base_url="http://localhost")
+
+
+def test_spa_route_never_serves_files_outside_dist(tmp_path):
+    client = _spa_client(tmp_path)
+    absolute = "/%2F" + str(tmp_path / ".env").lstrip("/")
+    for path in ["/..%2F..%2F..%2F.env", "/..%2f..%2f..%2f.env", absolute, "/link.txt", "/does/not/exist"]:
+        r = client.get(path)
+        assert r.status_code == 200 and r.text == "<html>index</html>", path
+        assert "leaked" not in r.text
+    assert client.get("/logo.svg").text == "<svg/>"
+    assert client.get("/").text == "<html>index</html>"
+
+
+def test_api_rejects_other_hosts(tmp_path):
+    client = _spa_client(tmp_path)
+    assert client.get("/", headers={"host": "127.0.0.1:8000"}).status_code == 200
+    assert client.get("/", headers={"host": "evil.example"}).status_code == 400

@@ -36,6 +36,7 @@ import pandas as pd
 from scipy.optimize import linear_sum_assignment
 
 from fbb import config
+from fbb.league import SLOTS
 from fbb.db import read_sql
 
 pd.set_option('display.width', 250); pd.set_option('display.max_columns', 40); pd.set_option('display.max_rows', 300)
@@ -45,7 +46,6 @@ CATS = CNT + ['FG', 'FT']
 LINE = ['PTS', 'REB', 'AST', 'STL', 'BLK', 'FG3M', 'TOV', 'FGM', 'FGA', 'FTM', 'FTA']
 POOL = 156                       # 12 teams x 13 roster-relevant players
 RECENCY = {0: 1.0, 1: 0.5, 2: 0.25}   # weight per game played: this season, last season, two ago
-SLOTS = ['PG', 'SG', 'SF', 'PF', 'C', 'UT', 'UT']
 # ESPN abbreviations differ between core.players and the ESPN pro schedule
 ALIAS = {'GSW': 'GS', 'PHL': 'PHI', 'WAS': 'WSH', 'NOP': 'NO', 'NYK': 'NY', 'SAS': 'SA', 'UTA': 'UTAH', 'PHO': 'PHX'}
 AGES_CSV = config.ROOT / 'data' / 'nba_player_seasons.csv'

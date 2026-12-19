@@ -125,7 +125,8 @@ python analysis/lineup.py --team 4 --proj blend             # ESPN blend instead
 
 Player lines and P(plays) come from `ml.player_projections` (`--proj model`, the default; the served
 `fbb-projection@champion`). When the table is missing or older than 36 hours, or a player has no rows, the ESPN
-blend is used with a warning. Injury tags still apply: OUT / IR = 0, day-to-day caps the model's P(plays) at 60%.
+blend is used with a warning. Injury tags still apply: OUT / IR = 0, and any other tag (probable, day-to-day,
+questionable, doubtful) caps the model's P(plays) at that tag's chance in `src/fbb/league.py` `PLAY_PROB`.
 
 Lineups lock per game, so today's games that haven't tipped off are still simulated and can be chosen.
 In `--week` mode, each later day is optimized with the other days at the best 9-cat lineup, using
@@ -133,7 +134,9 @@ today's injury tags. Rerun it each morning.
 
 It reads live from ESPN (rosters, injury tags, the matchup score including today's games), so it needs
 only `.api.env` and works before the database is loaded. Each player's per-game line blends this season,
-the last 15 days and ESPN's projection. The rest of the week is simulated for both teams, with each team
+the last 15 days and ESPN's projection. ESPN's injury tag sets the chance he plays each game
+(`src/fbb/league.py` `PLAY_PROB`, the same table as `daily_lineup.py`: active 100%, probable 90%,
+day-to-day 65%, questionable 50%, doubtful 20%, out 0). The rest of the week is simulated for both teams, with each team
 starting its best legal lineup every day. Every legal set of your players with a game that day is then scored
 on the same random draws, by P(win week). The report lists the recommended lineup, the lineups
 statistically tied with it, each player's start/bench impact, and who to start if a starter is ruled out.

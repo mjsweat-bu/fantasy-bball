@@ -23,8 +23,8 @@ How it decides:
    games). Makes and attempts are kept separately for FG% and FT% (3PA, not a
    model output, stays the blend's).
 2. Availability: ESPN's injury tag gives a chance of playing each game
-   (PLAY_PROB; OUT = 0). With the model, ACTIVE players play with its P(plays)
-   and other tags with the smaller of the two. Players in IR slots don't play.
+   (fbb.league.PLAY_PROB, shared with lineup.py; OUT = 0). With the model, ACTIVE players play
+   with its P(plays) and other tags with the smaller of the two. Players in IR slots don't play.
 3. Rest of week: for every remaining day of the matchup, each team starts its
    best legal lineup (PG SG SF PF C UT UT) from the players whose NBA team plays.
    Adding those lines to the week's totals so far gives a mean and variance for
@@ -63,6 +63,7 @@ from scipy.stats import norm
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))   # run without pip install -e
 
 from fbb import config  # noqa: E402
+from fbb.league import PLAY_PROB, TEAM_ID, play_prob  # noqa: E402
 
 ET = ZoneInfo("America/New_York")
 
@@ -83,9 +84,6 @@ DISPERSION = {PTS: 2.6, REB: 1.5, AST: 1.5, STL: 1.1, BLK: 1.4, TO: 1.2, TPM: 1.
 BLEND = [("00", 0.45, 15), ("02", 0.25, 6), ("10", 0.30, 0)]
 PRIOR_SEASON_WEIGHT = 0.30          # last season's average, used only when this season is thin
 
-PLAY_PROB = {"ACTIVE": 1.0, "NORMAL": 1.0, "PROBABLE": 0.9, "DAY_TO_DAY": 0.65,
-             "QUESTIONABLE": 0.5, "DOUBTFUL": 0.2, "OUT": 0.0, "INJURY_RESERVE": 0.0,
-             "SUSPENSION": 0.0}
 STATUS_SHORT = {"DAY_TO_DAY": "DTD", "QUESTIONABLE": "Q", "DOUBTFUL": "D", "OUT": "OUT",
                 "PROBABLE": "P", "SUSPENSION": "SUSP", "INJURY_RESERVE": "IR"}
 
@@ -125,7 +123,7 @@ class Player:
         if self.model_p_play is not None:
             from fbb.ml.projections import combine_p_play
             return combine_p_play(self.model_p_play, self.status, PLAY_PROB, 1.0)
-        return PLAY_PROB.get(self.status, 1.0)
+        return play_prob(self.status)
 
     @property
     def tag(self):
@@ -706,7 +704,7 @@ def render(week, mine, opp_lineups, base, pickups, abbrevs, today_date, acq_note
     lines.append("")
 
     # --- footnotes
-    healthy_ir = [p for p in mine if p.slot == IR and PLAY_PROB.get(p.status, 1) > 0]
+    healthy_ir = [p for p in mine if p.slot == IR and play_prob(p.status) > 0]
     if healthy_ir:
         lines.append("**Healthy on IR:** " + ", ".join(p.name for p in healthy_ir)
                      + " (not counted; activate them if you have room)")
@@ -878,7 +876,7 @@ def build(live, team_id, today_date=None, week_no=None, avail=None, keep=(), now
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description="Daily lineup + waiver report for this week's matchup.")
-    ap.add_argument("--team", type=int, default=4, help="your ESPN team id (default 4)")
+    ap.add_argument("--team", type=int, default=TEAM_ID, help=f"your ESPN team id (default {TEAM_ID})")
     ap.add_argument("--league", type=int, default=None, help="ESPN league id (default: ESPN_LEAGUE_ID)")
     ap.add_argument("--season", type=int, default=config.current_season())
     ap.add_argument("--out", type=Path, help="also write the Markdown report here")

@@ -7,6 +7,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "analysis"))
 import daily_lineup as dl  # noqa: E402
+from fbb import league  # noqa: E402
 
 SEASON = 2027
 CATS = [dl.PTS, dl.REB, dl.AST, dl.TPM, dl.STL, dl.BLK, dl.FGP, dl.FTP, dl.TO]
@@ -261,7 +262,7 @@ def test_apply_projections_sets_lines_and_p_play():
     missing = dl.apply_projections([a, b], fake_proj([1], p_play=0.9), None)
     assert missing == ["P2"] and b.model_p_play is None and b.play_prob == 1.0
     assert a.line[dl.PTS] == 25.0 and a.line[dl.TPM] == 2.0 and a.line[dl.TPA] == pytest.approx(2.8)   # 3PA: blend
-    assert a.play_prob == dl.PLAY_PROB["DAY_TO_DAY"]           # the tag caps the model's 0.9
+    assert a.play_prob == league.PLAY_PROB["DAY_TO_DAY"]           # the tag caps the model's 0.9
     a.status = "ACTIVE"
     assert a.play_prob == 0.9
     a.status = "OUT"

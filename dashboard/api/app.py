@@ -34,8 +34,9 @@ Endpoints (JSON; all GET but the two POSTs at the end). Every GET but /api/teams
     POST /api/refresh-cache                                forget cached results
 
 Reads only: ESPN live (lineups, injury tags, scores) and the database (read_query). Nothing is
-written to ESPN or the database. Binds to localhost; it uses the credentials in .env / .api.env, so
-don't expose it to a network (the shared site is the static build: dashboard/export_static.py).
+written to ESPN or the database. Binds to localhost and answers only Host: localhost / 127.0.0.1
+(ALLOWED_HOSTS). It uses the credentials in .env / .api.env, so don't expose it to a network
+(the shared site is the static build: dashboard/export_static.py).
 If dashboard/web/dist exists (npm run build), it's served at /.
 """
 import math
@@ -51,22 +52,25 @@ from fastapi import FastAPI, HTTPException, Query
 from pydantic import BaseModel, Field
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
+from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(ROOT / "src"), str(ROOT / "analysis")]   # fbb package + analysis scripts
 
 import lineup  # noqa: E402  (analysis/lineup.py)
 from fbb import config  # noqa: E402
+from fbb.league import CATS, TEAM_ID  # noqa: E402  (CATS: display order)
 from fbb.db import read_query, read_sql  # noqa: E402
 from trade_eval import SIM_CATS, compare  # noqa: E402
 
-TEAM_ID = 4                       # Ligma Sugma: the default team
 SEASON = config.current_season()
 CACHE_SECONDS = 300               # ESPN data changes during the day; 5 minutes is fresh enough
-CATS = ["PTS", "REB", "AST", "3PM", "STL", "BLK", "TO", "FG%", "FT%"]     # display order
 SIM_TO_CAT = dict(zip(SIM_CATS, ["PTS", "REB", "AST", "STL", "BLK", "3PM", "TO", "FG%", "FT%"]))
 
+ALLOWED_HOSTS = ["localhost", "127.0.0.1"]   # localhost only; also blocks DNS rebinding from a web page
+
 app = FastAPI(title="fantasy-bball start/sit")
+app.add_middleware(TrustedHostMiddleware, allowed_hosts=ALLOWED_HOSTS)
 
 _cache, _cache_lock, _sim_lock = {}, threading.Lock(), threading.Lock()
 
@@ -549,10 +553,24 @@ def refresh_cache():
 
 # ---------------------------------------------------------------- built frontend (optional)
 DIST = ROOT / "dashboard" / "web" / "dist"
-if DIST.exists():
-    app.mount("/assets", StaticFiles(directory=DIST / "assets"), name="assets")
+
+
+def spa_file(dist: Path, path: str) -> Path:
+    """The file under dist for a request path, else index.html (client-side routes). The path is
+    resolved first, so ../ (also sent as ..%2F) or a symlink can't reach a file outside dist, e.g. .env."""
+    root = dist.resolve()
+    f = (root / path).resolve()
+    return f if path and f.is_relative_to(root) and f.is_file() else root / "index.html"
+
+
+def mount_spa(app: FastAPI, dist: Path) -> None:
+    """Serve the built front end at / (assets plus a catch-all for the app's routes)."""
+    app.mount("/assets", StaticFiles(directory=dist / "assets"), name="assets")
 
     @app.get("/{path:path}", include_in_schema=False)
     def spa(path: str):
-        f = DIST / path
-        return FileResponse(f if path and f.is_file() else DIST / "index.html")
+        return FileResponse(spa_file(dist, path))
+
+
+if DIST.exists():
+    mount_spa(app, DIST)
