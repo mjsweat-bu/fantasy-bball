@@ -31,13 +31,18 @@ Work from the repo root. If your working directory is the parent `Projects` fold
   - Simulations compare scenarios on common random numbers.
   - Roster legality (PG SG SF PF C UT UT, 2 IR) holds.
   - `zfit.ts` stays equivalent to `trade_eval.zscore_season`.
-- **Dashboard.** Localhost-only binding. `?team=` is honored by new endpoints. `dist/` is rebuilt when `src/` changed.
+- **Dashboard.** Localhost-only binding. `?team=` is honored by new endpoints. New static-export files are
+  encrypted and carry a key the workflow's leak grep matches. No manager/team names outside the encrypted data.
 - **Deps.** Pins in `requirements.txt` and `requirements-analysis.txt` agree. Exact pins in `package.json`.
 - **Docs.** README tables and `dashboard/README.md` match new tables, scripts, flags, panels, and notebooks.
 
 ## 3. Run
 - `.venv/bin/python -m pytest`, which is offline. Report failures verbatim.
 - If the database is reachable, run `python -m fbb.validate`. It is read-only. For each table the change touches, run SELECTs that test grain uniqueness, row counts by season, and null rates.
+
+## Keep it cheap
+Review the diff, not the whole codebase. Spot-check with targeted SELECTs; don't run long simulations or the full
+static export unless the change is in that path. Put scratch scripts in your own scratchpad subfolder.
 
 ## Output
 List findings most severe first. Each finding gets file:line (or table), what's wrong, a concrete failing case, and a fix. Mark each one **blocker**, **should fix**, or **nit**. End with a one-line verdict: ready for PR or not.

@@ -11,8 +11,18 @@ Public repo that doubles as a portfolio: keep secrets, connection strings and pr
 - Cloud sessions install the slim set: `python3 -m venv .venv && .venv/bin/pip install -r requirements-analysis.txt`
   (the environment's setup script does this). Pins must match `requirements.txt`; when you bump a
   version in one, bump it in the other (`tests/test_requirements.py` fails otherwise).
-- Tests: `python -m pytest` (offline, no database needed).
+- Tests: `python -m pytest` (offline, no database needed, ~15 s). New logic gets a test before any push.
 - Keep answers short and lead with the result.
+- Cloud sessions push to `claude/*` branches: open a PR or delete them, don't leave fixes stranded there.
+
+## Where things live
+- `analysis/`: models behind the CLI and the dashboard: `lineup.py` (day simulation), `daily_lineup.py`
+  (week plan + waivers), `trade_eval.py` (z-scores, aging, dynasty, league sim), `trade_values.py`
+  (Trade page payload), `league_state.py` (League page payload).
+- `dashboard/`: endpoint map in the docstring at the top of `api/app.py`; panels and hosting in
+  `dashboard/README.md`; one component per panel in `web/src/components/`.
+- `sql/build/` rebuilds tables, `sql/analysis/` holds read-only queries, `notebooks/` one-off studies.
+- Read the docstring or README for the area you touch instead of opening whole files to orient.
 
 ## Database
 - Hosted on Neon. `DATABASE_URL` in `.env` (git-ignored) selects it; never print, log or commit it.
