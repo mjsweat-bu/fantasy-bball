@@ -13,7 +13,9 @@ Run from anywhere. Connects through fbb.db: DATABASE_URL (Neon) if set, otherwis
 local Docker database. No psql or Docker CLI needed.
 Each build script runs in a transaction, so a failure leaves that table as it was.
 After the build, a current-season refresh serves the champion projection model (python -m fbb.ml.score:
-ml.player_projections; --skip-score skips it, and a failure there only warns). Then the data checks in
+ml.player_projections; --skip-score skips it, and a failure there only warns), then logs each finished
+fantasy week's live comparison to MLflow once (fbb.ml.score --weekly; same skip, also only warns).
+Then the data checks in
 fbb.validate run; a failed check exits with code 1.
 """
 import argparse, sys, time
@@ -54,6 +56,16 @@ def serve_projections():
         print(f"--- WARN  projections not served: {type(e).__name__}: {str(e).strip()[:300]}")
 
 
+def weekly_compare():
+    """Each finished fantasy week's served projections vs actuals, logged to MLflow once (fbb.ml.score --weekly).
+    Never fails the refresh."""
+    try:
+        from fbb.ml import score
+        print(f"--- live compare: {score.weekly_compare()}")
+    except Exception as e:                      # noqa: BLE001 (no MLflow store, no table yet, ...)
+        print(f"--- WARN  weekly compare skipped: {type(e).__name__}: {str(e).strip()[:300]}")
+
+
 def summary():
     conn = get_conn()
     try:
@@ -87,6 +99,7 @@ if __name__ == "__main__":
     build()
     if not a.skip_score and not a.history and a.season == config.current_season():
         serve_projections()
+        weekly_compare()
     summary()
     if not validate.run():
         sys.exit(1)

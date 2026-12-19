@@ -414,6 +414,7 @@ rerun. Tests: `tests/test_ml_backtest.py`, `tests/test_ml_pyfunc.py`.
 python -m fbb.ml.score                 # as of today: 21 days of games -> ml.player_projections
 python -m fbb.ml.score --dry-run       # the same rows to data/ml/projections/, no database write
 python -m fbb.ml.score --compare       # served projections vs actuals on finished dates, model vs v0 (MLflow)
+python -m fbb.ml.score --weekly        # each finished fantasy week's comparison, logged to MLflow once
 ```
 
 `python -m fbb.refresh` runs it after the build for the current season (owner role; `--skip-score` skips it; a
@@ -424,6 +425,10 @@ then one row per player × scheduled game (`core.team_schedule`) with that game'
 through the pyfunc guard, and writes the v0 bar's projections for the same rows (`model_version = 'v0'`), so the
 live comparison is a query. `--compare` scores both against `core.player_games` (P(plays) log loss / Brier,
 minutes MAE, Poisson deviance per stat) and logs a run in `backtests` (tag `kind=live`).
+`fbb.refresh` also runs `--weekly`: one `kind=live` run per finished fantasy week (tag `window=week N`), the same windows
+and numbers as the dashboard's Model health tab (`analysis/model_health.py`), logged once a box score dated after the
+week's last game day exists; logged weeks are skipped and missed ones catch up. When the champion changed in a range,
+only the newest champion's days are compared.
 A write as of a day before today (ET) or before the table's newest `asof_date` is refused (served history stays as served); if the v0 bar can't be built (no local feature table), only the champion's rows are written.
 Known gaps: `--days` beyond the published schedule just yields fewer dates, and a player traded since his last game is projected on his old team until he plays for the new one (the team comes from his last box score).
 Tests: `tests/test_ml_score.py`, `tests/test_lineup.py`, `tests/test_daily_lineup.py`.
