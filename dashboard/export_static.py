@@ -73,7 +73,7 @@ def run_day(date, teams, sims):
     out = {}
     for t in teams:
         try:
-            out[t] = app.lineup_payload(app.lineup.analyze(t, date, {}, sims=sims))
+            out[t] = app.lineup_result(t, date, {}, sims)
         except app.lineup.LineupError as e:
             out[t] = {"__error": str(e)}
         except Exception as e:                       # one team failing shouldn't sink the run

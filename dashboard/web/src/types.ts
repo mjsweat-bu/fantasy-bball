@@ -31,6 +31,15 @@ export interface ComparedLineup {
   per_cat: Record<Cat, number>;
 }
 
+/** Which player lines the API used: the served ML model, or the ESPN blend (by request or as a fallback). */
+export interface ProjSource {
+  requested: "model" | "blend";
+  used: "model" | "blend";
+  version: string | null;
+  fallback: string | null;
+  note: string;
+}
+
 export interface LineupResponse {
   generated_at: string;
   sims: number;
@@ -55,6 +64,8 @@ export interface LineupResponse {
   compared: ComparedLineup[];
   categories: { cat: Cat; me: number; opp: number; p_win: number }[];
   unknown_avail: string[];
+  proj_source?: ProjSource; // absent in static files built before the model shipped
+  blend_players?: string[];
 }
 
 export interface ScheduleRow {

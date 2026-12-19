@@ -14,3 +14,4 @@ where = ["src"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+addopts = "--durations=10"     # list the slowest tests on every run, so a new slow one shows up

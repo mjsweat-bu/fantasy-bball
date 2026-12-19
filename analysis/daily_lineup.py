@@ -7,18 +7,24 @@ free agents would help more than someone on the roster.
     python analysis/daily_lineup.py --team 4 --week 6       # preview next week's matchup
     python analysis/daily_lineup.py --team 4 --avail "Darius Garland=0.5" --keep "Tyrese Proctor"
 
-Reads ESPN live (fbb.espn_live), not the database: lineups, injury tags, the
-week's category totals and the free-agent pool change during the day.
+Reads ESPN live (fbb.espn_live): lineups, injury tags, the week's category totals
+and the free-agent pool change during the day. Player lines come from the served
+model projections (ml.player_projections, fbb.ml.score) by default (--proj model);
+--proj blend, a missing or stale (> 36 h) table, or a player without rows uses the
+ESPN blend below.
 Prints "NO_GAMES" and exits 0 when no NBA games are scheduled today or there is
 no matchup this week (off-season, eliminated), so a scheduler can stay quiet.
 
 How it decides:
 
-1. Per-game line for every player: a blend of this season's average, the last
-   15 days and ESPN's projection (weights in BLEND, scaled down when a split has
-   few games). Makes and attempts are kept separately for FG% and FT%.
+1. Per-game line for every player: the model's line given he plays (today's
+   game, else his next), or a blend of this season's average, the last 15 days
+   and ESPN's projection (weights in BLEND, scaled down when a split has few
+   games). Makes and attempts are kept separately for FG% and FT% (3PA, not a
+   model output, stays the blend's).
 2. Availability: ESPN's injury tag gives a chance of playing each game
-   (PLAY_PROB; OUT = 0). Players in IR slots don't play.
+   (PLAY_PROB; OUT = 0). With the model, ACTIVE players play with its P(plays)
+   and other tags with the smaller of the two. Players in IR slots don't play.
 3. Rest of week: for every remaining day of the matchup, each team starts its
    best legal lineup (PG SG SF PF C UT UT) from the players whose NBA team plays.
    Adding those lines to the week's totals so far gives a mean and variance for
@@ -106,12 +112,18 @@ class Player:
     season_value: float = 0.0
     games: dict = field(default_factory=dict)     # scoring period -> game dict
     avail: float = None       # --avail override of the chance he plays a game
+    model_p_play: float = None    # served model's P(plays) (None: blend player)
 
     @property
     def play_prob(self):
         if self.slot == IR:
             return 0.0
-        return self.avail if self.avail is not None else PLAY_PROB.get(self.status, 1.0)
+        if self.avail is not None:
+            return self.avail
+        if self.model_p_play is not None:
+            from fbb.ml.projections import combine_p_play
+            return combine_p_play(self.model_p_play, self.status, PLAY_PROB, 1.0)
+        return PLAY_PROB.get(self.status, 1.0)
 
     @property
     def tag(self):
@@ -140,6 +152,38 @@ def per_game_line(stats, season):
     if total <= 0:
         return None
     return {k: sum(w * float(avg.get(str(k), 0) or 0) for w, avg in parts) / total for k in LINE_STATS}
+
+
+MODEL_STATS = {PTS: "pts", BLK: "blk", STL: "stl", AST: "ast", REB: "reb", TO: "tov", FGM: "fgm", FGA: "fga",
+               FTM: "ftm", FTA: "fta", TPM: "fg3m"}
+
+
+def apply_projections(players, proj, day):
+    """Model lines and P(plays) from served projections (fbb.ml.projections.Projections) for `day` (else his next
+    game). Returns the names left on the blend (no rows)."""
+    missing = []
+    for p in players:
+        row = proj.get(p.id, day)
+        if row is None:
+            missing.append(p.name)
+            continue
+        p.line = {**p.line, **{k: float(row[c]) for k, c in MODEL_STATS.items()}}
+        p.line[FGM], p.line[FTM] = min(p.line[FGM], p.line[FGA]), min(p.line[FTM], p.line[FTA])
+        p.model_p_play = float(row["p_play"])
+    return missing
+
+
+def load_projections(kind, load=None):
+    """(Projections or None, note) for --proj; 'model' falls back to the blend with a warning on stderr."""
+    if kind == "blend":
+        return None, "blend (--proj blend)"
+    if load is None:
+        from fbb.ml.projections import load
+    proj, note = load()
+    if proj is None:
+        print(f"warning: model projections not used ({note}); falling back to the blend", file=sys.stderr)
+        return None, f"blend (fallback: {note})"
+    return proj, f"model {note}"
 
 
 def make_player(entry, season, slot=BENCH):
@@ -689,10 +733,11 @@ def preview_days(live, today, target, final_period, max_ahead=35):
     return days
 
 
-def build(live, team_id, today_date=None, week_no=None, avail=None, keep=(), now=None):
+def build(live, team_id, today_date=None, week_no=None, avail=None, keep=(), now=None, proj=None,
+          proj_note="blend"):
     """Everything the report needs. Returns (markdown, summary dict), or (None, reason).
     week_no: a later matchup period to preview. avail: {name: chance he plays a game}.
-    keep: names never offered as drops."""
+    keep: names never offered as drops. proj: served model projections (fbb.ml.projections.load()), None = blend."""
     league = live.league()
     season = live.season
     status = league["status"]
@@ -763,6 +808,10 @@ def build(live, team_id, today_date=None, week_no=None, avail=None, keep=(), now
     rostered = {p.id for p in everyone}
     free_agents = [p for p in (make_player(e, season) for e in live.free_agents(today))
                    if p and p.id not in rostered]
+    blend_only = []
+    if proj is not None:
+        apply_projections(everyone + free_agents, proj, today_date)
+        blend_only = apply_projections(mine + opp, proj, today_date)
     attach_games(mine + opp + free_agents, pro_teams, days)
     for p in mine + opp + free_agents:
         if avail and p.name in avail:
@@ -792,6 +841,7 @@ def build(live, team_id, today_date=None, week_no=None, avail=None, keep=(), now
 
     abbrevs = {t["id"]: t["abbrev"] for t in pro_teams}
     md = render(week, mine, opp_lineups, base, pickups, abbrevs, today_date, acq_note, roster_win)
+    md += f"\n\n_Projections: {proj_note}" + (f"; blend for {', '.join(blend_only)}" if blend_only else "") + "._"
     summary = dict(win=base.win, cats=base.exp_cats, opponent=team_name(week.opp_team),
                    moves=[f"start {p.name}" for p in mine if p.id in base.assignments[0] and p.slot == BENCH],
                    pickup=(f"add {pickups[0].add.name} / drop {pickups[0].drop.name}"
@@ -799,6 +849,7 @@ def build(live, team_id, today_date=None, week_no=None, avail=None, keep=(), now
                               else f" on {week.label(pickups[0].add_day)}") if pickups else None))
     # the same waiver table as structured data (dashboard/api)
     summary.update(
+        projections=proj_note, blend_players=blend_only,
         matchup_period=mp, preview=preview, acq_note=acq_note.strip(),
         roster_win=base.win if roster_win is None else roster_win,
         pickups=[dict(add=x.add.name, add_tag=x.add.tag, add_team=abbrevs.get(x.add.pro_team, ""),
@@ -821,12 +872,15 @@ def main(argv=None):
     ap.add_argument("--avail", action="append", default=[], metavar='"NAME=P"',
                     help="chance he plays each game, e.g. \"Darius Garland=0.5\" (repeatable)")
     ap.add_argument("--keep", nargs="+", default=[], metavar="NAME", help="never suggest dropping these players")
+    ap.add_argument("--proj", choices=["model", "blend"], default="model",
+                    help="player lines: served model projections (default; falls back to the blend) or the ESPN blend")
     a = ap.parse_args(argv)
     avail = {k.strip(): float(v) for k, v in (x.rsplit("=", 1) for x in a.avail)}
 
     from fbb.espn_live import LiveLeague
     live = LiveLeague(league_id=a.league, season=a.season)
-    md, summary = build(live, a.team, week_no=a.week, avail=avail, keep=a.keep)
+    proj, note = load_projections(a.proj)
+    md, summary = build(live, a.team, week_no=a.week, avail=avail, keep=a.keep, proj=proj, proj_note=note)
     if md is None:
         print(f"NO_GAMES: {summary}")
         return 0

@@ -7,7 +7,7 @@ It puts the project's two lineup models behind a small API and a React front end
 |---|---|---|
 | Team picker | Any team in the league, against its own opponent. The choice is kept in the link (`?team=7`), so each manager can bookmark their own view | `core.teams` |
 | Day picker | Every NBA game day of this week and the next two, with how many of your healthy players play | database |
-| Start on … | Chance to win the week, the recommended lineup by slot, the moves to make on ESPN, locks and toss-ups | `analysis/lineup.py` (simulation, live ESPN) |
+| Start on … | Chance to win the week, the recommended lineup by slot, the moves to make on ESPN, locks and toss-ups. A small label says which player lines were used: "Projections: model v3" (served ML projections, the default) or "Projections: blend (fallback: reason)" when `ml.player_projections` is missing, empty or stale (hover for players without a model line) | `analysis/lineup.py` (simulation, live ESPN); lines from `src/fbb/ml/projections.py` or the ESPN blend |
 | Category odds | Projected week totals for you and the opponent, P(win) per category, which ones swing | same simulation |
 | Players with a game | Projected line per player, and a **what-if**: set a player's chance of playing (late injury news), re-run | same simulation |
 | What each start is worth | P(win week) with each player starting minus without him | same simulation |
@@ -173,6 +173,8 @@ dashboard/
   requirements.txt    the dashboard's pinned Python packages (used by the GitHub Actions)
   export_static.py    pre-computes the static site's data
   api/app.py          FastAPI: /api/teams, /api/lineup, /api/waivers, /api/schedule, /api/form (each takes ?team=),
+                      /api/lineup and /api/waivers also take ?proj=model|blend (default model, falls back to the blend;
+                      the payload's proj_source says which was used and why),
                       /api/zscores (the z-score pool for team fit),
                       /api/player-map, /api/trade-values, /api/league (league-wide; ?team= is checked but doesn't change them, so the static site has one file each),
                       POST /api/trade-sim (rest-of-season simulation of one trade; live app only)

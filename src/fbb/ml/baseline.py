@@ -2,7 +2,6 @@
 
     python -m fbb.ml.baseline                    # evaluate on train + valid, log one MLflow run per variant
     python -m fbb.ml.baseline --no-log           # evaluate and print only
-    python -m fbb.ml.baseline --include-test     # also score the test season (save it for the final comparison)
 
 Per-game line (given he plays), as daily_lineup.per_game_line blends ESPN's splits:
 - this season's average, weight SEASON_W, scaled by games played up to SEASON_FULL;
@@ -131,6 +130,23 @@ def prior_lines(df: pd.DataFrame, player_seasons: pd.DataFrame | None) -> pd.Dat
     in_box = set(box["season"] - 1)                       # seasons whose box scores are in the table
     csv = csv[~(csv["season"] - 1).isin(in_box) & (csv["prior_gp"] > 0)]
     return pd.concat([box, csv], ignore_index=True)
+
+
+def streak_inputs(df: pd.DataFrame) -> pd.DataFrame:
+    """v0's miss_streak from feature-table columns: missed_streak where he has an earlier team game this season
+    (played_prev filled), else blank. Equal to inputs()["miss_streak"] on rows of a full build (both count his
+    team games in his stints of the season), so a model can apply v0's "streak" P(plays) to a few rows."""
+    return pd.DataFrame({"miss_streak": df["missed_streak"].where(df["played_prev"].notna())}, index=df.index)
+
+
+def streak_lookup(y, miss_streak) -> tuple[float, dict]:
+    """(base rate, {cell: P(plays)}) of the "streak" lookup, as V0.fit sets it (y: played on its rows)."""
+    y = np.asarray(y, float)
+    base = float(y.mean())
+    cells = V0.cells(pd.DataFrame({"miss_streak": np.asarray(miss_streak, float)}), "streak")
+    g = pd.DataFrame({"cell": cells.to_numpy(), "y": y}).groupby("cell")["y"]
+    k, n = g.sum(), g.count()
+    return base, ((k + LOOKUP_PRIOR * base) / (n + LOOKUP_PRIOR)).to_dict()
 
 
 # ---------------------------------------------------------------------------------------------- model
@@ -326,14 +342,13 @@ def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     p.add_argument("--features", type=Path, default=F.OUT_DIR / f"features_v{F.FEATURE_VERSION}.parquet")
     p.add_argument("--no-log", action="store_true", help="don't log to MLflow")
-    p.add_argument("--include-test", action="store_true", help="also evaluate the test season")
     p.add_argument("--boot", type=int, default=E.BOOT, help="bootstrap resamples (dates x players)")
     a = p.parse_args(argv)
 
     df = pd.read_parquet(a.features)
-    df = df[df["split"] != "live"].reset_index(drop=True)
+    df = df[df["split"].isin(["train", "valid"])].reset_index(drop=True)   # the test season: models final-test only
     x = inputs(df, F.load_player_seasons())
-    splits = ["train", "valid"] + (["test"] if a.include_test else [])
+    splits = ["train", "valid"]
     v0s, reports, choice, bar = build_bar(df, x, splits, boot=a.boot)
     print("P(plays) methods on valid headline availability rows:\n" + choice.round(4).to_string(index=False))
     for projection, v0 in v0s.items():
@@ -372,7 +387,7 @@ def log_run(name: str, model, df: pd.DataFrame, x: pd.DataFrame, report: dict, f
                             feature_version=F.FEATURE_VERSION, tags=tags) as run:
         mlflow.log_params({**model.params(), "features": str(features_path.name),
                            "parquet_sha256": F.file_sha256(features_path), "boot": boot,
-                           "p_play_min_ewm": E.P_PLAY_MIN_EWM})
+                           "p_play_min_ewm": E.P_PLAY_MIN_EWM, "p_play_pop": E.P_PLAY_POP})
         for split, rep in report.items():
             mlflow.log_metrics(E.metrics_dict(rep, split))
             mlflow.log_text(rep["table"].to_csv(index=False), f"eval/{split}_slices.csv")

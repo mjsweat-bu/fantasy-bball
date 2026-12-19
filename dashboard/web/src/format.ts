@@ -51,3 +51,9 @@ export const signed = (x: number | null | undefined, digits = 1) =>
 
 /** .623 style win share. */
 export const winPct = (x: number | null | undefined) => (x == null ? "–" : x.toFixed(3).replace(/^0/, ""));
+
+/** "Projections: model v3", "Projections: blend (fallback: reason)" or "Projections: blend". */
+export function projLabel(src: { used: string; version: string | null; fallback: string | null }): string {
+  if (src.used === "model") return `Projections: model v${src.version}`;
+  return src.fallback ? `Projections: blend (fallback: ${src.fallback})` : "Projections: blend";
+}

@@ -88,6 +88,7 @@ game type. Backfill with `python -m fbb.ingest_nba 2022 2027`; `fbb.refresh` kee
 | `core.team_schedule` | NBA team × game: opponent, home/away, fantasy week, previous game, `days_since_last_game`, `is_back_to_back` (every game appears twice, once per side) |
 | `ref.player_xwalk` | NBA player id ↔ ESPN player id, with `match_method` (manual / name / name_team) |
 | `ref.player_xwalk_manual` | your hand fixes, kept across rebuilds |
+| `ml.player_projections` | **NBA player × game date × model version** (`'3'`, ... = the fbb-projection version that was `@champion`; `'v0'` = the v0 bar on the same rows): P(plays), line given he plays, minutes quantiles, `asof_date`, `scored_at`. Written by `python -m fbb.ml.score` (not rebuilt); each run replaces the rows dated from its as-of day on |
 | `core.xwalk_unmatched` | NBA players with no ESPN match, most minutes first |
 
 To fix an unmatched player: `INSERT INTO ref.player_xwalk_manual VALUES (<nba id>, <espn id>, 'note');`
@@ -119,7 +120,12 @@ Picks the lineup for one day that gives the best chance to win the current week'
 python analysis/lineup.py --team 4                          # today until your last tip-off, then tomorrow
 python analysis/lineup.py --team 4 --week                   # plus a lineup for every remaining day of the week
 python analysis/lineup.py --team 4 --date 2026-11-18 --avail "Andrew Nembhard=0.3"
+python analysis/lineup.py --team 4 --proj blend             # ESPN blend instead of the model projections
 ```
+
+Player lines and P(plays) come from `ml.player_projections` (`--proj model`, the default; the served
+`fbb-projection@champion`). When the table is missing or older than 36 hours, or a player has no rows, the ESPN
+blend is used with a warning. Injury tags still apply: OUT / IR = 0, day-to-day caps the model's P(plays) at 60%.
 
 Lineups lock per game, so today's games that haven't tipped off are still simulated and can be chosen.
 In `--week` mode, each later day is optimized with the other days at the best 9-cat lineup, using
@@ -178,8 +184,9 @@ so they count every game loaded by the last `python -m fbb.refresh`; the cache o
 ### Daily lineup report: `analysis/daily_lineup.py`
 
 Who to start today to win this week's matchup, and which free agents would help more than someone
-on the roster. Reads ESPN live (`fbb.espn_live`), not the database, because lineups, injury tags,
-the week's category totals and the free-agent pool change during the day.
+on the roster. Reads ESPN live (`fbb.espn_live`) for lineups, injury tags, the week's category totals
+and the free-agent pool, which change during the day. Player lines come from `ml.player_projections`
+(`--proj model`, default; `--proj blend` or a missing/stale table uses the ESPN blend, with a warning).
 
 ```bash
 python analysis/daily_lineup.py --team 4              # Markdown report on stdout
@@ -239,15 +246,27 @@ One row per player x team game, built from `core.player_games` as known before t
 (missed-game streak, share of recent games played), minutes and per-36 rates over several windows, shrunk
 FG%/FT%, usage share and position, last season's line, schedule (rest, back-to-backs), opponent pace and
 allowed stats, games since returning from an absence (and how long it was), conference standings and the
-playoff race (play-in margin, eliminated, clinched), and rotation teammates sitting tonight. Every column, with the reason it's there, is in `FEATURES` in
-`src/fbb/ml/features.py`; labels are played, minutes and the box score.
+playoff race (play-in margin, eliminated, clinched), and rotation teammates who sat the team's previous game
+(since `FEATURE_VERSION` 7; v4-v6 read tonight's box score). Every column, with the reason it's there, is in `FEATURES` in
+`src/fbb/ml/features.py`; labels are played, minutes and the box score. Since `FEATURE_VERSION` 6 the table also
+carries the make% inputs (`MAKE_INPUTS`, not tree features): `mk_szn_fgm/fga/ftm/fta`, this season's makes and
+attempts before the game, and `mk_prev_*`, last season's totals (2022's from the per-game file). They're built from
+the whole history, so rows for a few dates must be taken from a full build (building on a date-filtered
+slice would give zero attempts).
+
+- Position: each season's ESPN position from that season's player pool. Past seasons were all fetched on
+  2026-11-13 (end-of-period labels); the current season's pool is replaced by every load, so its rows carry the
+  in-season position as of the latest load, which is what serving reads. A season with no pool raises.
 
 - Rows cover every game of a player's team during his stints with it, so games he sat are rows too. A rotation
-  player's last stint runs to the end of the season, so injuries he never returned from are included.
+  player's last stint runs to the end of the season, so injuries he never returned from are included, and his first
+  stint starts on opening night when he ended last season on the same team as a rotation player (`head_eligible` = 1:
+  that first row exists whether or not he played it). Any other stint's first row (a debut, a signing, the first
+  game after a trade) is a game played by construction.
 - Splits by season: train 2022-2024, validate 2025, test 2026, later seasons live.
 - Output: `data/ml/features_v<N>.parquet` (git-ignored, about 25 s to build), logged as a run in the MLflow
   experiment `features` with the file, its SHA-256, the feature catalog and blank rates. `--no-log` skips MLflow.
-- `--rotation-min R` sets the rotation cutoff for stint extensions, returns and teammates out (default 10);
+- `--rotation-min R` sets the rotation cutoff for stint extensions, returns and teammates out (default 15; v4 builds used 10);
   `--fresh-min F` sets it for teammates out only. Such builds get `_rot<R>` / `_fresh<F>` in the file name, both
   values are logged, and `python -m fbb.ml.baseline --features <file>` scores a build.
 - `tests/test_ml_features.py` guards against leakage: changing a game's box score, or dropping a player's later
@@ -269,12 +288,13 @@ missed in a row); the bar uses whichever has the lowest log loss on the validati
 ```bash
 python -m fbb.ml.baseline                  # score train + valid, log one run per version (experiment `projections`)
 python -m fbb.ml.baseline --no-log --boot 200
-python -m fbb.ml.baseline --include-test   # the test season too (keep it for the final comparison)
 ```
 
 `fbb.ml.evaluate` scores any model's predictions (`pred_<column>` next to the feature table):
 - Poisson deviance per counting stat (makes and attempts separately, so FG%/FT% follow), minutes MAE, both on
-  games played; P(plays) log loss, Brier score and calibration on rotation players (10+ recent minutes).
+  games played; P(plays) log loss, Brier score and calibration on the availability rows (10+ recent minutes, or last
+  season's minutes per game before his first game this season), minus the stint first rows that exist only because
+  he played (`evaluate.biased_first_rows`: unextended and not head-eligible).
 - `ev_dev_<stat>`: deviance of P(plays) x line on the availability rows, games missed counted as 0 (the number a
   lineup decision uses). `wse_fg_pct` / `wse_ft_pct`: error of the implied FG%/FT%, weighted by attempts.
 - Selection score (`compare` only, fixed before any ablation): the relative change in `ev_dev`, averaged over the
@@ -292,20 +312,121 @@ python -m fbb.ml.baseline --include-test   # the test season too (keep it for th
 #### Models: `python -m fbb.ml.models`
 
 The projection model has the simulator's shape, line = P(plays) x minutes x per-minute rates, all
-HistGradientBoosting: a classifier for P(plays) (never reading the teammates-out features, which at serving
-come only from injury tags), a regressor for minutes on games played, and a Poisson-loss rate per counting stat
-with minutes as the exposure. Makes are attempts x the feature table's shrunk FG%/FT%. Features are pre-binned
-to HGB's quantile bins, which keeps the minutes-weighted fits fast.
+HistGradientBoosting: a classifier for P(plays) on the availability rows (every feature is known before tip-off since
+v7, so it reads them all; the biased stint first rows get v0's streak P(plays) instead, `p_play_fallback`), a
+regressor for minutes on games played, and a Poisson-loss rate per counting stat with minutes as the exposure. Makes are attempts x an empirical-Bayes beta-binomial FG%/FT%: a Beta prior per
+position plus last season's makes, with a drift strength between seasons, fit by marginal likelihood on the training
+player-seasons, then updated with this season's makes before the game (`Composite(make_pct="shrunk")` keeps the feature
+table's fixed shrink). Features are pre-binned to HGB's quantile bins, which keeps the minutes-weighted fits fast.
 
 ```bash
 python -m fbb.ml.models ablate             # build/feature comparisons with default settings, logged to `projections`
 python -m fbb.ml.models ablate --no-log --boot 200
+python -m fbb.ml.models calibrate          # P(plays): raw vs isotonic (leave-one-season-out) on the current build
+python -m fbb.ml.models minutes            # minutes distribution: residual vs quantile HGB vs quantile + CQR
+python -m fbb.ml.models makes              # make%: fixed shrink vs beta-binomial
+python -m fbb.ml.models makes --loso       # make%: leave-one-season-out check of the prior (no HGB, not logged, CSV in data/ml/makes/)
+python -m fbb.ml.models stopping           # early stopping: held-out players vs sklearn's random 10% of rows
+python -m fbb.ml.models refit              # final fit: refit at a fixed n_iter (no stopping) vs grouped stopping
+python -m fbb.ml.models register           # fit on 2022-24, log to `projections`, register `fbb-projection` (no alias)
+python -m fbb.ml.models register --no-register --boot 200   # log the run and model, no registry version; fewer bootstrap resamples
 ```
 
-`ablate` fits one model per arm on 2022-24 and compares them on 2025 with `compare(ref=features_v4)`: rotation
-cutoff 15 vs 10, teammates-out with vs without (an upper bound: box scores in training, tags at serving), race
-group with vs without, and the full model vs the v0 bar. Results are saved to `data/ml/ablation/` (git-ignored)
-before they are logged as one parent run with a nested run per arm. Tests: `tests/test_ml_models.py`.
+Every HGB fit picks its number of trees by early stopping on the same held-out players (10% of the training
+players, drawn with the seed), then (`Composite(stopping="refit")`, the default) is refit on all of its rows, the
+held-out players included, with early stopping off and `max_iter = ceil(1.1 x the stopped n_iter)` (`refit_mult`,
+`--refit-mult`). The leave-one-season-out fits do the same inside each fold, so out-of-fold predictions are built like
+the final model. `stopping="grouped"` keeps the early-stopped model and leaves the held-out players out of every HGB
+fit (the feature binning and the make% prior, not an HGB, still use them). sklearn's default holds out random rows,
+so a player's near-duplicate games land on both sides and the validation loss is optimistic. Each fit's stopped and
+final `n_iter_`, best iteration and loss gap are logged, with a hash of the held-out player ids. `n_iter_` includes sklearn's 10
+patience trees after the best iteration, and the refit count is not capped at `max_iter`. `--stopping grouped`
+reproduces the runs from 77141b5 through 6a28213 (e.g. 0dc6a1f4) and `--stopping auto` the ones before (on every study
+but `stopping` and `refit`).
+
+`Composite(minutes_dist=...)` adds a minutes distribution as `minutes_p10` / `_p50` / `_p90` (the line still uses the
+mean): quantile-loss HGB, the same widened by conformalized quantile regression, or the mean plus leave-one-season-out
+residual quantiles. `fbb.ml.evaluate` scores it with pinball loss and [p10, p90] coverage.
+
+`ablate` is the v4 record (MLflow 19e70a6b): one model per arm on 2022-24, compared on 2025 with
+`compare(ref=features_v4)`: rotation cutoff 15 vs 10, teammates-out with vs without (then same-day, so an upper bound),
+race group with vs without, and the full model vs the v0 bar. It no longer re-runs (its arms are v4 builds, without
+v7's columns) and says so; the other studies use the current build. Results are saved to `data/ml/ablation/` (git-ignored)
+before they are logged as one parent run with a nested run per arm. The recorded run (on the v4 builds) used the
+earlier availability rows (`min_ewm >= 10` only); a re-run uses the current ones, logs `p_play_pop`, and uses beta-binomial
+make% (the current default), so its fgm/ftm numbers differ from that record too.
+Tests: `tests/test_ml_models.py`.
+
+#### Serving: `fbb-projection` (`src/fbb/ml/pyfunc.py`)
+
+`register` fits the composite with the current defaults on the training seasons (2022-24), scores 2025 against
+the v0 bar, and logs the model as an MLflow pyfunc with a signature and input example, registered as
+`fbb-projection`. It never moves the `@champion` alias (the Phase 4 backtest decides). Input: feature-table rows;
+output per row: `p_play`, the mean line given he plays (minutes and every count stat) and
+`minutes_p10` / `_p50` / `_p90`. A model with the P(plays) fallback (v3 on) also needs the meta columns
+`stint_game_no`, `extended` and `head_eligible`; the guard checks them.
+
+**Build full seasons, then subset dates.** Run `features.build` on every game since last season's opener and take
+the dates to score from its output. A build on a date-filtered slice of the box scores restarts every
+season-to-date column at the slice (the make% inputs go to 0, so make% silently falls back to the prior).
+The pyfunc checks every input (`check_serving_input`) and raises instead of predicting when: a tree feature or make%
+input is missing, or the frame has catalog features the model wasn't fit on (direct calls only: a loaded model's
+signature drops extra columns first, so a scorer checks the model's `feature_version` tag itself); the make% inputs disagree with the
+same row's season rates and minutes (zero-filled or from another build); or a team has played fewer games than
+0.45 per day since opening night minus 5 (the slice; every full build 2022-27 clears it by at least 1.9 games; on real
+2025 and 2027 builds, slices that drop 2-3 weeks or more tripped on every date and ones that drop about a week
+didn't). Tests: `tests/test_ml_pyfunc.py`.
+
+#### Decision-level backtest: `python -m fbb.ml.backtest`
+
+Replays the league's real matchups of a season: at each week's start and mid-week, both teams' rest of the week is
+simulated (`analysis/lineup.py`'s model, the same random numbers for both arms) with v0's inputs and with the
+model's, and P(win each category) and P(win the week) are scored against the real results. Inputs are built as of
+the decision day: `features.build` on box scores before that day plus a placeholder game, then one row per remaining
+game with that game's schedule and opponent (`asof_build`, `game_rows`). A player's team is his last box-score team
+(there is no dated roster history). Logged to the MLflow experiment `backtests`; decisions are saved to
+`data/ml/backtest/` (git-ignored).
+
+```bash
+python -m fbb.ml.backtest --season 2025 --model-uri runs:/<run id>/model   # a logged model vs v0
+python -m fbb.ml.backtest --season 2025 --version 3                         # a registered version
+python -m fbb.ml.backtest --season 2025 --version 3 --no-log --limit 6      # quick look, first 6 matchups
+```
+
+The gate for `@champion`: the 95% upper bound (matchup-cluster bootstrap) of the mean Brier score over the 9
+P(win category) values, model minus v0, at most +0.009; the P(win week) Brier difference at most +0.01; and held-out
+deviance better than the v0 bar (CI upper bound below 0). Then the owner decides. Both test-season checks run once
+per finalist, with fixed settings:
+
+```bash
+python -m fbb.ml.models final-test --version 3    # deviance vs the v0 bar on the test season (experiment projections)
+python -m fbb.ml.backtest --final --version 3     # the backtest on the test season + the category gate (backtests)
+```
+
+Both refuse to run unless the checkout is clean (no tracked change anywhere, no untracked file under `src/`,
+`tests/`, `sql/` or `analysis/`), the model version was logged from the current commit (its
+`git_sha` tag equals HEAD, from a clean tree) on the current feature version (v7), and no finished run of that version exists yet; a crashed run can be
+rerun. Tests: `tests/test_ml_backtest.py`, `tests/test_ml_pyfunc.py`.
+
+#### Serving the champion: `python -m fbb.ml.score`
+
+```bash
+python -m fbb.ml.score                 # as of today: 21 days of games -> ml.player_projections
+python -m fbb.ml.score --dry-run       # the same rows to data/ml/projections/, no database write
+python -m fbb.ml.score --compare       # served projections vs actuals on finished dates, model vs v0 (MLflow)
+```
+
+`python -m fbb.refresh` runs it after the build for the current season (owner role; `--skip-score` skips it; a
+failure only warns, and `fbb.validate` warns when the table is older than 36 hours or misses a team playing
+today). Rows are built as of the morning of the as-of day with the backtest's builder: box scores before that day,
+then one row per player × scheduled game (`core.team_schedule`) with that game's schedule and opponent. It loads
+`models:/fbb-projection@champion`, refuses a champion whose `feature_version` tag differs from the code's, predicts
+through the pyfunc guard, and writes the v0 bar's projections for the same rows (`model_version = 'v0'`), so the
+live comparison is a query. `--compare` scores both against `core.player_games` (P(plays) log loss / Brier,
+minutes MAE, Poisson deviance per stat) and logs a run in `backtests` (tag `kind=live`).
+A write as of a day before today (ET) or before the table's newest `asof_date` is refused (served history stays as served); if the v0 bar can't be built (no local feature table), only the champion's rows are written.
+Known gaps: `--days` beyond the published schedule just yields fewer dates, and a player traded since his last game is projected on his old team until he plays for the new one (the team comes from his last box score).
+Tests: `tests/test_ml_score.py`, `tests/test_lineup.py`, `tests/test_daily_lineup.py`.
 
 ### Notebooks
 

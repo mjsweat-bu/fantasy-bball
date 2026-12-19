@@ -4,13 +4,13 @@ playing and scoring.
 Reads a feature table built by `python -m fbb.ml.features` and writes six JSON files {rows, meta}
 (catalog, roster_games, opponent_effect, context_effect, minutes_hist, rotation_cutoff) to --out.
 Effects are measured on the training seasons (2022-2024), on players averaging 10+ recent minutes
-(min_ewm >= 10, the training filter for the availability model).
+(min_ewm >= 10); the P(plays) effects use the availability model's own rows (fbb.ml.evaluate.p_play_rows).
   - min_resid = minutes - min_ewm                       (minutes above / below his recent average)
   - lift      = actual stat / (per-36 rate over his last 10 games x actual minutes / 36) - 1
 The roster and rotation-cutoff sections read the database (core.rosters, box scores) and rebuild the
 feature table at several cutoffs, so the full run takes a few minutes.
 
-    python analysis/feature_report.py --parquet data/ml/features_v4.parquet --run <mlflow run id> [--team 4]
+    python analysis/feature_report.py --parquet data/ml/features_v6.parquet --run <mlflow run id> [--team 4]
 """
 import argparse
 import json
@@ -22,10 +22,11 @@ import pandas as pd
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))   # run without pip install -e
 from fbb import config  # noqa: E402
+from fbb.ml import evaluate as E  # noqa: E402
 from fbb.ml import features as F  # noqa: E402
 
 ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-ap.add_argument("--parquet", default="data/ml/features_v4.parquet", help="feature table, relative to the repo root")
+ap.add_argument("--parquet", default="data/ml/features_v6.parquet", help="feature table, relative to the repo root")
 ap.add_argument("--run", default="", help="MLflow run id of that feature build, noted in each file")
 ap.add_argument("--out", default="data/ml/feature_page", help="output folder, relative to the repo root")
 ap.add_argument("--team", type=int, default=4, help="fantasy team_id whose roster gets the game-by-game section")
@@ -38,7 +39,7 @@ OUT.mkdir(parents=True, exist_ok=True)
 CODE = Path(__file__).read_text(encoding="utf-8")
 INPUT = f"{args.parquet} (MLflow run {args.run or 'not given'}, ROTATION_MIN {F.ROTATION_MIN})"
 SEASON = config.current_season()
-MIN_RECENT = 10          # training filter for the availability model (min_ewm >= 10), not the rotation cutoff
+MIN_RECENT = E.P_PLAY_MIN_EWM   # recent-minutes floor (the availability threshold), not the rotation cutoff
 rng = np.random.default_rng(7)
 
 
@@ -53,7 +54,7 @@ def write(name, rows, extra_meta=()):
 
 df = pd.read_parquet(PARQUET)
 tr = df[(df.split == "train") & (df.min_ewm >= MIN_RECENT)]
-avail = tr[~((tr.stint_game_no == 1) & (tr.extended == 0))]          # drop rows played by construction
+avail = df[(df.split == "train") & E.p_play_rows(df)]                # the availability model's training rows
 pl = tr[tr.played == 1].copy()
 pl["min_resid"] = pl.minutes - pl.min_ewm
 pl["pts_exp"] = pl.pts_p36_l10 * pl.minutes / 36
@@ -92,12 +93,12 @@ roster = read_sql(f"SELECT player_id AS espn_player_id FROM core.rosters "
                   f"WHERE season = {int(SEASON)} AND team_id = {int(args.team)}")
 cols = ["game_date", "player_name", "team", "opponent", "played", "minutes", "pts", "reb", "ast", "stl", "blk",
         "fg3m", "tov", "missed_streak", "played_share_l10", "min_ewm", "min_avg5", "min_trend", "pts_p36_l10",
-        "fg_pct_shrunk", "ft_pct_shrunk", "usage_l10", "position", "games_since_return", "out_min_tonight", "is_b2b", "days_rest", "opp_allowed_pts", "opp_pace",
+        "fg_pct_shrunk", "ft_pct_shrunk", "usage_l10", "position", "games_since_return", "out_min_prev", "is_b2b", "days_rest", "opp_allowed_pts", "opp_pace",
         "extended", "espn_player_id"]
 mine = df[(df.season == SEASON) & df.espn_player_id.isin(roster.espn_player_id)][cols].copy()
 mine["game_date"] = mine.game_date.dt.strftime("%Y-%m-%d")
 mine["row_id"] = mine.espn_player_id.astype(int).astype(str) + "_" + mine.game_date
-for c in ["min_ewm", "min_avg5", "min_trend", "pts_p36_l10", "out_min_tonight", "opp_allowed_pts", "opp_pace"]:
+for c in ["min_ewm", "min_avg5", "min_trend", "pts_p36_l10", "out_min_prev", "opp_allowed_pts", "opp_pace"]:
     mine[c] = mine[c].round(1)
 for c in ["fg_pct_shrunk", "ft_pct_shrunk", "played_share_l10", "usage_l10"]:
     mine[c] = mine[c].round(3)
@@ -146,7 +147,7 @@ specs = {
     "team_game_no": lambda d: bins(d.team_game_no, [0, 20, 40, 60, 70, 82],
                                    ["1-20", "21-40", "41-60", "61-70", "71-82"]),
     "team_win_pct": lambda d: bins(d.team_win_pct, [-0.01, 0.35, 0.5, 0.65, 1], ["<35%", "35-50%", "50-65%", ">65%"]),
-    "out_min_tonight": lambda d: bins(d.out_min_tonight, [-1, 0, 25, 50, 999], ["0", "1-25", "26-50", "51+"]),
+    "out_min_prev": lambda d: bins(d.out_min_prev, [-1, 0, 25, 50, 999], ["0", "1-25", "26-50", "51+"]),
     "is_home": lambda d: d.is_home.map({0.0: "away", 1.0: "home"}),
     "games_since_return": lambda d: bins(d.games_since_return, [-1, 0, 1, 2, 4, 10],
                                          ["0 (still out or first game back)", "1", "2", "3-4", "5-10"]).fillna("blank (no 3+ game absence)"),
@@ -192,8 +193,8 @@ try:
             "players_extended": int(b[b.extended == 1].nba_player_id.nunique()),
             "p_plays_20plus_pct": round(100 * long.played.mean(), 1),
             "rows_20plus": len(long),
-            "nights_with_fresh_out_pct": round(100 * (reg.out_min_tonight > 0).mean(), 1),
-            "min_per_10_out": round(10 * np.polyfit(reg.out_min_tonight, reg.minutes - reg.min_ewm, 1)[0], 2),
+            "nights_with_fresh_out_pct": round(100 * (reg.out_min_prev > 0).mean(), 1),
+            "min_per_10_out": round(10 * np.polyfit(reg.out_min_prev, reg.minutes - reg.min_ewm, 1)[0], 2),
         })
 finally:
     F.ROTATION_MIN = ORIG

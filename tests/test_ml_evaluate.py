@@ -14,9 +14,9 @@ def make_scored(n=4000, seed=0, season=2025):
         "nba_player_id": np.arange(n) // 60, "game_id": [f"g{i % 60:03d}" for i in range(n)],
         "season": season, "game_date": dates[np.arange(n) % 150],
         "extended": (rng.random(n) < 0.1).astype(int), "stint_game_no": rng.integers(1, 40, n),
-        "min_ewm": rng.uniform(2, 36, n), "missed_streak": rng.choice([0, 0, 0, 1, 4, 8, 20], n),
+        "min_ewm": rng.uniform(2, 36, n), "prior_min": rng.uniform(0, 36, n), "missed_streak": rng.choice([0, 0, 0, 1, 4, 8, 20], n),
         "eliminated": (rng.random(n) < 0.05).astype(float), "clinched_top6": 0.0,
-        "out_min_tonight": np.where(rng.random(n) < 0.3, 20.0, 0.0)})
+        "out_min_prev": np.where(rng.random(n) < 0.3, 20.0, 0.0)})
     p = rng.uniform(0.3, 0.98, n)
     df["played"] = (rng.random(n) < p).astype(int)
     df["pred_p_play"] = p
@@ -24,6 +24,8 @@ def make_scored(n=4000, seed=0, season=2025):
     for s, m in mu.items():
         df[s] = np.where(df.played == 1, rng.poisson(m), 0)
         df[f"pred_{s}"] = m
+    for k, z in (("p10", -1.28), ("p50", 0.0), ("p90", 1.28)):         # a minutes distribution around the mean
+        df[f"pred_minutes_{k}"] = np.clip(mu["minutes"] + z * np.sqrt(mu["minutes"]), 0, None)
     return df
 
 
@@ -45,9 +47,16 @@ def test_window_and_headline():
 
 
 def test_p_play_rows():
-    df = pd.DataFrame({"min_ewm": [12, 12, 12, 9.9, np.nan], "stint_game_no": [1, 1, 2, 5, 5],
-                       "extended": [0, 1, 0, 0, 1]})
-    assert E.p_play_rows(df).tolist() == [False, True, True, False, False]
+    # blank min_ewm (no game yet this season): last season's minutes stand in; both blank = left out
+    # ...and the first row of an unextended stint stays out either way
+    df = pd.DataFrame({"min_ewm": [12, 12, 12, 9.9, np.nan, np.nan, np.nan, 12, np.nan],
+                       "prior_min": [np.nan, 0, 30, 30, 9, 25, np.nan, 5, 25],
+                       "stint_game_no": [1, 1, 2, 5, 5, 3, 3, 4, 1], "extended": [0, 1, 0, 0, 1, 1, 1, 0, 0]})
+    assert E.p_play_rows(df).tolist() == [False, True, True, False, False, True, False, True, False]   # pre-v7 files
+    # v7: a head-eligible stint's first row exists whether or not he played it, so it stays in
+    df["head_eligible"] = [1, 0, 0, 0, 0, 0, 0, 0, 0]
+    assert E.p_play_rows(df).tolist() == [True, True, True, False, False, True, False, True, False]
+    assert E.biased_first_rows(df).tolist() == [False] * 8 + [True]
 
 
 def test_evaluate_headline_matches_plain_means():
@@ -79,7 +88,7 @@ def test_bootstrap_is_seeded_and_perfect_predictions_score_zero():
 
 def test_calibration_and_ece():
     s = pd.DataFrame({"season": 2025, "game_date": pd.Timestamp("2025-01-01"), "extended": 0, "stint_game_no": 5,
-                      "min_ewm": 20.0, "pred_p_play": [0.15, 0.15, 0.85, 0.85], "played": [0, 1, 1, 1]})
+                      "min_ewm": 20.0, "prior_min": np.nan, "pred_p_play": [0.15, 0.15, 0.85, 0.85], "played": [0, 1, 1, 1]})
     cal = E.calibration(s)
     assert cal["n"].tolist() == [2, 2]
     assert cal["share_played"].tolist() == [0.5, 1.0]
@@ -136,7 +145,7 @@ def test_selection_score():
 def test_pct_and_expected_value_losses():
     s = pd.DataFrame({"played": [1, 1, 0], "fgm": [5, 0, 0], "fga": [10, 0, 0], "ftm": [1, 0, 0], "fta": [2, 0, 0],
                       "pts": [12, 0, 0], "pred_fgm": [4.0, 3.0, 3.0], "pred_fga": [10.0, 6.0, 6.0],
-                      "pred_pts": [10.0, 8.0, 8.0], "pred_p_play": [0.9, 0.9, 0.5], "min_ewm": 20.0,
+                      "pred_pts": [10.0, 8.0, 8.0], "pred_p_play": [0.9, 0.9, 0.5], "min_ewm": 20.0, "prior_min": np.nan,
                       "stint_game_no": 5, "extended": 0})
     ls = E.losses(s)
     loss, rows, w = ls["wse_fg_pct"]
@@ -177,3 +186,20 @@ def test_every_metric_name_is_legal_in_mlflow():
     validation = pytest.importorskip("mlflow.utils.validation")
     for key in E.metrics_dict(E.evaluate(make_scored(), boot=20), "valid", slices_logged=None):
         validation._validate_metric_name(key)
+
+
+def test_minutes_distribution_losses():
+    y = np.array([10.0, 20.0, 30.0, 25.0])
+    pred = {"p10": np.array([12.0, 15.0, 20.0, 25.0]), "p50": np.array([15.0, 20.0, 25.0, 30.0]),
+            "p90": np.array([18.0, 20.0, 28.0, 35.0])}
+    out = E.minutes_dist_losses(y, pred, np.ones(4, bool))
+    np.testing.assert_allclose(out["pinball_minutes_p10"][0], [0.9 * 2, 0.1 * 5, 0.1 * 10, 0.0])
+    np.testing.assert_allclose(out["pinball_minutes_p90"][0], [0.1 * 8, 0.0, 0.9 * 2, 0.1 * 10])
+    np.testing.assert_allclose(out["below_minutes_p10"][0], [1, 0, 0, 0.5])       # y on p10 counts half
+    np.testing.assert_allclose(out["above_minutes_p90"][0], [0, 0.5, 1, 0])
+    np.testing.assert_allclose(out["cover_minutes_80"][0], [0, 0.5, 0, 0.5])
+    np.testing.assert_allclose(out["below_minutes_p10"][0] + out["above_minutes_p90"][0]
+                               + out["cover_minutes_80"][0], 1)
+    np.testing.assert_allclose(out["width_minutes_80"][0], [6, 5, 8, 10])
+    from sklearn.metrics import mean_pinball_loss
+    assert np.isclose(out["pinball_minutes_p10"][0].mean(), mean_pinball_loss(y, pred["p10"], alpha=0.1))

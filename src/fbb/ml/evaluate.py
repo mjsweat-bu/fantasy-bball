@@ -8,9 +8,15 @@ Metrics (the agreed definition of "better"; every one is a loss, lower is better
 - wse_fg_pct, wse_ft_pct: squared error of the implied FG% (pred_fgm / pred_fga) and FT% on games played,
   weighted by attempts (accuracy on its own; dev_fgm mixes it with volume).
 - mae_minutes: mean absolute error of minutes on games played.
-- pplay_logloss, pplay_brier: P(plays) on the availability rows: rotation players (min_ewm >= P_PLAY_MIN_EWM)
-  without the first row of a stint that wasn't head-extended (played by construction). pplay_ece and a
-  reliability table come from the same rows.
+- minutes distribution, when the model gives pred_minutes_p10 / _p50 / _p90 (MINUTES_Q), on games played:
+  pinball_minutes_p10 / _p50 / _p90 (quantile loss) and pinball_minutes, their mean (a loss). Not losses, for
+  diagnosis and the coverage check: cover_minutes_80 (share inside [p10, p90]), below_minutes_p10,
+  above_minutes_p90 and width_minutes_80. Minutes are whole numbers, so a row exactly on an endpoint counts half
+  inside and half outside (the three shares add up to 1).
+- pplay_logloss, pplay_brier: P(plays) on the availability rows: players with min_ewm >= P_PLAY_MIN_EWM
+  (last season's minutes per game stand in before his first game this season; P_PLAY_POP), without the first
+  row of a stint that wasn't head-extended (played by construction). pplay_ece and a reliability table come
+  from the same rows.
 - ev_dev_<stat>: Poisson deviance of the expected line p_play x line on the availability rows, games missed
   included (actual 0): the number a lineup decision uses, availability and line together.
 - score (compare() only): the selection number, decided before any ablation runs. The relative change in
@@ -38,6 +44,8 @@ COUNT_STATS = ["pts", "reb", "ast", "stl", "blk", "tov", "fg3m", "fgm", "fga", "
 CATEGORIES = {"pts": ["pts"], "reb": ["reb"], "ast": ["ast"], "fg3m": ["fg3m"], "stl": ["stl"], "blk": ["blk"],
               "tov": ["tov"], "fg_pct": ["fgm", "fga"], "ft_pct": ["ftm", "fta"]}
 P_PLAY_MIN_EWM = 10.0      # availability rows: players averaging this many recent minutes (owner's call)
+P_PLAY_POP = (f"coalesce(min_ewm, prior_min) >= {P_PLAY_MIN_EWM:g}, minus unextended stint first rows that weren't "
+              "head-eligible")  # logged
 BOOT = 1000
 SEED = 20261217
 CLUSTERS = ("game_date", "nba_player_id")
@@ -50,6 +58,7 @@ WINDOW_END = {2022: "2022-04-10", 2023: "2023-03-19", 2024: "2024-03-17", 2025: 
               2026: "2026-03-15", 2027: "2027-03-14"}
 MISSED_BUCKETS = {"0": (0, 0), "1-2": (1, 2), "3-5": (3, 5), "6-15": (6, 15), "16plus": (16, np.inf)}
 LABELS = ["played", "minutes"] + COUNT_STATS
+MINUTES_Q = {"p10": 0.1, "p50": 0.5, "p90": 0.9}     # pred_minutes_<key> -> quantile level
 LOGGED_SLICES = ("headline",)   # slices logged as MLflow metrics; the full table goes in as a CSV artifact
 
 
@@ -62,10 +71,23 @@ def in_window(df: pd.DataFrame) -> pd.Series:
     return pd.to_datetime(df["game_date"]) <= end
 
 
+def biased_first_rows(df: pd.DataFrame) -> pd.Series:
+    """First rows of stints the head rule didn't apply to (features.py docstring): a debut, a new signing, the first
+    game after a trade. They exist only because he played (played = 1 by construction), so they carry no
+    availability signal. A head-eligible stint's first row exists whether or not he played it, so it stays in
+    (2026-12-18: dropping those too left "no game yet this season" with ~90% sitters, and P(plays) ~0.03 on opening
+    night). Frames without `head_eligible` (feature files before v7) count every unextended first row, as before."""
+    first = (df["stint_game_no"] == 1) & (df["extended"] == 0)
+    if "head_eligible" in df:
+        first &= df["head_eligible"].fillna(0) == 0
+    return first
+
+
 def p_play_rows(df: pd.DataFrame) -> pd.Series:
-    """The rows P(plays) is trained and scored on."""
-    first_row = (df["stint_game_no"] == 1) & (df["extended"] == 0)
-    return (df["min_ewm"] >= P_PLAY_MIN_EWM) & ~first_row
+    """The rows P(plays) is trained and scored on: recent minutes (min_ewm, or last season's prior_min before his
+    first game this season, e.g. hurt on opening night; owner 2026-12-17) at least P_PLAY_MIN_EWM, minus the biased
+    first rows of stints (biased_first_rows)."""
+    return (df["min_ewm"].fillna(df["prior_min"]) >= P_PLAY_MIN_EWM) & ~biased_first_rows(df)
 
 
 def headline_rows(df: pd.DataFrame) -> pd.Series:
@@ -73,17 +95,18 @@ def headline_rows(df: pd.DataFrame) -> pd.Series:
 
 
 def slices(df: pd.DataFrame) -> dict[str, pd.Series]:
-    """Named row masks. min_ewm bands: 10-15 is the tail band the ROTATION_MIN choice added."""
+    """Named row masks. min_ewm bands: 10-15 is the band between the old (v4) and current ROTATION_MIN."""
     date = pd.to_datetime(df["game_date"])
     ms, m = df["missed_streak"], df["min_ewm"]
+    tmo = df["out_min_prev"] if "out_min_prev" in df else df["out_min_tonight"]    # v7 lagged; v4-v6 same-day
     out = {"headline": headline_rows(df), "all": pd.Series(True, index=df.index),
            "extended_0": df["extended"] == 0, "extended_1": df["extended"] == 1,
            "in_window": in_window(df), "april": date.dt.month == 4}
     for name, (lo, hi) in MISSED_BUCKETS.items():
         out[f"missed_{name}"] = (ms >= lo) & (ms <= hi)
-    out.update({"min_lt10": m < 10, "min_10_15": (m >= 10) & (m < 15), "min_15plus": m >= 15,
+    out.update({"min_lt10": m < 10, "min_10_15": (m >= 10) & (m < 15), "min_15plus": m >= 15, "min_blank": m.isna(),
                 "eliminated": df["eliminated"] == 1, "clinched_top6": df["clinched_top6"] == 1,
-                "teammates_out": df["out_min_tonight"] > 0, "no_teammates_out": df["out_min_tonight"] == 0})
+                "teammates_out": tmo > 0, "no_teammates_out": tmo == 0})
     seasons = sorted(df["season"].unique())
     if len(seasons) > 1:
         out.update({f"season_{s}": df["season"] == s for s in seasons})
@@ -130,6 +153,8 @@ def losses(s: pd.DataFrame) -> dict[str, tuple[np.ndarray, np.ndarray, np.ndarra
             out[f"wse_{pct}"] = (np.where(rows, err, 0.0) ** 2, rows, a)
     if "pred_minutes" in s:
         out["mae_minutes"] = (np.abs(s["minutes"].to_numpy(float) - s["pred_minutes"].to_numpy(float)), played, one)
+    if all(f"pred_minutes_{k}" in s for k in MINUTES_Q):
+        out.update(minutes_dist_losses(s["minutes"], {k: s[f"pred_minutes_{k}"] for k in MINUTES_Q}, played))
     if "pred_p_play" in s:
         pop = p_play_rows(s).to_numpy()
         y, p = s["played"].to_numpy(float), s["pred_p_play"].to_numpy(float)
@@ -138,6 +163,31 @@ def losses(s: pd.DataFrame) -> dict[str, tuple[np.ndarray, np.ndarray, np.ndarra
         for st in COUNT_STATS:
             if f"pred_{st}" in s:
                 out[f"ev_dev_{st}"] = (poisson_deviance(s[st], p * s[f"pred_{st}"].to_numpy(float)), pop, one)
+    return out
+
+
+def pinball(y, q_pred, q: float) -> np.ndarray:
+    """Per-row quantile (pinball) loss of a level-q prediction."""
+    d = np.asarray(y, float) - np.asarray(q_pred, float)
+    return np.maximum(q * d, (q - 1) * d)
+
+
+def minutes_dist_losses(y, preds: dict, rows: np.ndarray) -> dict:
+    """Pinball losses and [p10, p90] coverage (endpoint ties count half) for losses()."""
+    y = np.asarray(y, float)
+    one = np.ones(len(y))
+    out, pins = {}, []
+    for k, q in MINUTES_Q.items():
+        pins.append(pinball(y, preds[k], q))
+        out[f"pinball_minutes_{k}"] = (pins[-1], rows, one)
+    out["pinball_minutes"] = (np.mean(pins, axis=0), rows, one)
+    lo, hi = np.asarray(preds["p10"], float), np.asarray(preds["p90"], float)
+    below = (y < lo) + 0.5 * (y == lo)
+    above = (y > hi) + 0.5 * (y == hi)
+    out["below_minutes_p10"] = (below, rows, one)
+    out["above_minutes_p90"] = (above, rows, one)
+    out["cover_minutes_80"] = (1.0 - below - above, rows, one)
+    out["width_minutes_80"] = (hi - lo, rows, one)
     return out
 
 

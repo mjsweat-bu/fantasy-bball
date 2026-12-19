@@ -221,3 +221,21 @@ def test_pyfunc_round_trip(tmp_path, built, x):
                                pip_requirements=pip_requirements())
     loaded = mlflow.pyfunc.load_model(str(tmp_path / "v0"))
     pd.testing.assert_frame_equal(loaded.predict(x), v0.predict(x))
+
+
+def test_streak_inputs_from_features_match_v0(built, x):
+    """The models' P(plays) fallback reads v0's miss_streak off the feature row: same values on a real build, and the
+    same lookup V0.fit sets."""
+    got = B.streak_inputs(built)["miss_streak"]
+    pd.testing.assert_series_equal(got, x["miss_streak"], check_names=False)
+    tr = built["season"] == T.SEASON
+    pop = E.p_play_rows(built[tr])
+    v0 = B.V0(p_play_method="streak").fit(built[tr], x[tr])
+    base, lookup = B.streak_lookup(built.loc[tr][pop]["played"], got[tr][pop])
+    assert base == pytest.approx(v0.base_rate) and lookup == pytest.approx(v0.lookups["streak"])
+
+
+def test_baseline_cli_has_no_test_season_option():
+    from fbb.ml import baseline as BL
+    with pytest.raises(SystemExit):
+        BL.main(["--include-test"])                    # the test season is read only by models final-test
