@@ -25,7 +25,22 @@ cd dashboard/web && npm install && npm run build && cd ../..      # tsc + vite b
 ```
 - After backend changes, run `.venv/bin/python -m pytest tests/test_dashboard_api.py`, plus the full `pytest`. Add a test for any new helper.
 - Check the page in a browser when you can. A simulation takes about 20-60 s, so don't treat that as a hang.
-- `dashboard/web/dist/` is committed so the API can serve the page. Rebuild it when `src/` changes.
+- `dashboard/web/dist/` is git-ignored (CI builds it). Rebuild it locally after `src/` changes so the API serves the current page.
+- A running preview server only picks up `app.py` changes after a restart; `dist/` changes need just a reload.
+
+## Adding a page or league-wide panel (the pattern Player map / Trade / League follow)
+1. Logic in `analysis/<name>.py` (pure functions, testable with made-up frames) + SQL in `sql/analysis/`.
+2. One GET endpoint in `app.py`, cached, `?team=` checked; add it to the docstring list at the top.
+3. `export_static.py` writes one league-wide JSON; map its URL in `web/src/staticData.ts`. The file must
+   contain a `"player_name"`/`"team_name"` key so the workflow's leak grep catches an unencrypted copy.
+4. Tab in `App.tsx` via `?view=`; component in `components/`; README panel row + endpoint + SQL.
+5. Tests in `tests/` (no database): the pure logic, the payload shape, and the export path.
+
+## Keep it cheap
+- Read the `app.py` docstring and only the components you touch; don't read whole large files to orient.
+- Verify with `pytest`, `npm run build`, and one direct call of the payload function. Use `export_static.py --days 0`
+  (no simulations). Headless-browser checks only when layout is the point of the change.
+- Scratch files go in your own subfolder of the scratchpad (e.g. `scratchpad/<task>/`); other agents share it.
 - Keep `package.json` versions pinned exactly, and don't add dependencies without a reason you can state.
 
 ## Git
