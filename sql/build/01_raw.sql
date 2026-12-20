@@ -113,6 +113,20 @@ CREATE TABLE IF NOT EXISTS raw.nba_game_logs (
 );
 CREATE INDEX IF NOT EXISTS nba_game_logs_season ON raw.nba_game_logs (season, season_type);
 
+-- Betting lines for NBA games from ESPN's core API (DraftKings; ESPN BET for 2024-25)
+-- (sports.core.api.espn.com/.../events/{id}/competitions/{id}/odds), one row per game,
+-- loaded by src/fbb/ingest_odds.py. espn_game_id = core.team_schedule.espn_game_id.
+-- payload is the provider item named exactly as the season's book (ingest_odds.BOOKS), slimmed to save space ($ref,
+-- links, logos, propBets dropped; price objects keep only 'american'; team = {id}).
+-- payload is null when ESPN had no line from that book, so the backfill doesn't ask again.
+CREATE TABLE IF NOT EXISTS raw.espn_game_odds (
+    espn_game_id    bigint  PRIMARY KEY,
+    season          integer NOT NULL,
+    payload         jsonb,                   -- null = no line from the season's book when fetched
+    fetched_at      timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS espn_game_odds_season ON raw.espn_game_odds (season);
+
 -- Accent stripping for name matching in the player crosswalk (Jokić -> Jokic).
 CREATE EXTENSION IF NOT EXISTS unaccent;
 

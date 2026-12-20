@@ -94,6 +94,19 @@ game type. Backfill with `python -m fbb.ingest_nba 2022 2027`; `fbb.refresh` kee
 To fix an unmatched player: `INSERT INTO ref.player_xwalk_manual VALUES (<nba id>, <espn id>, 'note');`
 then `python -m fbb.refresh --skip-load`.
 
+### Betting lines
+
+DraftKings point spreads, totals and moneylines for NBA games since 2021-22, from ESPN's odds API (one
+request per game, no login). 2024-25 is ESPN BET instead (ESPN carried no DraftKings that season; `book` says
+which). Gaps: 2025-26 starts 2025-11-25; 2021-22 and 2022-23 have closing lines only, no opening lines.
+`fbb.refresh` fetches games from yesterday to tomorrow, which locks in the closing line; backfill with `python -m fbb.ingest_odds --backfill` (resumable). Columns and gotchas:
+[docs/data_contracts.md](docs/data_contracts.md).
+
+| Table | Grain |
+|---|---|
+| `raw.espn_game_odds` | NBA game: the season's book item from ESPN (DraftKings; ESPN BET in 2024-25), slimmed JSON; `payload` null = no line |
+| `core.game_odds` | **NBA team × game** (same key as `core.team_schedule`, games with a line only): spread (negative = favorite), total, moneyline (open / close), vig-free `win_prob`, `implied_pts_*`, final score, `covered`, `went_over`, `book` |
+
 Stat lines are `jsonb` keyed by stat name (`stats->>'PTS'`); `ref.*` holds the ESPN id lookups.
 
 ```python
