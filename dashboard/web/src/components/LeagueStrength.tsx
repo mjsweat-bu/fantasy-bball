@@ -2,10 +2,10 @@ import { useState } from "react";
 import type { Cat, LeagueResponse } from "../types";
 import { CATS } from "../types";
 import { catValue } from "../format";
-import { rankTint, type Mgrs } from "../league";
+import { rankTint } from "../league";
 
 /** Teams x 9 categories this season, coloured by rank: what each team is built on and what it punts. */
-export function LeagueStrength({ data, mgrs, me }: { data: LeagueResponse; mgrs: Mgrs; me: number | null }) {
+export function LeagueStrength({ data, me }: { data: LeagueResponse; me: number | null }) {
   const [show, setShow] = useState<"rank" | "value">("rank");
   const rows = data.standings.filter((r) => r.ranks && r.cats);
   const n = rows.length;
@@ -38,7 +38,7 @@ export function LeagueStrength({ data, mgrs, me }: { data: LeagueResponse; mgrs:
                 {sorted.map((r) => (
                   <tr key={r.team_id} className={r.manager === me ? "is-me" : ""}>
                     <th scope="row" className="lg-sticky">
-                      <div className="lg-name" title={mgrs.get(r.manager)?.name}>{r.team_name}</div>
+                      <div className="lg-name">{r.team_name}</div>
                     </th>
                     {CATS.map((c) => (
                       <td key={c} className="num lg-heat-cell" style={{ background: rankTint(r.ranks![c], n) }}

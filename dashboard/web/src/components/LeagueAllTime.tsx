@@ -60,7 +60,7 @@ export function LeagueAllTime({ data, mgrs, me }: { data: LeagueResponse; mgrs: 
                 <tr key={r.manager} className={`${r.manager === me ? "is-me" : ""} ${m?.active ? "" : "lg-former"}`}>
                   <th scope="row" className="lg-sticky">
                     <div className="lg-name">{m?.team_name}</div>
-                    <div className="muted small">{!m?.active && <span className="pill lg-pill">former</span>}{m?.name}{m && m.teams.length > 1 && <span title={m.teams.join(" · ")}> · {m.teams.length} team names</span>}</div>
+                    {!m?.active && <div className="muted small"><span className="pill lg-pill">former</span></div>}
                   </th>
                   <td className="num">{wlt(r.w, r.l, r.t)}</td>
                   <td className="num">{r.seasons}</td>

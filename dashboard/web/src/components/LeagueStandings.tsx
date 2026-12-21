@@ -1,9 +1,8 @@
 import type { LeagueResponse } from "../types";
 import { signed, wlt } from "../format";
-import type { Mgrs } from "../league";
 
 /** This season's standings with the category record, the all-play record and luck. */
-export function LeagueStandings({ data, mgrs, me }: { data: LeagueResponse; mgrs: Mgrs; me: number | null }) {
+export function LeagueStandings({ data, me }: { data: LeagueResponse; me: number | null }) {
   const rows = data.standings;
   return (
     <section className="card" id="lg-standings" aria-labelledby="lg-standings-h">
@@ -26,14 +25,12 @@ export function LeagueStandings({ data, mgrs, me }: { data: LeagueResponse; mgrs
           </thead>
           <tbody>
             {rows.map((r) => {
-              const m = mgrs.get(r.manager);
               const cut = r.seed === (data.seasons.find((s) => s.season === data.season)?.playoff_teams ?? 6);
               return (
                 <tr key={r.team_id} className={`${r.manager === me ? "is-me" : ""} ${cut ? "lg-cut" : ""}`}>
                   <td className="num muted">{r.seed ?? "–"}</td>
                   <th scope="row">
                     <div className="lg-name">{r.team_name}</div>
-                    <div className="muted small">{m?.name}</div>
                   </th>
                   <td className="num"><strong>{wlt(r.w, r.l, r.t)}</strong></td>
                   <td className="num">{wlt(r.cat_w, r.cat_l, r.cat_t)}</td>

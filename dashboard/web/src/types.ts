@@ -126,8 +126,8 @@ export interface WaiverResponse {
 
 export interface Team {
   team_id: number;
-  team_name: string;
-  abbrev: string;
+  team_name: string;                  // owner label, "First L." (never the ESPN team name)
+  abbrev: string | null;              // owner initials
   wins: number;
   losses: number;
   ties: number;
@@ -249,14 +249,13 @@ export interface WLT { w: number; l: number; t: number }
 
 export interface LeagueManager {
   id: number;
-  name: string;                       // ESPN display name
-  team_name: string;                  // latest team name
-  abbrev: string | null;
+  name: string;                       // owner label, "First L." (fbb.owners); the dashboard never shows team names
+  team_name: string;                  // the same owner label (kept so every panel reads one field)
+  abbrev: string | null;              // owner initials
   team_id: number | null;             // this season's team; null = no longer in the league
   active: boolean;
-  co_owners: string[];                // this season
+  co_owners: string[];                // this season, as owner labels
   seasons: number[];
-  teams: string[];                    // every team name used
 }
 
 export interface LeagueSeason {

@@ -234,7 +234,7 @@ def test_lineup_and_waivers_pass_projections_and_report_source(monkeypatch):
     src = {"requested": "model", "used": "blend", "version": None, "fallback": "ml.player_projections unavailable",
            "note": "blend (fallback: ml.player_projections unavailable)"}
     seen = {}
-    monkeypatch.setattr(app, "league_teams", lambda: [{"team_id": 4}])
+    monkeypatch.setattr(app, "league_teams", lambda: [{"team_id": 4, "team_name": "Ann L."}, {"team_id": 7, "team_name": "Bo K."}])
     monkeypatch.setattr(app, "projections", lambda kind="model": (None, {**src, "requested": kind}))
     monkeypatch.setattr(app, "lineup_payload", lambda R: {"date": R["date"]})
 
@@ -243,8 +243,9 @@ def test_lineup_and_waivers_pass_projections_and_report_source(monkeypatch):
         return {"date": date, "blend_players": []}
     monkeypatch.setattr(app.lineup, "analyze", fake_analyze)
 
-    def fake_build(live, team, week_no, avail, keep, proj, proj_note):
+    def fake_build(live, team, week_no, avail, keep, proj, proj_note, names):
         seen["waivers"] = (proj, proj_note)
+        seen["names"] = names                                           # owner labels, not ESPN team names
         return "md", {"win": 0.5, "pickups": []}
     monkeypatch.setattr(daily_lineup, "build", fake_build)
     monkeypatch.setattr(espn_live, "LiveLeague", lambda season: None)
@@ -255,6 +256,7 @@ def test_lineup_and_waivers_pass_projections_and_report_source(monkeypatch):
     assert seen["lineup"] == (None, src["note"])
     w = app.get_waivers(week=None, avail=None, keep=None, team=4)
     assert w["proj_source"]["used"] == "blend" and seen["waivers"] == (None, src["note"])
+    assert seen["names"] == {4: "Ann L.", 7: "Bo K."}
     assert app.get_lineup(date="2026-12-18", sims=500, avail=None, team=4, proj="blend")["proj_source"]["requested"] == "blend"
     with pytest.raises(app.HTTPException):
         app.get_lineup(date="2026-12-18", sims=500, avail=None, team=4, proj="espn")
@@ -327,3 +329,8 @@ def test_api_rejects_other_hosts(tmp_path):
     client = _spa_client(tmp_path)
     assert client.get("/", headers={"host": "127.0.0.1:8000"}).status_code == 200
     assert client.get("/", headers={"host": "evil.example"}).status_code == 400
+
+
+def test_team_labels_map_team_ids_to_owner_labels(monkeypatch):
+    monkeypatch.setattr(app, "league_teams", lambda: [{"team_id": 4, "team_name": "Ann L."}, {"team_id": 7, "team_name": "Bo K."}])
+    assert app.team_labels() == {4: "Ann L.", 7: "Bo K."}
