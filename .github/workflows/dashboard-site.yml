@@ -1,9 +1,15 @@
-# The static dashboard on GitHub Pages: pre-compute every team's start/sit, waivers, schedule and
-# game logs, encrypt them with the shared password, and publish. Free on a public repo.
+# The static dashboard on GitHub Pages. Scheduled and manual runs first refresh Neon (job `refresh`:
+# ESPN, stats.nba.com game logs, betting lines, rebuild, ML projections, data checks); every run then
+# pre-computes every team's start/sit, waivers, schedule and game logs, encrypts them with the shared
+# password, and publishes. Free on a public repo.
 #
 # Setup (once): repo Settings → Pages → Source: GitHub Actions. Then Settings → Secrets and
 # variables → Actions → Secrets: DASHBOARD_PASSWORD, DATABASE_URL (read-only Neon role),
 # ESPN_LEAGUE_ID, ESPN_S2, ESPN_SWID. Without them the run stops at "Check setup".
+# For the refresh: DATABASE_URL_OWNER (Neon owner role; only the refresh job sees it; without it the
+# refresh is skipped and the site is built from Neon as it is) and, for the projections, the MLflow
+# values from .env: MLFLOW_TRACKING_URI, MLFLOW_ARTIFACT_ROOT, NEON_S3_ENDPOINT_URL, NEON_S3_REGION,
+# NEON_S3_ACCESS_KEY_ID, NEON_S3_SECRET_ACCESS_KEY (without them the tables refresh, projections don't).
 name: dashboard-site
 
 on:
@@ -26,7 +32,92 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # python -m fbb.refresh in steps, so a stats.nba.com block (it sometimes refuses cloud servers) skips
+  # only the game logs: ESPN, odds, the rebuild and the projections still run. Not on push: a merge
+  # republishes the site from Neon as it is.
+  refresh:
+    if: github.event_name != 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - name: Check setup
+        id: setup
+        env:
+          DATABASE_URL_OWNER: ${{ secrets.DATABASE_URL_OWNER }}
+          MLFLOW_TRACKING_URI: ${{ secrets.MLFLOW_TRACKING_URI }}
+          NEON_S3_SECRET_ACCESS_KEY: ${{ secrets.NEON_S3_SECRET_ACCESS_KEY }}
+        run: |
+          if [ -z "$DATABASE_URL_OWNER" ]; then
+            echo "::warning::No DATABASE_URL_OWNER secret: skipping the Neon refresh"
+            echo "run=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "run=true" >> "$GITHUB_OUTPUT"
+          if [ -z "$MLFLOW_TRACKING_URI" ] || [ -z "$NEON_S3_SECRET_ACCESS_KEY" ]; then
+            echo "::warning::No MLflow secrets: tables refresh, ML projections are not re-scored"
+          fi
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09  # v5.1.0
+        if: steps.setup.outputs.run == 'true'
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1  # v6.3.0
+        if: steps.setup.outputs.run == 'true'
+        with:
+          python-version: "3.12"
+      - name: Install
+        if: steps.setup.outputs.run == 'true'
+        run: pip install -r requirements-refresh.txt
+      - name: Load ESPN (league, box scores, transactions, injury tags)
+        if: steps.setup.outputs.run == 'true'
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL_OWNER }}
+          ESPN_LEAGUE_ID: ${{ secrets.ESPN_LEAGUE_ID }}
+          ESPN_S2: ${{ secrets.ESPN_S2 }}
+          ESPN_SWID: ${{ secrets.ESPN_SWID }}
+        run: python -m fbb.ingest
+      - name: Load NBA game logs (stats.nba.com)
+        id: nba
+        if: steps.setup.outputs.run == 'true'
+        continue-on-error: true
+        timeout-minutes: 12
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL_OWNER }}
+        run: python -m fbb.ingest_nba
+      - name: Flag skipped game logs
+        if: steps.setup.outputs.run == 'true' && steps.nba.outcome != 'success'
+        run: echo "::warning::stats.nba.com didn't answer; NBA game logs not updated, projections use box scores through the last load"
+      - name: Load betting lines
+        if: steps.setup.outputs.run == 'true'
+        continue-on-error: true
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL_OWNER }}
+        run: python -m fbb.ingest_odds
+      # Before the rebuild, so it reads yesterday's core tables: fine, the v0 bar is fit on past seasons only
+      # (the champion builds its own rows from the database at scoring time).
+      - name: Build the feature table (the v0 bar is fit on it; stays on the runner)
+        if: steps.setup.outputs.run == 'true'
+        continue-on-error: true
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+        run: python -m fbb.ml.features --no-log
+      - name: Rebuild tables, score projections, run the data checks
+        if: steps.setup.outputs.run == 'true'
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL_OWNER }}
+          MLFLOW_TRACKING_URI: ${{ secrets.MLFLOW_TRACKING_URI }}
+          MLFLOW_ARTIFACT_ROOT: ${{ secrets.MLFLOW_ARTIFACT_ROOT }}
+          NEON_S3_ENDPOINT_URL: ${{ secrets.NEON_S3_ENDPOINT_URL }}
+          NEON_S3_REGION: ${{ secrets.NEON_S3_REGION }}
+          NEON_S3_ACCESS_KEY_ID: ${{ secrets.NEON_S3_ACCESS_KEY_ID }}
+          NEON_S3_SECRET_ACCESS_KEY: ${{ secrets.NEON_S3_SECRET_ACCESS_KEY }}
+          MLFLOW_DISABLE_AGENT_HINT: "1"
+        run: python -m fbb.refresh --skip-load
+
   build:
+    needs: refresh
+    if: ${{ !cancelled() }}            # build the site even if the refresh failed or was skipped
     runs-on: ubuntu-latest
     timeout-minutes: 60
     permissions:
@@ -87,6 +178,8 @@ jobs:
 
   deploy:
     needs: build
+    # a skipped or failed refresh would otherwise skip this too (success() looks at the whole needs chain)
+    if: ${{ !cancelled() && needs.build.result == 'success' }}
     runs-on: ubuntu-latest
     permissions:
       pages: write
