@@ -9,6 +9,8 @@ Rules the numbers follow:
 - **Managers are the all-time identity, not teams.** Team ids and names change between seasons, so every
   season's team is mapped to its primary owner (core.team_owners.is_primary). Co-owners are listed with the
   team but don't get records of their own. A team with no owner at all gets a placeholder manager of its own.
+- **Owners, not team names.** build() passes the teams through fbb.owners.anonymize_teams, so every name in the
+  payload is an owner label ("First L.") and abbreviations are owner initials; ESPN team names never leave here.
 - **Which games count.** Byes don't. Matchups where neither side has any stats ("void": 2020's weeks after the
   NBA shut down, scored 0-0, and one 0-0-9 week in 2026) don't, even though ESPN handed out results.
   Regular season and **winners-bracket** playoff games count; consolation games don't. core.matchups has no
@@ -444,7 +446,7 @@ def payload(seasons: pd.DataFrame, teams: pd.DataFrame, matchups: pd.DataFrame, 
         mgrs.append({"id": mid, "name": last.manager_name if isinstance(last.manager_name, str) else last.team_name, "team_name": last.team_name,
                      "abbrev": last.abbrev, "team_id": int(now.team_id.iloc[0]) if len(now) else None,
                      "active": bool(len(now)), "co_owners": list(now.co_owners.iloc[0]) if len(now) else [],
-                     "seasons": [int(x) for x in o.season], "teams": sorted({t for t in o.team_name if t})})
+                     "seasons": [int(x) for x in o.season]})
 
     # all-time by manager
     counted = games[games.counts]
@@ -559,11 +561,13 @@ def build(season: int) -> dict:
     """Read the league (sql/analysis/league_*.sql, read-only) and build the payload. The bench query runs once per
     category season (cheap that way; one query over every season takes minutes)."""
     from fbb.db import read_query
+    from fbb.owners import anonymize_teams
     seasons = read_query("league_seasons.sql")
     cat_seasons = [int(s) for s, t in zip(seasons.season, seasons.scoring_type) if t in CAT_FORMATS]
     bench = [read_query("league_bench_weeks.sql", season=s) for s in cat_seasons]
     bench = pd.concat([b for b in bench if len(b)], ignore_index=True) if any(len(b) for b in bench) else pd.DataFrame(
         columns=["season", "matchup_id", "matchup_period", "team_id", "opponent_id", "result", "games_left_on_bench",
                  "wins_with_bench", "losses_with_bench"])
-    return payload(seasons, read_query("league_teams.sql"), read_query("league_matchups.sql"),
+    teams = anonymize_teams(read_query("league_teams.sql"))    # owner labels only, never ESPN team names
+    return payload(seasons, teams, read_query("league_matchups.sql"),
                    read_query("league_categories.sql"), bench, season)

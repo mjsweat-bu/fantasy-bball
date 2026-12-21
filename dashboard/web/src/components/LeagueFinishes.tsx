@@ -54,7 +54,7 @@ export function LeagueFinishes({ data, mgrs, me }: { data: LeagueResponse; mgrs:
       <div className="chips lg-chips" role="group" aria-label="Highlight a manager">
         {data.managers.filter((m) => m.id !== me).map((m) => (
           <button key={m.id} type="button" className={`chip ${focus === m.id ? "on" : ""}`} aria-pressed={focus === m.id}
-            onClick={() => setFocus(focus === m.id ? null : m.id)} title={m.name}>
+            onClick={() => setFocus(focus === m.id ? null : m.id)}>
             {m.team_name}{!m.active && " (former)"}
           </button>
         ))}

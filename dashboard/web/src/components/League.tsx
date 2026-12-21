@@ -64,9 +64,9 @@ export function League({ data, team }: { data: LeagueResponse; team: number }) {
       </nav>
       <div className="span-2"><Headlines data={data} me={me} /></div>
       <LeagueWeek data={data} mgrs={mgrs} me={me} />
-      <LeagueStandings data={data} mgrs={mgrs} me={me} />
+      <LeagueStandings data={data} me={me} />
       <LeagueLuck data={data} me={me} />
-      <LeagueStrength data={data} mgrs={mgrs} me={me} />
+      <LeagueStrength data={data} me={me} />
       <LeagueAllTime data={data} mgrs={mgrs} me={me} />
       <LeagueFinishes data={data} mgrs={mgrs} me={me} />
       <LeagueH2H key={me ?? 0} data={data} mgrs={mgrs} me={me} />

@@ -60,7 +60,7 @@ sys.path[:0] = [str(ROOT / "src"), str(ROOT / "analysis")]   # fbb package + ana
 import lineup  # noqa: E402  (analysis/lineup.py)
 from fbb import config  # noqa: E402
 from fbb.league import CATS, TEAM_ID  # noqa: E402  (CATS: display order)
-from fbb.db import read_query, read_sql  # noqa: E402
+from fbb.db import read_query  # noqa: E402
 from trade_eval import SIM_CATS, compare  # noqa: E402
 
 SEASON = config.current_season()
@@ -129,13 +129,20 @@ _teams = {"at": 0.0, "rows": None}
 
 def league_teams():
     """This season's teams (id, name, abbrev, record). Cached for an hour on its own, outside the
-    simulation lock, so the team picker never waits behind a running simulation."""
+    simulation lock, so the team picker never waits behind a running simulation. team_name and abbrev are the
+    owner's label and initials (fbb.owners), never the ESPN team name: the dashboard shows owners only."""
     if _teams["rows"] is None or time.time() - _teams["at"] > 3600:
-        df = read_sql(f"""
-            SELECT team_id, team_name, abbrev, wins, losses, ties, playoff_seed
-            FROM core.teams WHERE season = {int(SEASON)} ORDER BY team_id""")
+        from fbb.owners import anonymize_teams
+        df = anonymize_teams(read_query("league_teams.sql"))     # all seasons, so labels match the League page
+        df = df[df.season == int(SEASON)].drop_duplicates("team_id").sort_values("team_id")
+        df = df[["team_id", "team_name", "abbrev", "wins", "losses", "ties", "playoff_seed"]]
         _teams.update(at=time.time(), rows=clean(df.astype(object).where(df.notna(), None).to_dict("records")))
     return _teams["rows"]
+
+
+def team_labels() -> dict:
+    """{team_id: owner label} for this season (what the dashboard shows instead of team names)."""
+    return {t["team_id"]: t["team_name"] for t in league_teams()}
 
 
 def check_team(team, teams=None):
@@ -234,7 +241,7 @@ def lineup_payload(R):
                          "names": [C[j]["name"] for j in e["set"]],
                          "per_cat": {SIM_TO_CAT[c]: v for c, v in zip(SIM_CATS, e["per_cat"])}})
 
-    names, mine = R["names"], R["mine"]
+    names, mine = team_labels(), R["mine"]                # owner labels, not R["names"] (ESPN team names)
     has_game_today = lambda p: target in R["games"].get(p["pro"], {})
     out = [p["name"] for p in mine if R["has_game"](p["pro"], target) and p["p_play"] == 0]
     no_game = [p["name"] for p in mine if not has_game_today(p)]
@@ -251,7 +258,8 @@ def lineup_payload(R):
     return clean({
         "generated_at": R["now"], "sims": R["sims"],
         "date": R["target_date"], "scoring_period": target,
-        "matchup": {"period": R["mp"], "me": names[R["team"]], "opp": names[R["opp_id"]],
+        "matchup": {"period": R["mp"], "me": names.get(R["team"], f"Team {R['team']}"),
+                    "opp": names.get(R["opp_id"], f"Team {R['opp_id']}"),
                     "first_day": R["sp_dates"][R["lo"]], "last_day": R["sp_dates"][R["hi"]],
                     "live": R["live"], "score": score},
         "recommended": {"p_win": best["p_win"], "exp_cats": best["cats"],
@@ -307,7 +315,8 @@ def get_waivers(week: int | None = None, avail: Annotated[list[str] | None, Quer
     def run():
         model, src = projections(proj)
         md, summary = daily_lineup.build(LiveLeague(season=SEASON), team, week_no=week,
-                                         avail=overrides, keep=keep or [], proj=model, proj_note=src["note"])
+                                         avail=overrides, keep=keep or [], proj=model, proj_note=src["note"],
+                                         names=team_labels())
         if md is None:
             return {"reason": summary, "pickups": [], "proj_source": src}
         return clean({**summary, "markdown": md, "proj_source": src})

@@ -225,7 +225,10 @@ class Week:
         return self.labels.get(sp, f"day {sp}")
 
 
-def team_name(t):
+def team_name(t, names=None):
+    """names: {team_id: label} to show instead of the ESPN team name (the dashboard passes owner labels)."""
+    if names and t.get("id") in names:
+        return names[t["id"]]
     return t.get("name") or f"{t.get('location', '')} {t.get('nickname', '')}".strip()
 
 
@@ -570,8 +573,8 @@ def pct(x):
     return f"{100 * x:.0f}%"
 
 
-def render(week, mine, opp_lineups, base, pickups, abbrevs, today_date, acq_note, roster_win=None):
-    my, op = team_name(week.my_team), team_name(week.opp_team)
+def render(week, mine, opp_lineups, base, pickups, abbrevs, today_date, acq_note, roster_win=None, names=None):
+    my, op = team_name(week.my_team, names), team_name(week.opp_team, names)
     today_assign = base.assignments[0]
     lines = []
     games_me = sum(len(d) for d in base.lineups)
@@ -746,10 +749,11 @@ def preview_days(live, today, target, final_period, max_ahead=35):
 
 
 def build(live, team_id, today_date=None, week_no=None, avail=None, keep=(), now=None, proj=None,
-          proj_note="blend"):
+          proj_note="blend", names=None):
     """Everything the report needs. Returns (markdown, summary dict), or (None, reason).
     week_no: a later matchup period to preview. avail: {name: chance he plays a game}.
-    keep: names never offered as drops. proj: served model projections (fbb.ml.projections.load()), None = blend."""
+    keep: names never offered as drops. proj: served model projections (fbb.ml.projections.load()), None = blend.
+    names: {team_id: label} shown for the teams instead of their ESPN names (the dashboard: owner labels)."""
     league = live.league()
     season = live.season
     status = league["status"]
@@ -852,9 +856,9 @@ def build(live, team_id, today_date=None, week_no=None, avail=None, keep=(), now
         acq_note += " Today's first game has tipped, so adds count from tomorrow."
 
     abbrevs = {t["id"]: t["abbrev"] for t in pro_teams}
-    md = render(week, mine, opp_lineups, base, pickups, abbrevs, today_date, acq_note, roster_win)
+    md = render(week, mine, opp_lineups, base, pickups, abbrevs, today_date, acq_note, roster_win, names)
     md += f"\n\n_Projections: {proj_note}" + (f"; blend for {', '.join(blend_only)}" if blend_only else "") + "._"
-    summary = dict(win=base.win, cats=base.exp_cats, opponent=team_name(week.opp_team),
+    summary = dict(win=base.win, cats=base.exp_cats, opponent=team_name(week.opp_team, names),
                    moves=[f"start {p.name}" for p in mine if p.id in base.assignments[0] and p.slot == BENCH],
                    pickup=(f"add {pickups[0].add.name} / drop {pickups[0].drop.name}"
                            + ("" if pickups[0].add_day == days[0] and not preview

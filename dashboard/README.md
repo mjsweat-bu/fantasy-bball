@@ -50,6 +50,9 @@ Open <http://127.0.0.1:8000>. The API serves the built page too, so that's the o
 - The API binds to localhost and uses the credentials in `.env` / `.api.env`, with no password, so
   don't expose it to a network. It answers only requests addressed to `localhost` / `127.0.0.1`
   (`ALLOWED_HOSTS` in `api/app.py`), and serves only files inside `web/dist`. To share the dashboard, use the static site below.
+- **Teams appear as their owners**, "First L." (initials for abbreviations), never by ESPN team name,
+  abbreviation or display name. The API swaps the names in before anything is sent (`src/fbb/owners.py`),
+  so the static site's data holds no team names either.
 - Rosters in the schedule grid and the game logs come from the database, so run `python -m fbb.refresh`
   first for today's numbers. The simulation and the waiver wire read ESPN live.
 

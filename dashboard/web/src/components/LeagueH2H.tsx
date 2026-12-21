@@ -34,7 +34,7 @@ export function LeagueH2H({ data, mgrs, me }: { data: LeagueResponse; mgrs: Mgrs
               <tr>
                 <th scope="col" className="lg-sticky" />
                 {people.map((m) => (
-                  <th key={m.id} scope="col" className={m.id === me ? "is-me-col" : ""} title={`${m.team_name} (${m.name})`}>{short(m.id)}</th>
+                  <th key={m.id} scope="col" className={m.id === me ? "is-me-col" : ""} title={m.team_name}>{short(m.id)}</th>
                 ))}
               </tr>
             </thead>

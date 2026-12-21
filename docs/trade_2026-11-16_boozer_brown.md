@@ -1,7 +1,7 @@
 # Trade evaluation: Boozer + J. Brown for T. Young + Harden + D. Brooks
 
-**Date:** 2026-11-16 (2027 season, start of week 5). **Team:** Ligma Sugma (team 4), 2-2.
-**Offer from:** TWIN FADE AWAY (team 1).
+**Date:** 2026-11-16 (2027 season, start of week 5). **Team:** Jared S. (team 4), 2-2.
+**Offer from:** Christian N. (team 1).
 **My build:** win PTS, AST, 3PM, STL, FT% (punt REB, BLK, FG%, TO).
 **Decision: decline.**
 
@@ -111,7 +111,7 @@ Each run simulates 1,000 seasons for all 12 teams over the real NBA schedule:
   and then a 6-team bracket in weeks 18-20. The top 2 seeds get byes, and the higher seed
   advances on a tie.
 - **Seeding.** Teams are seeded by record, then total category wins.
-- **The trade partner changes too.** In each scenario TWIN FADE AWAY gets my players. A team
+- **The trade partner changes too.** In each scenario Christian N. gets my players. A team
   left with an open roster spot adds the best free agent.
 - **Fair comparisons.** A team the trade doesn't touch has the same simulated weeks in every
   scenario, so the differences between scenarios come from the trade, not from random noise.
@@ -132,7 +132,7 @@ Each run simulates 1,000 seasons for all 12 teams over the real NBA schedule:
 | Brown for Trae + Harden (drop Klay) | 4.48 | 48.4% | 8.3 | 25.1% | 0.5% |
 | Boozer for Trae | 4.64 | 54.2% | 9.0 | 43.6% | 2.5% |
 
-Trade partner (TWIN FADE AWAY) playoff odds: with projected talent, 72.9% as is and 45.7%
+Trade partner (Christian N.) playoff odds: with projected talent, 72.9% as is and 45.7%
 after the offer. On this season's form, 17.1% and 15.5%.
 
 Category win probability against my actual opponents, projected talent:
@@ -143,8 +143,8 @@ Category win probability against my actual opponents, projected talent:
 | Offer | 74.7% | 84.8% | 90.0% | 49.1% | 57.5% | 9.8% | 9.8% | 33.9% | 33.4% |
 
 Where I stand as is (projected talent): 9th in projected final wins (8.3), with a 24% chance
-of making the playoffs. Ant's Unwanted Children (11.7 wins, 42% title odds), Screwston Sweats
-and Team Youngbois are the favorites.
+of making the playoffs. Sean M. (11.7 wins, 42% title odds), Kyle S.
+and Chris P. are the favorites.
 
 What drives the result:
 
@@ -153,8 +153,8 @@ What drives the result:
   FT%, which I already win most weeks. STL, the target category I lose most (48%), stays
   about the same. I give up the REB, BLK and TO I was still winning sometimes.
 - **The talent projection's playoff gain mostly comes from hurting a rival.** With projected
-  talent TWIN FADE AWAY is a playoff team (73%), and the trade cuts them to 46%. That gain
-  depends on how good Harden and Trae really are now. On form, TWIN FADE AWAY is already out
+  talent Christian N. is a playoff team (73%), and the trade cuts them to 46%. That gain
+  depends on how good Harden and Trae really are now. On form, Christian N. is already out
   of the race (17%), so the trade doesn't help me that way, and my own odds drop 11 points.
 - **There are more guards than lineup spots.** Trae, Harden and Brooks each get about 2.6
   starts a week. Those starts come away from Robinson, Quickley, Nembhard, VanVleet,

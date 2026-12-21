@@ -11,10 +11,7 @@ function Side({ s, mgrs, right }: { s: LeagueSide; mgrs: Mgrs; right?: boolean }
   return (
     <div className={`lg-side ${right ? "right" : ""}`}>
       <div className="lg-side-name" title={s.team_name ?? ""}>{s.team_name ?? `Team ${s.team_id}`}</div>
-      <div className="muted small lg-side-sub">
-        {m?.name}
-        {m && m.co_owners.length > 0 && <> + {m.co_owners.join(", ")}</>}
-      </div>
+      {m && m.co_owners.length > 0 && <div className="muted small lg-side-sub">with {m.co_owners.join(", ")}</div>}
       <div className="small lg-side-sub">
         {wlt(s.w, s.l, s.t)}{s.seed != null && <span className="muted"> · seed {s.seed}</span>}
       </div>
