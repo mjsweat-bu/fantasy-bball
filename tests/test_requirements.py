@@ -1,4 +1,5 @@
-"""requirements-analysis.txt (slim cloud install) must pin the same versions as requirements.txt."""
+"""requirements-analysis.txt (slim cloud install), dashboard/requirements.txt and requirements-refresh.txt
+(the site workflow's refresh job) must pin the same versions as requirements.txt."""
 import re
 from pathlib import Path
 
@@ -37,3 +38,13 @@ def test_dashboard_image_pins_match_full_requirements():
     assert not mismatched, f"versions differ (dashboard, full): {mismatched}"
     for pkg in ("fastapi", "uvicorn", "espn-api", "numpy", "pandas", "scipy", "sqlalchemy", "psycopg2-binary"):
         assert pkg in image, pkg
+
+
+def test_refresh_pins_match_full_requirements():
+    # a full closure (mlflow's own dependencies too), so packages requirements.txt doesn't list are allowed
+    full, refresh = pins("requirements.txt"), pins("requirements-refresh.txt")
+    mismatched = {k: (v, full[k]) for k, v in refresh.items() if k in full and v != full[k]}
+    assert not mismatched, f"versions differ (refresh, full): {mismatched}"
+    for pkg in ("espn-api", "nba-api", "mlflow", "boto3", "scikit-learn", "scipy", "pyarrow", "pandas",
+                "numpy", "sqlalchemy", "psycopg2-binary", "python-dotenv", "requests"):
+        assert pkg in refresh, pkg

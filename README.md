@@ -38,7 +38,8 @@ They expire every few months; refresh them if loads start returning 401.
 
 ```bash
 python -m fbb.refresh --history     # first time: every season the league has existed
-python -m fbb.refresh               # daily: current season (new days + last 3 refetched)
+python -m fbb.refresh               # daily: current season (new days + last 3 refetched); the dashboard-site
+                                    # workflow also runs it in GitHub Actions (dashboard/README.md, requirements-refresh.txt)
 python -m fbb.refresh --skip-load   # rebuild tables only
 python -m fbb.validate              # data checks only (also run at the end of every refresh)
 python -m fbb.ingest_injuries       # only today's ESPN injury tags (refresh saves them too)

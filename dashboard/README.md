@@ -62,6 +62,11 @@ The public site is a pre-computed copy of the dashboard, not the live app. Three
 8:30 AM, 3 PM and 6:15 PM Eastern), on demand, and after every merge that touches the dashboard or the
 models, `.github/workflows/dashboard-site.yml`:
 
+0. on scheduled and manual runs, refreshes Neon first (job `refresh`, `requirements-refresh.txt`): ESPN
+   (`python -m fbb.ingest`), stats.nba.com game logs, betting lines, the feature table the v0 bar is fit on,
+   then `python -m fbb.refresh --skip-load` (rebuild, ML projections from `fbb-projection@champion`, data
+   checks). stats.nba.com sometimes blocks cloud servers: then that step only warns and the projections use
+   the box scores already loaded. The site is built even when the refresh fails or is skipped, from Neon as it is;
 1. runs `dashboard/export_static.py`: every team's start/sit for the next 8 game days (4,000 simulated
    weeks each), the waiver search for those weeks, schedules, game logs, the team-fit pool, the trade values, the League page and Model health, as JSON
    in the runner's temp folder;
@@ -88,6 +93,12 @@ One-time setup:
      `python -m fbb.refresh` keeps current.
    - `ESPN_LEAGUE_ID`, `ESPN_S2`, `ESPN_SWID`: the values in your `.api.env`. The ESPN cookies
      expire every few months; update them here when a run fails with an ESPN 401.
+   - `DATABASE_URL_OWNER`: the Neon **owner** connection string (`DATABASE_URL` in your `.env`), for the
+     refresh job only. Leave it out to keep refreshing from your own computer; the site then builds from
+     Neon as it is.
+   - `MLFLOW_TRACKING_URI`, `MLFLOW_ARTIFACT_ROOT`, `NEON_S3_ENDPOINT_URL`, `NEON_S3_REGION`,
+     `NEON_S3_ACCESS_KEY_ID`, `NEON_S3_SECRET_ACCESS_KEY`: the same values as your `.env`, so the refresh
+     can load the champion model and re-score the projections. Without them the tables still refresh.
 3. **First run:** Actions tab → **dashboard-site** → Run workflow. About 10 minutes; the link is in
    the run's **deploy** job.
 
