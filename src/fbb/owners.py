@@ -1,5 +1,5 @@
 """Owner labels: the dashboard names every team after its owner, "First L.", and never shows the ESPN team
-name, its abbreviation or ESPN display names (handles like "ESPNFAN0283635095").
+name, its abbreviation or ESPN display names (handles like "ESPNFAN0123456789").
 
     from fbb.owners import anonymize_teams
     teams = anonymize_teams(read_query("league_teams.sql"))   # team_name / abbrev / display_name replaced
