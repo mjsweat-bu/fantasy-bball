@@ -49,6 +49,7 @@ def player_entry(m, info, now):
         "positions": [p for p in (info.get("positions") or "").split(",") if p],
         "fantasy_team_id": None if owner is None or owner != owner or int(owner) == 0 else int(owner),
         "injury_status": info.get("injury_status"), "espn_rating": num(info.get("espn_rating"), 2),
+        "adp": num(info.get("adp"), 1), "pct_owned": num(info.get("pct_owned"), 0),
         "gp": 0, "age": None, "games_share": None, "gp_rate_3y": None,
         "now": None, "talent": None, "dynasty": None,
     }

@@ -134,8 +134,7 @@ The same value model as the trade evaluator (`trade_eval.zscore_season`), applie
 
 ## Trade, in detail
 
-The page does trade_eval's arithmetic in the browser on `/api/trade-values` (one league-wide file, ~450 KB,
-~160 KB encrypted), so it works on the static site:
+The page does trade_eval's arithmetic in the browser on `/api/trade-values` (one league-wide file, ~700 KB), so it works on the static site:
 
 - **Values.** `trade_eval.Model` on fresh season lines (`trade_eval.load_player_seasons`: earlier seasons and ages
   from `data/nba_player_seasons.csv`, this season from `core.player_games`, DNPs excluded; a handful of new players
@@ -143,6 +142,13 @@ The page does trade_eval's arithmetic in the browser on `/api/trade-values` (one
   (`Model.talent`), and five projected seasons of z by category with the expected share of games
   (`Model.projection`, what `Model.dynasty` sums). The file also carries this season's whole z pool, so the page finds
   replacement level (players ranked 157-180) for any set of categories, as trade_eval does.
+- **Similar players** (`analysis/similar_players.py`, the file's `similar` key). Pick a player (or the first one in the
+  trade) and see who has the same category shape: the correlation of the nine z-scores, from the served projections
+  averaged over each player's upcoming games. Shape ignores size, so a cheaper player can match a star; "Cheaper only"
+  keeps matches 25+ places lower by projected value. Matches need 0.75 or better, 15+ projected minutes and a top-220
+  value; under that the page says "no close match". "Try this trade" puts the match in "You get". Tested on
+  box-score averages of 2024-25 and 2025-26 (no projections, no cutoff): the 5 nearest players to each top-50 star at
+  mid-season matched his second-half shape at 0.55-0.62, players at the same position at 0.13-0.15.
 - **Check.** For Boozer + J. Brown for T. Young + Harden + D. Brooks, the page's 1/3/5-year totals (both discounts,
   9-cat and build) equal `python analysis/trade_eval.py ... --targets PTS AST STL FG3M FT` to every printed decimal.
 - The Team fit pool (`/api/zscores`) counts DNP rows as games and the Trade values don't, so a player's season z can
@@ -212,6 +218,7 @@ sql/analysis/dashboard_schedule.sql, dashboard_form.sql, dashboard_player_season
   league_seasons.sql, league_teams.sql, league_matchups.sql, league_categories.sql, league_bench_weeks.sql,
   model_health_projections.sql, model_health_actuals.sql, model_health_weeks.sql   the database queries
 analysis/trade_values.py   the Trade page's per-player values (trade_eval.Model) and its rest-of-season simulation
+analysis/similar_players.py   the Trade page's lookalikes by category shape, from the served projections
 analysis/league_state.py   the League page: managers across seasons, the playoff bracket, all-play, streaks, head-to-head, records
 analysis/model_health.py   the Model health page: served projections vs box scores per fantasy week, model vs v0, the retrain flag
 ```

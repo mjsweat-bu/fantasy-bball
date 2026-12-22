@@ -57,7 +57,8 @@ def test_zvec_is_in_dashboard_order():
 def test_payload_shape():
     players = pd.DataFrame([
         {"espn_player_id": 10, "nba_player_id": 1, "player_name": "Starter", "nba_team": "BOS", "positions": "PG,SG",
-         "fantasy_team_id": 4, "injury_status": "ACTIVE", "espn_rating": 3.456, "roster_as_of": "2026-12-10"},
+         "fantasy_team_id": 4, "injury_status": "ACTIVE", "espn_rating": 3.456, "adp": 28.84, "pct_owned": 99.6,
+         "roster_as_of": "2026-12-10"},
         {"espn_player_id": 20, "nba_player_id": 2, "player_name": "Hurt Vet", "nba_team": "LAL", "positions": "C",
          "fantasy_team_id": 7, "injury_status": "OUT", "espn_rating": None, "roster_as_of": "2026-12-10"},
         {"espn_player_id": 30, "nba_player_id": None, "player_name": "No Match", "nba_team": None, "positions": None,
@@ -69,6 +70,7 @@ def test_payload_shape():
     assert len(p["pool"]) == 2 and all(len(z) == 9 for z in p["pool"])          # this season's rows only
     a, b, c = p["players"]
     assert a["positions"] == ["PG", "SG"] and a["fantasy_team_id"] == 4 and a["espn_rating"] == 3.46
+    assert a["adp"] == 28.8 and a["pct_owned"] == 100 and b["adp"] is None
     assert a["gp"] == 20 and a["age"] == 25 and a["games_share"] == 0.75 and a["gp_rate_3y"] == 0.7
     assert a["now"] == tv.zvec(zz(0.5)) and a["talent"] == tv.zvec(zz(0.25))
     assert len(a["dynasty"]) == 5 and a["dynasty"][1] == {"age": 26, "g": 0.7, "z": tv.zvec(zz(-0.75))}

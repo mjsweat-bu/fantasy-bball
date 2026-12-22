@@ -19,7 +19,9 @@ Endpoints (JSON; all GET but the two POSTs at the end). Every GET but /api/teams
                                                            (league-wide; ?team= is checked but doesn't change it)
     /api/trade-values                                      analysis/trade_values.py build(): every rostered player's
                                                            (and played free agent's) value now, talent and 5-year
-                                                           projection by category, ESPN rater (league-wide, like player-map)
+                                                           projection by category, ESPN rater (league-wide, like player-map),
+                                                           plus `similar`: analysis/similar_players.py, players with the
+                                                           same category shape in the served projections
     /api/league                                            analysis/league_state.py build(): the League page, standings,
                                                            luck, all-time records by manager, head-to-head, records book,
                                                            activity, bench losses (sql/analysis/league_*.sql; league-wide)
@@ -448,11 +450,18 @@ def get_trade_values(team: int = TEAM_ID):
     this season's z by category, talent z (trade_eval Model.talent), the 5-season projection by category with
     games share (Model.projection), age, ESPN's player rater, owner, positions and injury tag; plus the
     season's z pool, so the page can do any trade's math (and replacement level for any categories).
-    League-wide: ?team= is only checked, so the static site needs one file."""
+    `similar`: each player's lookalikes by category shape (analysis/similar_players.py), empty with a note when
+    the served projections are missing or stale. League-wide: ?team= is only checked, so the static site needs one file."""
+    import similar_players
     import trade_values
     check_team(team)
+
+    def run():
+        proj, src = projections("model")
+        return clean({**trade_values.build(SEASON, trade_model()),
+                      "similar": similar_players.build(proj, src["fallback"])})
     try:
-        return cached(("trade-values",), lambda: clean(trade_values.build(SEASON, trade_model())))
+        return cached(("trade-values",), run)
     except trade_values.StaleCache as e:            # never fall through to stats.nba.com
         raise HTTPException(409, str(e))
 

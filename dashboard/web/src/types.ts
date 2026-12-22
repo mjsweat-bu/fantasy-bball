@@ -194,6 +194,8 @@ export interface TradePlayer {
   fantasy_team_id: number | null;     // null = free agent
   injury_status: string | null;
   espn_rating: number | null;         // ESPN player rater, season so far
+  adp: number | null;                 // ESPN average draft position (undrafted: about 140)
+  pct_owned: number | null;           // percent of ESPN leagues that roster him
   gp: number;                         // games this season
   age: number | null;
   games_share: number | null;         // Model.durability: expected share of games
@@ -214,6 +216,21 @@ export interface TradeValuesResponse {
   roster_limit: number | null;         // roster spots per team (ESPN lineup slots incl. bench and IR)
   pool: number[][];                    // every player with 5+ games this season: z by category
   players: TradePlayer[];
+  similar?: SimilarPayload;            // absent in a trade_values.json from before it existed
+}
+
+/** Lookalikes by category shape (analysis/similar_players.py), keyed by ESPN player id. */
+export interface SimilarPayload {
+  version: string | null;              // projection model version
+  note: string | null;                 // why there are none (projections missing or stale)
+  min_match: number;
+  players: Record<string, {
+    rank: number;                      // by projected 9-category value, 1 = best
+    value: number;
+    z: number[];                       // in the response's `cats` order
+    like: [number, number][];          // [ESPN id, match], best first
+    nearest: [number, number] | null;
+  }>;
 }
 
 export interface TradeSimTeam {

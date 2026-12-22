@@ -5,6 +5,8 @@
 -- (fantasy_team_id null, injury tag from core.players). NBA id: ref.player_xwalk.
 -- espn_rating: ESPN's player rater for the season so far (raw.espn_players ratings -> '0' -> totalRating),
 -- the number managers see when they judge a trade.
+-- adp: ESPN average draft position, what managers paid for him (undrafted players sit at about 140);
+-- pct_owned: percent of ESPN leagues that roster him. Both from core.player_seasons.
 WITH params AS (
     SELECT 2027 AS season
 ),
@@ -31,12 +33,15 @@ SELECT
     r.team_id                                                     AS fantasy_team_id,
     coalesce(r.injury_status, p.injury_status)                    AS injury_status,
     rt.espn_rating,
+    ps.adp,
+    ps.pct_owned,
     (SELECT max(as_of) FROM core.rosters WHERE season = params.season) AS roster_as_of
 FROM core.players p
 CROSS JOIN params
 LEFT JOIN ref.player_xwalk x ON x.espn_player_id = p.player_id
 LEFT JOIN core.rosters r     ON r.player_id = p.player_id AND r.season = params.season
 LEFT JOIN rater rt           ON rt.player_id = p.player_id
+LEFT JOIN core.player_seasons ps ON ps.player_id = p.player_id AND ps.season = params.season
 WHERE r.player_id IS NOT NULL
    OR x.nba_player_id IN (SELECT nba_player_id FROM played)
 ORDER BY p.player_id;

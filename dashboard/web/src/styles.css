@@ -363,6 +363,14 @@ button { font: inherit; color: inherit; }
 .trade-verdict.yes { color: var(--good-text); }
 .trade-verdict.no { color: var(--bad-text); }
 .trade-reasons { list-style: none; margin: 0 0 8px; padding: 0; display: grid; gap: 2px; font-size: 13px; }
+/* similar players: a z bar under each number, from the middle line */
+.sim-who { display: flex; gap: 8px; align-items: center; min-width: 170px; }
+.sim-cell { min-width: 48px; }
+.sim-track { display: block; position: relative; height: 5px; margin-top: 2px; background: linear-gradient(var(--axis), var(--axis)) center / 1px 100% no-repeat var(--surface-2); }
+.sim-track > span { position: absolute; top: 0; bottom: 0; }
+.sim-pos { background: var(--series-1); }
+.sim-neg { background: var(--neg); }
+.sim-subject th, .sim-subject td { background: var(--accent-wash); }
 .trade-net th, .trade-net td { border-top: 2px solid var(--grid); }
 
 /* league page */
