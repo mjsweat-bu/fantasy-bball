@@ -8,6 +8,10 @@
 A load of the current season also saves today's ESPN injury tags to
 raw.espn_injury_daily (from the player pool it fetches anyway); --skip-load doesn't.
 To save only the tags: python -m fbb.ingest_injuries (2 ESPN requests).
+If stats.nba.com doesn't answer (it refuses some cloud servers), the refresh warns and goes on: ESPN's
+box scores (fbb.ingest_espn_box, raw.espn_box_scores) then fill core.player_games for every played
+game of the current season stats.nba.com hasn't delivered, until it does (past seasons stay stats.nba.com
+only: the models' history). That loader also only warns on failure.
 It also loads betting lines (fbb.ingest_odds, raw.espn_game_odds) for games from
 yesterday to tomorrow after the NBA game logs; a failure there only warns. Backfill with
 python -m fbb.ingest_odds --backfill (~1,230 ESPN requests per season).
@@ -24,7 +28,7 @@ fbb.validate run; a failed check exits with code 1.
 import argparse, sys, time
 
 from fbb import config
-from fbb import ingest, ingest_nba, ingest_odds, validate
+from fbb import ingest, ingest_espn_box, ingest_nba, ingest_odds, validate
 
 from fbb.db import get_conn
 
@@ -47,6 +51,23 @@ def build():
             print(f"--- built {path.name} ({time.time() - start:.0f}s)")
     finally:
         conn.close()
+
+
+def load_nba(season):
+    """fbb.ingest_nba for a season. Never fails the refresh: the ESPN fallback fills the games it misses."""
+    try:
+        ingest_nba.main([str(season)])
+    except Exception as e:                      # noqa: BLE001 (stats.nba.com blocks or throttles cloud servers)
+        print(f"--- WARN  NBA game logs not loaded: {type(e).__name__}: {str(e).strip()[:300]}")
+
+
+def load_espn_box(season):
+    """fbb.ingest_espn_box: ESPN box scores for played games stats.nba.com hasn't delivered. Never fails the
+    refresh: fbb.validate flags the schedule gaps it leaves."""
+    try:
+        ingest_espn_box.main(["--season", str(season)])
+    except Exception as e:                      # noqa: BLE001 (ESPN down, throttled, ...)
+        print(f"--- WARN  ESPN box scores not loaded: {type(e).__name__}: {str(e).strip()[:300]}")
 
 
 def load_odds():
@@ -107,8 +128,9 @@ if __name__ == "__main__":
     if not a.skip_load:
         argv = ["history"] if a.history else [str(a.season)]
         ingest.main(argv + (["--full"] if a.full else []))
-        ingest_nba.main([str(a.season)])   # NBA game logs; backfill with python -m fbb.ingest_nba 2022 2027
+        load_nba(a.season)                 # NBA game logs; backfill with python -m fbb.ingest_nba 2022 2027
         if not a.history and a.season == config.current_season():
+            load_espn_box(a.season)        # ESPN box scores for games stats.nba.com hasn't delivered
             load_odds()                    # betting lines; backfill with python -m fbb.ingest_odds --backfill
     build()
     if not a.skip_score and not a.history and a.season == config.current_season():

@@ -82,10 +82,15 @@ tags (2 requests): `python -m fbb.ingest_injuries`. Columns and gotchas: [docs/d
 
 Every player's game log for every NBA game comes from stats.nba.com (`nba_api`), one request per season per
 game type. Backfill with `python -m fbb.ingest_nba 2022 2027`; `fbb.refresh` keeps the current season up to date.
+stats.nba.com refuses GitHub's runners, so for the current season ESPN's box scores (`python -m fbb.ingest_espn_box`,
+one request per game) fill in every played game stats.nba.com hasn't delivered; its rows replace them once it does
+(`source` says which). On 2026-12-07..20 (1,909 player-games in both) the two agree on the same players, 98.8% of rows
+on all 11 stats and minutes. Details: [docs/data_contracts.md](docs/data_contracts.md).
 
 | Table | Grain |
 |---|---|
-| `core.player_games` | NBA player × game: `season_type` (Regular Season / Play-In / Playoffs), opponent, home/away, minutes, box score, `espn_player_id`, ESPN `scoring_period` |
+| `core.player_games` | NBA player × game: `season_type` (Regular Season / Play-In / Playoffs), opponent, home/away, minutes, box score, `espn_player_id`, ESPN `scoring_period`, `source` (`stats.nba.com`, or `espn` for a fallback game: `game_id` is then the ESPN game id) |
+| `core.espn_box_scores` | **ESPN game × ESPN player who played**, every game in `raw.espn_box_scores`, in `core.player_games`' columns, with `nba_player_id` (via `ref.player_xwalk`) and `in_nba_logs` (stats.nba.com has the game too) |
 | `core.team_schedule` | NBA team × game: opponent, home/away, fantasy week, previous game, `days_since_last_game`, `is_back_to_back` (every game appears twice, once per side) |
 | `ref.player_xwalk` | NBA player id ↔ ESPN player id, with `match_method` (manual / name / name_team) |
 | `ref.player_xwalk_manual` | your hand fixes, kept across rebuilds |

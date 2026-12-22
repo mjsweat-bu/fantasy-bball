@@ -174,3 +174,63 @@ payload -> 'homeTeamOdds' | 'awayTeamOdds'
   over from the NBA box scores.
 - ESPN abbreviations in `details` are ESPN's display ones (`NO`, `GS`, `NY`, `SA`, `UTAH`, `WSH`), not
   `ref.pro_teams`. Join on `team ->> 'id'`, not on `details`.
+
+---
+
+## raw.espn_box_scores (fallback input for core.player_games)
+
+**Grain:** one row per finished NBA game, current season. Filled by `src/fbb/ingest_espn_box.py` from ESPN's
+site API, one request per game, no login: `https://site.api.espn.com/apis/site/v2/sports/basketball/nba/summary?event={id}`.
+Only games stats.nba.com hasn't delivered are fetched (no `raw.nba_game_logs` row for the home team on that
+date), unless `--since DATE` asks for every game from a date (used to compare the sources).
+
+| Column | Type | Notes |
+|---|---|---|
+| `espn_game_id` | bigint | **PK.** Same id as `core.team_schedule.espn_game_id` |
+| `season` | int | ESPN season (2026-27 → 2027) |
+| `game_date` | date | Eastern date from `raw.espn_pro_schedule` (the date stats.nba.com's `GAME_DATE` uses) |
+| `payload` | jsonb | The summary slimmed by `ingest_espn_box.slim()` (below); only games with status completed are stored |
+| `fetched_at` | timestamptz | Last fetch |
+
+**JSON paths** (ESPN's field names; every stat is a string)
+```
+payload ->> 'id' / 'date'                            ESPN game id; tip time, UTC ('2026-12-20T21:00Z')
+payload -> 'season' ->> 'year' / 'type'              2027; 2 = regular season, 3 = playoffs, 5 = play-in
+payload -> 'status' ->> 'name' / 'completed'         'STATUS_FINAL', true
+payload -> 'competitors' -> n                        ->> 'homeAway' ('home'/'away'), 'winner', 'score';
+                                                     -> 'team' ->> 'id' (= ref.pro_teams.pro_team_id), 'abbreviation'
+payload -> 'players' -> n -> 'team' ->> 'id'         the side
+  -> 'athletes' -> n
+     -> 'athlete' ->> 'id' / 'displayName'           ESPN player id (= ESPN fantasy player id)
+     ->> 'starter' / 'didNotPlay' / 'reason' / 'ejected'
+     -> 'stats' ->> 'MIN' 'PTS' 'REB' 'OREB' 'DREB' 'AST' 'STL' 'BLK' 'TO' 'PF' '+/-'   '38', '+5'
+     -> 'stats' ->> 'FG' / '3PT' / 'FT'              made-attempted: '7-13'
+```
+
+**How core.player_games uses it** (`sql/build/09_core_player_games.sql`, via `core.espn_box_scores`)
+- A game comes from ESPN only while `raw.nba_game_logs` has no rows for its home team on its date; once
+  stats.nba.com delivers it, its rows win (the ESPN row stays in raw, unused). Whole game, never mixed.
+- `game_id` = the ESPN game id as text (`'401910151'`; stats.nba.com ids start with `'00'`), `source = 'espn'`.
+- `nba_player_id` from `ref.player_xwalk` (ESPN ids matched to exactly one NBA id). A player with no
+  stats.nba.com history yet (a debut during an outage) has no NBA id and is left out; fbb.validate lists
+  him: add `(nba id, espn id)` to `ref.player_xwalk_manual`.
+- Teams through `ref.pro_teams` and `core.nba_team_abbrev()` (PHI / PHX); `player_name` is the one
+  stats.nba.com last used for him. Players with `didNotPlay` (empty stats) are dropped, as stats.nba.com
+  has no row for them; players who checked in for seconds have `MIN '0'` in both.
+
+**Freshness**
+- `fbb.refresh` (current season only; past seasons stay stats.nba.com only) and the dashboard-site
+  workflow run it after `fbb.ingest_nba`. Games still in progress or postponed aren't stored and are asked
+  again next run; fallback games from the last two days are re-fetched for stat corrections.
+
+**Gotchas** (compared 2026-12-07..20: 1,909 player-games in both sources, the same players in every game)
+- Rows equal on all 11 stats and minutes: 98.8%. Per stat: pts, stl, fg3m, fgm, ftm, fta, pf, +/- 100%;
+  reb / oreb / ast 99.9%, blk 99.95%, fga 99.8%, tov 99.7% (stat corrections: mostly the latest day, where
+  the stats.nba.com copy was a day old). Minutes 99.4%: ESPN is 1 minute higher on 7 rows (rounding), and
+  one game (401937110, 2026-12-10) has two pairs of players with minutes swapped by 5.
+- The summary response is ~0.5 MB (play-by-play, news, odds); the slimmed payload is ~20 KB.
+- `boxscore.players[].statistics[].athletes[].stats` is a positional array matching that block's `names`;
+  slim() zips them, so a column ESPN adds or reorders can't shift the values.
+- Site-API abbreviations are ESPN's display ones (`PHX`, `GS`, `NY`, `SA`, `UTAH`, `WSH`); the build reads
+  the team id instead.
+
