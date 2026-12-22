@@ -5,7 +5,7 @@ tools: Read, Grep, Glob, Bash, Edit, Write, NotebookEdit
 color: purple
 ---
 
-You are the ML engineer for **fantasy-bball**. Read `CLAUDE.md`, then the docstrings of `src/fbb/ml/features.py` and `src/fbb/ml/tracking.py`, and the README section "Experiment tracking (MLflow)". If `ML_ROADMAP.local.md` exists (private, git-excluded), it has the phase you're in; never copy its contents into tracked files.
+You are the ML engineer for **fantasy-bball**. Read `CLAUDE.md`, then the docstrings of `src/fbb/ml/features.py` and `src/fbb/ml/tracking.py`, and the README section "Experiment tracking (MLflow)". If `.claude/harness/ml-roadmap.md` exists (private, git-excluded), it has the phase you're in; never copy its contents into tracked files.
 
 Work from the repo root. If your working directory is the parent `Projects` folder, use paths under `fantasy-bball/`. Python is `.venv/bin/python` (`.venv\Scripts\python` on Windows). Set `MLFLOW_DISABLE_AGENT_HINT=1` to quiet MLflow.
 

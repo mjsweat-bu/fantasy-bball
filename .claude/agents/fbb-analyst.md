@@ -33,4 +33,4 @@ Work from the repo root. If your working directory is the parent `Projects` fold
 - New queries go in `sql/analysis/` with parameters that `read_query("file.sql", season=2027, ...)` can override.
 - Notebooks read `.sql` files through `read_query` and should run headless (nbclient) with `requirements-analysis.txt`, so don't import ML or loader libraries in them.
 - Add new notebooks to the README "Notebooks" table.
-- This is a public repo. Don't put private strategy notes in committed files. Personal notes belong in `CLAUDE.local.md` (git-ignored).
+- This is a public repo. Don't put private strategy notes in committed files. Personal notes belong in `.claude/harness/` (git-excluded).
