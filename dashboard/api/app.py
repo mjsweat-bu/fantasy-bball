@@ -30,10 +30,12 @@ Endpoints (JSON; all GET but the two POSTs at the end). Every GET but /api/teams
                                                            finished days, fbb.ml.score.compare_frame on ml.player_projections
                                                            and core.player_games (sql/analysis/model_health_*.sql), plus
                                                            the retrain flag (league-wide; empty windows + note until the
-                                                           first served day is scored; never queries MLflow)
+                                                           first served day is scored; never queries MLflow), and
+                                                           `similar`: analysis/similar_health.py, do lookalikes stay alike
     /api/breakouts                                         src/fbb/ml/breakout.py payload(): the newest ml.breakout_alerts
                                                            list (free agents whose role may grow) and how the finished
-                                                           lists did (league-wide; empty list + note without the table)
+                                                           lists did, plus `fit`: the listed players' projected z
+                                                           by category (league-wide; empty list + note without the table)
     POST /api/trade-sim                                    analysis/trade_values.py simulate_trade(): rest-of-season
                                                            league simulation, as is vs a trade (live app only)
     POST /api/refresh-cache                                forget cached results
@@ -566,19 +568,34 @@ def get_league(team: int = TEAM_ID):
 def get_model_health(team: int = TEAM_ID):
     """The Model health tab: is the live projection model still beating the v0 bar? Weekly windows (ESPN fantasy
     weeks) of fbb.ml.score.compare_frame on served projections vs box scores, diff = model - v0 (negative = model
-    winning), and the retrain flag. League-wide: ?team= is only checked, so the static site needs one file."""
+    winning), and the retrain flag. `similar`: do the Similar players lookalikes stay alike (analysis/similar_health.py)?
+    The breakout alerts' record comes with /api/breakouts. League-wide: ?team= is only checked, so the static site needs one file."""
     import model_health                                   # analysis/model_health.py
+    import similar_health
     check_team(team)
-    return cached(("model-health",), lambda: clean(model_health.payload(SEASON)))
+    return cached(("model-health",), lambda: clean({**model_health.payload(SEASON),
+                                                    "similar": similar_health.payload(SEASON)}))
 
 
 @app.get("/api/breakouts")
 def get_breakouts(team: int = TEAM_ID):
-    """Breakout watch (Start/sit) and its track record (Model health): fbb.ml.breakout on ml.breakout_alerts.
-    League-wide: ?team= is only checked, so the static site needs one file."""
+    """The Breakouts tab and its track record (Model health): fbb.ml.breakout on ml.breakout_alerts, plus `fit`, each
+    listed player's projected z by category (analysis/similar_players.py), so the page can value him for any build
+    (null without projections). League-wide: ?team= is only checked, so the static site needs one file."""
+    import similar_players
     from fbb.ml import breakout
     check_team(team)
-    return cached(("breakouts",), lambda: clean(breakout.payload(SEASON)))
+
+    def run():
+        out = breakout.payload(SEASON)
+        ids = [int(p["espn_player_id"]) for p in out["players"]]
+        try:                                      # a projection problem must not hide the list
+            fit = similar_players.fit_vectors(projections("model")[0], ids) if ids else None
+        except Exception as e:                    # noqa: BLE001
+            print(f"breakouts: no fit ({type(e).__name__}: {e})")
+            fit = None
+        return clean({**out, "fit": fit})
+    return cached(("breakouts",), run)
 
 
 @app.post("/api/refresh-cache")

@@ -38,6 +38,7 @@ EXPERIMENT = "fbb-breakout"
 HORIZON, MIN_GAMES, MIN_MORE_MINUTES, LINE_RANK = 28, 8, 4.0, 130          # the label
 SETTLE_DAYS = 21            # days into the season before the first list, as in training
 MAX_LIST_AGE = 3            # days: the dashboard doesn't show an older list
+FLAG_LISTS = 8              # graded lists before the health flag can go up
 MIN_PLAYED, ACTIVE_DAYS, RECENT = 5, 7, 5                                   # who is scored; "last 5 games"
 TOP = 10                                                                    # the list the tests graded
 FIRST_SEASON, TEST_SEASONS = 2022, (2024, 2025, 2026)
@@ -222,25 +223,33 @@ def grade(rows: pd.DataFrame, box: pd.DataFrame, today, scale) -> dict:
     """How the finished lists did. rows: ml.breakout_alerts of one season; box: its box scores. One list a week (the
     first day scored in each Monday-Sunday week), graded the day after its HORIZON days are over, when the last
     night's box scores are in. Per list: how many of the TOP
-    came true (grew) and were useful, and the same for the TOP by last-5 value and for every ranked free agent."""
+    came true (grew) and were useful, and the same for the TOP by last-5 value and for every ranked free agent.
+    open: the lists still running, with how many of the TOP meet the minutes and value bars so far (an early read).
+    flag: after FLAG_LISTS lists, fewer than half as many breakouts as the model expected."""
     pool, line = scale
     today = pd.Timestamp(today)
     days = pd.Series(pd.to_datetime(rows["asof_date"].unique())).sort_values()
     firsts = days.groupby(days - pd.to_timedelta(days.dt.weekday, unit="D")).min() if len(days) else days
-    lists, due = [], []
+    lists, due, still = [], [], []
     for D in firsts:
         ready = D + pd.Timedelta(days=HORIZON + 1)
-        if today < ready or box["game_date"].max() < D + pd.Timedelta(days=HORIZON - 1):
-            due.append(max(ready, today))
-            continue
+        running = today < ready or box["game_date"].max() < D + pd.Timedelta(days=HORIZON - 1)
         x = rows[(pd.to_datetime(rows["asof_date"]) == D) & rows["rank"].notna()].set_index("nba_player_id")
         t = outcomes(box, x, D, pool, line)
         top, hot = t.nsmallest(TOP, "rank"), t.nlargest(TOP, "l5_z")
+        if running:
+            due.append(max(ready, today))
+            pace = (top["fu_z"] >= line) & (top["fu_minutes"] >= top["td_minutes"] + MIN_MORE_MINUTES)
+            still.append({"date": D.date(), "n": len(top), "played": int((top["n_fu"] > 0).sum()), "on_pace": int(pace.sum()),
+                          "ready": due[-1].date()})
+            continue
         lists.append({"date": D.date(), "n": len(top), "grew": int(top["grew"].sum()), "useful": int(top["useful"].sum()),
                       "expected": float(top["chance"].sum()), "last5_grew": int(hot["grew"].sum()), "all_n": len(t),
                       "all_grew": int(t["grew"].sum()), "names": sorted(top.loc[top["grew"], "player_name"])})
     keys = ("n", "grew", "useful", "expected", "last5_grew", "all_n", "all_grew")
-    return {"lists": lists, "total": {k: sum(x[k] for x in lists) for k in keys} if lists else None,
+    total = {k: sum(x[k] for x in lists) for k in keys} if lists else None
+    return {"lists": lists, "total": total, "open": still, "flag_lists": FLAG_LISTS,
+            "flag": len(lists) >= FLAG_LISTS and total["grew"] < total["expected"] / 2,
             "next_grade": min(due).date() if due else None}
 
 

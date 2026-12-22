@@ -126,6 +126,7 @@ def test_grade_waits_28_days_and_takes_one_list_a_week():
     box = pd.concat([box, games(9, [D + pd.Timedelta(days=27)])])             # the last night's games are in
     early = bo.grade(rows, box, D + pd.Timedelta(days=28), SCALE)
     assert early["lists"] == [] and early["total"] is None and early["next_grade"] == dt.date(2027, 1, 19)
+    assert early["open"][0] == {"date": D.date(), "n": 3, "played": 3, "on_pace": 1, "ready": dt.date(2027, 1, 19)}
     late = bo.grade(rows, box[box.nba_player_id != 9], D + pd.Timedelta(days=30), SCALE)      # box scores missing
     assert late["lists"] == []
     g = bo.grade(rows, box, D + pd.Timedelta(days=29), SCALE)
@@ -133,6 +134,15 @@ def test_grade_waits_28_days_and_takes_one_list_a_week():
     x = g["lists"][0]
     assert (x["n"], x["grew"], x["useful"], x["all_grew"], x["names"]) == (3, 1, 2, 1, ["P1"])
     assert g["total"]["expected"] == pytest.approx(rows[rows.asof_date == D.date()].chance.sum())
+
+
+def test_grade_flags_half_the_expected_breakouts_after_enough_lists(monkeypatch):
+    box = pd.concat([games(1, before(6) + after(8)), games(9, [D + pd.Timedelta(days=40)])])
+    rows = bo.alerts(box[box.game_date < D], pool_rows([(1, np.nan, None)]), D, 2027, SCALE)
+    today = D + pd.Timedelta(days=41)
+    assert not bo.grade(rows, box, today, SCALE)["flag"]                     # nobody broke out, but one list is too few
+    monkeypatch.setattr(bo, "FLAG_LISTS", 1)
+    assert bo.grade(rows, box, today, SCALE)["flag"]
 
 
 def test_payload_reports_a_missing_or_empty_table():

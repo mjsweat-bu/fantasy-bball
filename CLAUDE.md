@@ -22,6 +22,7 @@ Public repo that doubles as a portfolio: keep secrets, connection strings and pr
   (Trade page payload), `similar_players.py` (its lookalikes), `league_state.py` (League page payload).
 - `dashboard/`: endpoint map in the docstring at the top of `api/app.py`; panels and hosting in
   `dashboard/README.md`; one component per panel in `web/src/components/`.
+  Tabs are `TABS` in `App.tsx`: Model health always stays last, and every model on the site gets a check there.
 - `src/fbb/ml/`: the learned projection models (features, v0 baseline, models, evaluate, MLflow
   tracking); method in the README's "Experiment tracking"; the fbb-modeler agent works there.
 - `sql/build/` rebuilds tables, `sql/analysis/` holds read-only queries, `notebooks/` one-off studies.

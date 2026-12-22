@@ -161,6 +161,8 @@ button { font: inherit; color: inherit; }
 .pill { display: inline-block; font-size: 10px; font-weight: 700; padding: 1px 6px; border-radius: 999px; vertical-align: 1px; white-space: nowrap; }
 .pill-warning { background: var(--warning); color: #0b0b0b; }
 .pill-critical { background: var(--critical); color: #fff; }
+.pill-good { background: var(--accent-wash); color: var(--good-text); }
+.pill-quiet { background: var(--surface-2); color: var(--muted); }
 
 @media (max-width: 520px) {
   .slot-row { grid-template-columns: 38px minmax(0, 1fr) auto; row-gap: 0; }
@@ -364,6 +366,7 @@ button { font: inherit; color: inherit; }
 .trade-verdict.no { color: var(--bad-text); }
 .trade-reasons { list-style: none; margin: 0 0 8px; padding: 0; display: grid; gap: 2px; font-size: 13px; }
 /* similar players: a z bar under each number, from the middle line */
+.mh-group { margin: 10px 0 -4px; font-size: 17px; }
 .sim-who { display: flex; gap: 8px; align-items: center; min-width: 170px; }
 .sim-cell { min-width: 48px; }
 .sim-track { display: block; position: relative; height: 5px; margin-top: 2px; background: linear-gradient(var(--axis), var(--axis)) center / 1px 100% no-repeat var(--surface-2); }

@@ -418,6 +418,7 @@ export interface HealthWindow {
   metrics: { model: HealthMetrics; v0: HealthMetrics | null; diff: HealthMetrics | null };
 }
 export interface ModelHealthResponse {
+  similar?: SimilarHealth;             // absent in a model_health.json from before it existed
   as_of: string;
   first_date: string | null;
   last_date: string | null;
@@ -458,6 +459,26 @@ export interface BreakoutResponse {
   tested: { grew: number; useful: number; last5: number; random: number };
   players: BreakoutPlayer[];
   track_note: string | null;           // why the past lists couldn't be graded
-  track: { lists: BreakoutList[]; total: Omit<BreakoutList, "date" | "names"> | null; next_grade: string | null } | null;
+  track: {
+    lists: BreakoutList[];
+    total: Omit<BreakoutList, "date" | "names"> | null;
+    open?: { date: string; n: number; played: number; on_pace: number; ready: string }[];  // lists not graded yet
+    flag?: boolean;                    // under half the expected breakouts, after flag_lists lists
+    flag_lists?: number;
+    next_grade: string | null;
+  } | null;
+  /** Projected z by category: every projected player (replacement level) and each listed one. */
+  fit?: { pool_size: number; pool: number[][]; players: Record<string, number[]> } | null;
+  note: string | null;
+}
+
+/** /api/model-health `similar`: weekly check that Similar players' lookalikes stay alike (analysis/similar_health.py). */
+export interface SimilarHealth {
+  windows: { date: string; stars: number; alike: number; position: number; source: string }[];
+  flag: boolean;
+  flag_below: number;
+  tested: { alike: number; position: number; low: number };
+  horizon: number;
+  next: string | null;
   note: string | null;
 }
