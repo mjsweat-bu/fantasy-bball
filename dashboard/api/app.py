@@ -204,6 +204,11 @@ def lineup_result(team, date, overrides, sims, kind="model"):
     return {**lineup_payload(R), "proj_source": src, "blend_players": R.get("blend_players", [])}
 
 
+def per_cat9(v):
+    """Per-category P(win) from sim order to dashboard category names."""
+    return {SIM_TO_CAT[c]: x for c, x in zip(SIM_CATS, v)}
+
+
 def lineup_payload(R):
     C, best = R["cands"], R["best"]
     target = R["target"]
@@ -229,6 +234,9 @@ def lineup_payload(R):
             "z9": p["z"]["z9"],
             "p_win_with": m["with"]["p_win"], "p_win_without": m["without"]["p_win"],
             "if_out": m["if_out"],
+            # per-category odds of the best lineup with / without him (same draws): why he starts or sits
+            "cats_with": per_cat9(m["with"]["per_cat"]), "cats_without": per_cat9(m["without"]["per_cat"]),
+            "would_bench": [] if j in best["set"] else [C[k]["name"] for k in best["set"] if k not in m["with"]["set"]],
         })
 
     # lineups compared, as paired differences vs the recommended one (same random draws)
@@ -239,7 +247,7 @@ def lineup_payload(R):
         compared.append({"label": label, "starters": len(e["set"]), "p_win": e["p_win"], "exp_cats": e["cats"],
                          "diff": float(d.mean()), "se": float(d.std() / math.sqrt(R["sims"])),
                          "names": [C[j]["name"] for j in e["set"]],
-                         "per_cat": {SIM_TO_CAT[c]: v for c, v in zip(SIM_CATS, e["per_cat"])}})
+                         "per_cat": per_cat9(e["per_cat"])})
 
     names, mine = team_labels(), R["mine"]                # owner labels, not R["names"] (ESPN team names)
     has_game_today = lambda p: target in R["games"].get(p["pro"], {})

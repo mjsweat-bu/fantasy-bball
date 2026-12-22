@@ -18,6 +18,10 @@ export interface LineupPlayer {
   p_win_with: number;
   p_win_without: number;
   if_out: string[];
+  // per-category P(win) of the best lineup with / without him; absent in static files built before this
+  cats_with?: Record<Cat, number>;
+  cats_without?: Record<Cat, number>;
+  would_bench?: string[];      // bench players only: who he'd replace in the recommended lineup
 }
 
 export interface ComparedLineup {

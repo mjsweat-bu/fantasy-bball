@@ -334,3 +334,30 @@ def test_api_rejects_other_hosts(tmp_path):
 def test_team_labels_map_team_ids_to_owner_labels(monkeypatch):
     monkeypatch.setattr(app, "league_teams", lambda: [{"team_id": 4, "team_name": "Ann L."}, {"team_id": 7, "team_name": "Bo K."}])
     assert app.team_labels() == {4: "Ann L.", 7: "Bo K."}
+
+
+def test_lineup_payload_explains_each_player_by_category(monkeypatch):
+    monkeypatch.setattr(app, "team_labels", lambda: {4: "Me", 7: "Them"})
+    L, n = app.lineup, len(app.lineup.LINE)
+    line = np.ones(n)
+    cats = lambda *v: np.array(v, float)
+    # A starts (best = {A}); B is on the bench; best without A starts B; best with B is {B}
+    best = {"set": (0,), "slots": ["PG"], "p_win": 0.6, "cats": 5.0, "my_mean": line,
+            "per_cat": cats(.5, .5, .7, .5, .5, .6, .4, .5, .5)}
+    only_b = {"set": (1,), "slots": ["PG"], "p_win": 0.55, "cats": 4.8, "my_mean": line,
+              "per_cat": cats(.5, .6, .5, .5, .5, .5, .5, .5, .5)}
+    player = lambda name: {"name": name, "pro": 1, "line": line, "elig": ["PG"], "status": "ACTIVE",
+                           "p_play": 1.0, "slot": L.BENCH_SLOT, "z": {"z9": 0.0}}
+    R = {"cands": [player("A"), player("B")], "best": best, "target": 10,
+         "marginal": [{"player": "A", "start": True, "with": best, "without": only_b, "if_out": ["B"]},
+                      {"player": "B", "start": False, "with": only_b, "without": best, "if_out": []}],
+         "games": {1: {10: ("2026-12-22T19:00:00", "BOS", True)}}, "sims_for": lambda s: {"win": np.ones(4)},
+         "compared": {}, "sims": 4, "mine": [], "has_game": lambda pro, sp: True, "live": False,
+         "now": "2026-12-22T12:00:00", "target_date": date(2026, 12, 22), "mp": 9, "team": 4, "opp_id": 7,
+         "sp_dates": {1: date(2026, 12, 21), 7: date(2026, 12, 27)}, "lo": 1, "hi": 7,
+         "tot_opp": np.ones((4, n)), "locked": [], "unknown": [], "locks": {0}, "tossups": set()}
+    a, b = app.lineup_payload(R)["players"]
+    assert a["start"] == "PG" and a["cats_with"]["AST"] == 0.7 and a["cats_without"]["REB"] == 0.6
+    assert a["cats_with"]["3PM"] == 0.6 and a["cats_with"]["TO"] == 0.4     # sim order mapped to names
+    assert a["would_bench"] == [] and b["would_bench"] == ["A"]
+    assert b["cats_with"]["REB"] == 0.6 and b["cats_without"]["AST"] == 0.7
