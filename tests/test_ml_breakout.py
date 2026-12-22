@@ -191,6 +191,29 @@ def test_fit_recovers_the_inputs_scale():
     assert np.abs(bo.chance(X, coef) - bo.chance(X)).mean() < 0.01
 
 
+def test_evaluate_reports_probability_metrics_on_later_seasons_only():
+    pytest.importorskip("sklearn")
+    rng, rows = np.random.default_rng(1), []
+    for s in (2023, 2024, 2025):
+        for w in range(8):
+            X = pd.DataFrame({"l5_z": rng.normal(-3, 3, 150), "td_z": rng.normal(-5, 2, 150), "l5_minutes": rng.normal(20, 6, 150),
+                              "td_minutes": rng.normal(17, 5, 150), "n_td": rng.integers(5, 60, 150)})
+            rows.append(X.assign(season=s, D=pd.Timestamp(f"{s}-01-01") + pd.Timedelta(weeks=w), grew=rng.random(150) < bo.chance(X)))
+    t = pd.concat(rows, ignore_index=True).assign(useful=lambda x: x["grew"])
+    ev = bo.evaluate(t, test_seasons=(2024, 2025), boots=50)
+    m, last5, const = (ev["all_rows"][k] for k in ("model", "last5", "constant"))
+    assert set(ev["predictions"]["season"]) == {2024, 2025} and len(ev["predictions"]) == 2400
+    assert m["auc"] > last5["auc"] > 0.5 and set(const) == {"logloss", "brier"}
+    assert m["logloss"] < const["logloss"] and m["brier"] < const["brier"]
+
+
+def test_probability_metrics_by_hand():
+    pytest.importorskip("sklearn")
+    m = bo.probability_metrics([True, False], [0.8, 0.4])
+    assert m["brier"] == pytest.approx((0.04 + 0.16) / 2) and m["auc"] == 1
+    assert m["logloss"] == pytest.approx(-(np.log(0.8) + np.log(0.6)) / 2)
+
+
 def test_refresh_never_fails_on_breakouts(monkeypatch, capsys):
     pytest.importorskip("nba_api")
     from fbb import refresh

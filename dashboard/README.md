@@ -149,8 +149,8 @@ The page does trade_eval's arithmetic in the browser on `/api/trade-values` (one
   averaged over each player's upcoming games. Shape ignores size, so a cheaper player can match a star; "Cheaper only"
   keeps matches 25+ places lower by projected value. Matches need 0.75 or better, 15+ projected minutes and a top-220
   value; under that the page says "no close match". "Try this trade" puts the match in "You get". Tested on
-  box-score averages of 2024-25 and 2025-26 (no projections, no cutoff): the 5 nearest players to each top-50 star at
-  mid-season matched his second-half shape at 0.55-0.62, players at the same position at 0.13-0.15.
+  box-score averages of 2023-24 to 2025-26 (no projections, no cutoff): the 5 nearest players to each top-50 star at
+  mid-season matched his second-half shape at 0.53-0.63, all cheaper players at about -0.1.
 - **Check.** For Boozer + J. Brown for T. Young + Harden + D. Brooks, the page's 1/3/5-year totals (both discounts,
   9-cat and build) equal `python analysis/trade_eval.py ... --targets PTS AST STL FG3M FT` to every printed decimal.
 - The Team fit pool (`/api/zscores`) counts DNP rows as games and the Trade values don't, so a player's season z can
@@ -222,7 +222,7 @@ sql/analysis/dashboard_schedule.sql, dashboard_form.sql, dashboard_player_season
   model_health_projections.sql, model_health_actuals.sql, model_health_weeks.sql   the database queries
 analysis/trade_values.py   the Trade page's per-player values (trade_eval.Model) and its rest-of-season simulation
 analysis/similar_players.py   the Trade page's lookalikes by category shape, from the served projections
-analysis/similar_health.py   Model health's weekly check that those lookalikes stay alike
+analysis/similar_health.py   Model health's weekly check that those lookalikes stay alike (--log: past-season checks to MLflow, fbb-similar)
 analysis/league_state.py   the League page: managers across seasons, the playoff bracket, all-play, streaks, head-to-head, records
 analysis/model_health.py   the Model health page: served projections vs box scores per fantasy week, model vs v0, the retrain flag
 ```
