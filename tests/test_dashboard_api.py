@@ -105,6 +105,20 @@ def test_trade_players_sql_has_params():
     assert "'ratings' -> '0' ->> 'totalRating'" in sql and "season_type = 'Regular Season'" in sql
 
 
+def test_trade_values_carry_similar_players_or_the_reason(monkeypatch):
+    import similar_players
+    import trade_values
+    monkeypatch.setattr(app, "check_team", lambda team, teams=None: team)
+    monkeypatch.setattr(app, "trade_model", lambda: None)
+    monkeypatch.setattr(trade_values, "build", lambda season, m: {"players": []})
+    monkeypatch.setattr(similar_players, "build", lambda proj, note=None: {"proj": proj, "note": note})
+    for proj, fallback in (("P", None), (None, "stale")):
+        monkeypatch.setattr(app, "projections", lambda kind: (proj, {"fallback": fallback}))
+        app._cache.clear()
+        assert app.get_trade_values(team=4) == {"players": [], "similar": {"proj": proj, "note": fallback}}
+    app._cache.clear()
+
+
 def test_trade_names_and_sim_request_validation():
     import pandas as pd
     rosters = pd.DataFrame({"team_id": [4, 4, 1], "player_id": [11, 12, 21], "player_name": ["A", "B", "C"]})

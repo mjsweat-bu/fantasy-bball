@@ -6,23 +6,19 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { Cat, Team, TradePlayer, TradeSimResponse, TradeSimTeam, TradeValuesResponse } from "../types";
 import { CATS } from "../types";
 import { ApiError, postJSON, type TradeState } from "../api";
-import { STATUS_SHORT, pct } from "../format";
+import { pct } from "../format";
 import { toggleCat } from "../zfit";
 import {
   acceptance, bestFreeAgents, byLineupValue, fitVec, lineupValue, replacementFor, rosterMoves, sumRating, sumVec, varByYear, varTotal,
 } from "../trade";
 import { Headshot } from "./Headshot";
+import { SimilarPlayers } from "./SimilarPlayers";
+import { StatusPill } from "./StatusPill";
 
 const signed = (v: number, d = 2) => `${v >= 0 ? "+" : "−"}${Math.abs(v).toFixed(d)}`;
 const tone = (v: number, eps = 0.005) => (v > eps ? "delta-up" : v < -eps ? "delta-down" : "");
 const HORIZONS = [1, 3, 5] as const;
 const SIMS = 300;
-
-function StatusPill({ s }: { s: string | null }) {
-  const short = s ? STATUS_SHORT[s] ?? s : "";
-  if (!short) return null;
-  return <span className={`pill ${s === "OUT" || s === "INJURY_RESERVE" || s === "SUSPENSION" ? "pill-critical" : "pill-warning"}`}>{short}</span>;
-}
 
 interface Ctx {
   cats: Cat[];
@@ -256,6 +252,13 @@ export function Trade({ tv, team, teams, cats, onCats, trade, onTrade, live }: P
       .finally(() => { clearInterval(timer); if (ctl.current === c) setSimBusy(false); });
   };
 
+  // "Try this trade" on a lookalike: he takes the place of the player he resembles if that one is in the trade
+  const tryPlayer = (subject: TradePlayer, p: TradePlayer) => {
+    const kept = p.fantasy_team_id === partner ? trade.get.filter((i) => i !== subject.espn_player_id && i !== p.espn_player_id) : [];
+    set({ partner: p.fantasy_team_id, get: [...kept, p.espn_player_id] });
+    document.getElementById("trade-h")?.scrollIntoView({ behavior: "smooth", block: "start" });
+  };
+
   const others = teams.filter((t) => t.team_id !== team);
   const giveSet = new Set(give.map((p) => p.espn_player_id));
   const getSet = new Set(get.map((p) => p.espn_player_id));
@@ -359,6 +362,9 @@ export function Trade({ tv, team, teams, cats, onCats, trade, onTrade, live }: P
           <p className="muted small">{partnerName} would be over {limit} roster spots, so they'd have to drop {partnerOver > 1 ? `${partnerOver} players` : "someone"} (the simulation drops their lowest lineup value).</p>
         )}
       </section>
+
+      <SimilarPlayers key={team} tv={tv} team={team} names={names} onTry={tryPlayer}
+        start={get[0]?.espn_player_id ?? give[0]?.espn_player_id ?? null} />
 
       {!ready && partner != null && (
         <section className="card span-2 muted">Add at least one player on each side to see the verdict.</section>
