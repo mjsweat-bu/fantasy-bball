@@ -96,6 +96,7 @@ on all 11 stats and minutes. Details: [docs/data_contracts.md](docs/data_contrac
 | `ref.player_xwalk` | NBA player id ↔ ESPN player id, with `match_method` (manual / name / name_team) |
 | `ref.player_xwalk_manual` | your hand fixes, kept across rebuilds |
 | `ml.player_projections` | **NBA player × game date × model version** (`'3'`, ... = the fbb-projection version that was `@champion`; `'v0'` = the v0 bar on the same rows): P(plays), line given he plays, minutes quantiles, `asof_date`, `scored_at`. Written by `python -m fbb.ml.score` (not rebuilt); each run replaces the rows dated from its as-of day on |
+| `ml.breakout_alerts` | **Day × free agent scored**: chance his role grows over the next 28 days, rank (null: can't play), the five inputs, injury tag, teammates out. Written by `python -m fbb.ml.breakout` (not rebuilt); a run replaces its own day only |
 | `core.xwalk_unmatched` | NBA players with no ESPN match, most minutes first |
 
 To fix an unmatched player: `INSERT INTO ref.player_xwalk_manual VALUES (<nba id>, <espn id>, 'note');`
@@ -448,6 +449,27 @@ Both refuse to run unless the checkout is clean (no tracked change anywhere, no 
 `tests/`, `sql/` or `analysis/`), the model version was logged from the current commit (its
 `git_sha` tag equals HEAD, from a clean tree) on the current feature version (v7), and no finished run of that version exists yet; a crashed run can be
 rerun. Tests: `tests/test_ml_backtest.py`, `tests/test_ml_pyfunc.py`.
+
+#### Breakout alerts: `python -m fbb.ml.breakout`
+
+Which free agents are about to get a bigger role? A breakout = over the next 28 days, 8+ games, minutes up 4+ on the
+season average, and per-game 9-category value at or above last season's 130th player. A logistic regression on five
+inputs (value and minutes over the last five games and the season, games played) scores every player on no roster with
+5+ games and one in the last week. Trained on 15,765 free agent × Monday rows from 2021-22 to 2025-26; tested on the
+last three seasons, each by a model fit on earlier ones only:
+
+| Top 10 each Monday, ranked by | Broke out | 2023-24 | 2024-25 | 2025-26 |
+|---|---|---|---|---|
+| the model | 15.6% | 15.0% | 15.0% | 16.9% |
+| value over the last 5 games | 12.9% | 10.6% | 10.0% | 18.1% |
+| season value | 7.3% | 8.1% | 6.2% | 7.5% |
+| random free agent | 3.7% | | | |
+
+The model's lead over last-5 value is 2.7 points (95% interval 0.6 to 5.2) but not in every season, and 30% of its picks were worth a roster
+spot with or without more minutes. The ranking was picked from about seven, so the dashboard grades the live lists too
+(Model health). `fbb.refresh` scores the day's list into `ml.breakout_alerts` (a failure only warns); `--dry-run` prints
+it (nothing is scored in the season's first 21 or last 28 days), `--grade` prints the track record, `--fit` refits and logs to MLflow (`fbb-breakout`). Display only: no lineup or
+waiver tool reads it.
 
 #### Serving the champion: `python -m fbb.ml.score`
 

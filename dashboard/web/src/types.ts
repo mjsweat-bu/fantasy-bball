@@ -418,6 +418,7 @@ export interface HealthWindow {
   metrics: { model: HealthMetrics; v0: HealthMetrics | null; diff: HealthMetrics | null };
 }
 export interface ModelHealthResponse {
+  similar?: SimilarHealth;             // absent in a model_health.json from before it existed
   as_of: string;
   first_date: string | null;
   last_date: string | null;
@@ -428,5 +429,56 @@ export interface ModelHealthResponse {
   reference: Record<string, number> | null;
   reference_note: string;
   source: string | null;
+  note: string | null;
+}
+
+/** /api/breakouts: free agents whose role may grow over the next `horizon` days (src/fbb/ml/breakout.py). */
+export interface BreakoutPlayer {
+  espn_player_id: number;
+  nba_player_id: number;
+  player_name: string;
+  team: string;
+  positions: string | null;            // "PG,SG"
+  injury_status: string | null;
+  chance: number;
+  td_minutes: number;
+  l5_minutes: number;
+  td_z: number;                        // per-game 9-category value, on last season's scale
+  l5_z: number;
+  n_td: number;
+  teammates_out: string | null;
+}
+
+/** One finished list a week: how many of its top players broke out. */
+export interface BreakoutList { date: string; n: number; grew: number; useful: number; expected: number; last5_grew: number; all_n: number; all_grew: number; names: string[] }
+
+export interface BreakoutResponse {
+  as_of: string | null;
+  horizon: number;
+  top: number;
+  tested: { grew: number; useful: number; last5: number; random: number };
+  players: BreakoutPlayer[];
+  track_note: string | null;           // why the past lists couldn't be graded
+  track: {
+    lists: BreakoutList[];
+    total: Omit<BreakoutList, "date" | "names"> | null;
+    open?: { date: string; n: number; played: number; on_pace: number; ready: string }[];  // lists not graded yet
+    flag?: boolean;                    // under half the expected breakouts, after flag_lists lists
+    flag_lists?: number;
+    next_grade: string | null;
+  } | null;
+  /** Projected z by category: every projected player (replacement level) and each listed one. */
+  fit?: { pool_size: number; pool: number[][]; players: Record<string, number[]> } | null;
+  note: string | null;
+}
+
+/** /api/model-health `similar`: weekly check that Similar players' lookalikes stay alike (analysis/similar_health.py). */
+export interface SimilarHealth {
+  windows: { date: string; stars: number; alike: number; position: number; source: string }[];
+  flag: boolean;
+  flag_below: number;
+  tested: { alike: number; position: number; low: number };
+  horizon: number;
+  next: string | null;
   note: string | null;
 }

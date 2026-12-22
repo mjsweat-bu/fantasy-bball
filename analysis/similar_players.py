@@ -65,6 +65,16 @@ def payload(rows, version=None, min_match=MIN_MATCH, max_rank=MAX_RANK):
     return {"version": version, "note": None, "min_match": min_match, "players": players}
 
 
+def fit_vectors(proj, ids):
+    """For Breakout watch's Fit column: {pool: z vectors of every projected player (for replacement level, players
+    ranked 157-180), players: {espn id: z vector}} in dashboard category order; None without projections."""
+    if proj is None:
+        return None
+    Z = profiles(pd.DataFrame(proj.rows), min_minutes=0)
+    z = {int(i): zvec(r, 2) for i, r in Z.iterrows()}
+    return {"pool_size": te.POOL, "pool": list(z.values()), "players": {str(i): z[i] for i in ids if i in z}}
+
+
 def build(proj, note=None):
     """payload() for loaded projections; no players and the reason in `note` when there are none to read."""
     if proj is None:

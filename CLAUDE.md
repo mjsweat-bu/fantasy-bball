@@ -22,6 +22,7 @@ Public repo that doubles as a portfolio: keep secrets, connection strings and pr
   (Trade page payload), `similar_players.py` (its lookalikes), `league_state.py` (League page payload).
 - `dashboard/`: endpoint map in the docstring at the top of `api/app.py`; panels and hosting in
   `dashboard/README.md`; one component per panel in `web/src/components/`.
+  Tabs are `TABS` in `App.tsx`: Model health always stays last, and every model on the site gets a check there.
 - `src/fbb/ml/`: the learned projection models (features, v0 baseline, models, evaluate, MLflow
   tracking); method in the README's "Experiment tracking"; the fbb-modeler agent works there.
 - `sql/build/` rebuilds tables, `sql/analysis/` holds read-only queries, `notebooks/` one-off studies.
@@ -39,7 +40,7 @@ Public repo that doubles as a portfolio: keep secrets, connection strings and pr
 - Pipeline: `raw.*` (JSON from ESPN / stats.nba.com, filled by `src/fbb/ingest*.py`, never rebuilt)
   → `sql/build/NN_*.sql` rebuild `core.*` and `ref.*` on every `python -m fbb.refresh`
   → `python -m fbb.ml.score` writes `ml.player_projections` (scored, not rebuilt; `11_ml_projections.sql`
-  only creates the table) → `src/fbb/validate.py` checks run at the end. Ad-hoc queries live in `sql/analysis/`.
+  only creates the table), then `python -m fbb.ml.breakout` adds the day's `ml.breakout_alerts` → `src/fbb/validate.py` checks run at the end. Ad-hoc queries live in `sql/analysis/`.
 - Table grains: README "Tables". Raw JSON paths and join keys: `docs/data_contracts.md`.
 
 ## League rules (2027 season)

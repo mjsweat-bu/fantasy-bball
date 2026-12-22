@@ -1,6 +1,7 @@
 """dashboard/api/app.py helpers (offline). Skipped where FastAPI isn't installed (slim cloud install)."""
 import importlib.util
 import math
+import re
 import sys
 from datetime import date
 from pathlib import Path
@@ -293,15 +294,41 @@ def test_lineup_and_waivers_pass_projections_and_report_source(monkeypatch):
 def test_model_health_endpoint_checks_team_and_caches(monkeypatch):
     sys.path.insert(0, str(ROOT / "analysis"))
     import model_health
+    import similar_health
     monkeypatch.setattr(app, "league_teams", lambda: [{"team_id": 4}])
+    monkeypatch.setattr(similar_health, "payload", lambda season: {"windows": []})
     calls = []
     monkeypatch.setattr(model_health, "payload", lambda season: calls.append(season) or {"windows": [], "note": "x"})
     app._cache.clear()
-    assert app.get_model_health(team=4) == {"windows": [], "note": "x"}
-    assert app.get_model_health(team=4) == {"windows": [], "note": "x"} and calls == [app.SEASON]
+    want = {"windows": [], "note": "x", "similar": {"windows": []}}
+    assert app.get_model_health(team=4) == want
+    assert app.get_model_health(team=4) == want and calls == [app.SEASON]
     with pytest.raises(app.HTTPException):
         app.get_model_health(team=99)
     app._cache.clear()
+
+
+def test_breakouts_endpoint_adds_the_fit_of_the_listed_players(monkeypatch):
+    import similar_players
+    from fbb.ml import breakout
+    monkeypatch.setattr(app, "league_teams", lambda: [{"team_id": 4}])
+    monkeypatch.setattr(app, "projections", lambda kind: ("P", {}))
+    monkeypatch.setattr(similar_players, "fit_vectors", lambda proj, ids: {"proj": proj, "ids": ids})
+    for players, fit in (([{"espn_player_id": 7}], {"proj": "P", "ids": [7]}), ([], None)):
+        monkeypatch.setattr(breakout, "payload", lambda season: {"players": players})
+        app._cache.clear()
+        assert app.get_breakouts(team=4) == {"players": players, "fit": fit}
+    monkeypatch.setattr(breakout, "payload", lambda season: {"players": [{"espn_player_id": 7}]})
+    monkeypatch.setattr(similar_players, "fit_vectors", lambda proj, ids: 1 / 0)          # the list still shows
+    app._cache.clear()
+    assert app.get_breakouts(team=4) == {"players": [{"espn_player_id": 7}], "fit": None}
+    app._cache.clear()
+
+
+def test_model_health_is_the_last_tab():
+    src = (ROOT / "dashboard" / "web" / "src" / "App.tsx").read_text()
+    tabs = re.findall(r'\["(\w+)", "[^"]+"\]', src[src.index("const TABS"):src.index("];", src.index("const TABS"))])
+    assert "breakouts" in tabs and tabs[-1] == "model"
 
 
 def test_static_export_writes_model_health_error_instead_of_failing():

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  ApiError, formUrl, getJSON, leagueUrl, lineupUrl, modelHealthUrl, playerMapUrl, postApi, scheduleUrl, setTeamInUrl, setTradeInUrl, setViewInUrl, teamFromUrl,
+  ApiError, breakoutsUrl, formUrl, getJSON, leagueUrl, lineupUrl, modelHealthUrl, playerMapUrl, postApi, scheduleUrl, setTeamInUrl, setTradeInUrl, setViewInUrl, teamFromUrl,
   tradeFromUrl, tradeValuesUrl, viewFromUrl, waiversUrl, type TradeState, type View,
 } from "./api";
 import { Login } from "./components/Login";
@@ -11,7 +11,7 @@ import { STATIC } from "./staticData";
 interface StaticMeta { generated_at: string; sims: number; days: string[]; weeks: number[]; refresh?: string | null }
 const fmtUpdated = (iso: string) =>
   new Date(iso).toLocaleString(undefined, { weekday: "short", month: "numeric", day: "numeric", hour: "numeric", minute: "2-digit" });
-import type { Day, FormRow, LeagueResponse, LineupResponse, ModelHealthResponse, PlayerMapResponse, ScheduleRow, TeamsResponse, TradeValuesResponse, WaiverResponse } from "./types";
+import type { BreakoutResponse, Day, FormRow, LeagueResponse, LineupResponse, ModelHealthResponse, PlayerMapResponse, ScheduleRow, TeamsResponse, TradeValuesResponse, WaiverResponse } from "./types";
 import { dayLabel, monthDay, weekday } from "./format";
 import { LineupCard } from "./components/LineupCard";
 import { CategoryOdds } from "./components/CategoryOdds";
@@ -26,6 +26,8 @@ import { PlayerMap } from "./components/PlayerMap";
 import { Trade } from "./components/Trade";
 import { League } from "./components/League";
 import { ModelHealth } from "./components/ModelHealth";
+import { BreakoutTrack, HealthSummary, SimilarTrack } from "./components/NewModelHealth";
+import { Breakouts } from "./components/Breakouts";
 import { MY_BUILD, replacement, type ZScores } from "./zfit";
 import { CATS, type Cat } from "./types";
 
@@ -71,8 +73,14 @@ function daysFrom(rows: ScheduleRow[]): Day[] {
   return [...m.values()].sort((a, b) => a.date.localeCompare(b.date));
 }
 
+// The pages, in tab order. Model health always stays last: add new tabs before it.
+const TABS: [View, string][] = [
+  ["start", "Start/sit"], ["map", "Player map"], ["trade", "Trade"], ["league", "League"], ["breakouts", "Breakouts"],
+  ["model", "Model health"],
+];
+
 export default function App() {
-  // which page: start/sit (default), the player map (?view=map), trade (?view=trade) or the league (?view=league)
+  // which page: start/sit (default) or ?view= one of TABS
   const [view, setView] = useState<View>(viewFromUrl);
   useEffect(() => setViewInUrl(view), [view]);
   const [mapData, setMapData] = useState<PlayerMapResponse | null>(null);
@@ -109,6 +117,10 @@ export default function App() {
   const [waivers, setWaivers] = useState<Record<string, WaiverResponse>>({});
   const [wLoading, setWLoading] = useState(false);
   const [wError, setWError] = useState<string | null>(null);
+
+  // breakout alerts: league-wide; the list on its own tab, its track record on Model health
+  const [breakouts, setBreakouts] = useState<BreakoutResponse | null>(null);
+  const [breakoutError, setBreakoutError] = useState<string | null>(null);
 
   // team fit: the z-score model (loaded once) and the categories this team builds for
   const [zscores, setZscores] = useState<ZScores | null>(null);
@@ -261,6 +273,11 @@ export default function App() {
     if (view === "model" && !healthData && !healthError) loadHealth();
   }, [view, healthData, healthError, loadHealth]);
 
+  useEffect(() => {
+    if ((view !== "breakouts" && view !== "model") || team == null || breakouts || breakoutError) return;
+    getJSON<BreakoutResponse>(breakoutsUrl(team)).then(setBreakouts).catch((e) => setBreakoutError(errText(e)));
+  }, [view, team, breakouts, breakoutError]);
+
   // keyed by the what-ifs too: pickups found before a new what-if was applied don't show as current
   const wKey = `${team}:${week}:${JSON.stringify(applied)}`;
   const loadWaivers = () => {
@@ -277,6 +294,8 @@ export default function App() {
   const refresh = async () => {
     await postApi("/api/refresh-cache").catch(() => undefined);
     setWaivers({});
+    setBreakouts(null);
+    setBreakoutError(null);
     loadBase();
     setMapData(null);
     setMapError(null);
@@ -305,7 +324,7 @@ export default function App() {
   return (
     <div className="page">
       <nav className="tabs" aria-label="Pages">
-        {([["start", "Start/sit"], ["map", "Player map"], ["trade", "Trade"], ["league", "League"], ["model", "Model health"]] as const).map(([k, label]) => (
+        {TABS.map(([k, label]) => (
           <button key={k} className={k === view ? "on" : ""} aria-current={k === view ? "page" : undefined} onClick={() => setView(k)}>
             {label}
           </button>
@@ -313,7 +332,7 @@ export default function App() {
       </nav>
       <header className="top">
         <div>
-          <h1>{view === "map" ? "Player map" : view === "trade" ? "Trade" : view === "league" ? "League" : view === "model" ? "Model health" : "Start / Sit"}</h1>
+          <h1>{TABS.find(([k]) => k === view)![1]}</h1>
           {teams && team != null && (
             <label className="team-pick">
               <span className="muted small">Team</span>
@@ -333,8 +352,10 @@ export default function App() {
               "What a trade does to your categories, your dynasty value, and whether they'd take it"
             ) : view === "league" ? (
               "State of the league: this week's matchups, standings and luck, all-time records, head-to-head"
+            ) : view === "breakouts" ? (
+              "Free agents whose role may grow over the next 4 weeks, and how they'd fit your build"
             ) : view === "model" ? (
-              "Is the live projection model still beating the v0 baseline? Week by week on finished games"
+              "Is each model still doing its job? Checked against finished games"
             ) : m ? (
               <>
                 {m.me} vs <strong>{m.opp}</strong> · week {m.period}, {dayLabel(m.first_day)} – {dayLabel(m.last_day)}
@@ -432,8 +453,26 @@ export default function App() {
         </main>
       )}
 
+      {view === "breakouts" && (
+        <main className="grid">
+          {breakoutError && (
+            <section className="card span-2 error">
+              Couldn't load the breakout alerts: {breakoutError} <button type="button" onClick={() => setBreakoutError(null)}>Try again</button>
+            </section>
+          )}
+          {!breakoutError && !breakouts && (
+            <section className="card span-2 loading" aria-live="polite">
+              <div className="spinner" aria-hidden />
+              <strong>Loading the breakout alerts…</strong>
+            </section>
+          )}
+          {breakouts && <Breakouts data={breakouts} cats={cats} onCats={pickCats} />}
+        </main>
+      )}
+
       {view === "model" && (
         <main className="grid">
+          <HealthSummary health={healthData} healthError={healthError} breakouts={breakouts} breakoutError={breakoutError} />
           {healthError && (
             <section className="card span-2 error">
               Couldn't load model health: {healthError} <button type="button" onClick={loadHealth}>Try again</button>
@@ -445,7 +484,15 @@ export default function App() {
               <strong>Scoring the served projections…</strong>
             </section>
           )}
-          {healthData && <ModelHealth data={healthData} />}
+          {healthData && (
+            <>
+              <h2 className="span-2 mh-group">Projections</h2>
+              <ModelHealth data={healthData} />
+              <h2 className="span-2 mh-group">Breakouts and similar players</h2>
+            </>
+          )}
+          <BreakoutTrack data={breakouts} error={breakoutError} />
+          {healthData && <SimilarTrack data={healthData.similar} />}
         </main>
       )}
 

@@ -76,6 +76,14 @@ def test_payload_with_nobody_to_compare_has_no_nearest():
     assert all(v["nearest"] is None and v["like"] == [] for v in p["players"].values())
 
 
+def test_fit_vectors_cover_low_minute_players_and_skip_unknown_ones():
+    df = league()
+    df.loc[df.espn_player_id == 100, "minutes"] = 8
+    f = sp.fit_vectors(SimpleNamespace(rows=df), [100, 101, 999])
+    assert set(f["players"]) == {"100", "101"} and len(f["pool"]) == 60 and len(f["players"]["100"]) == 9
+    assert f["players"]["101"] in f["pool"] and sp.fit_vectors(None, [100]) is None
+
+
 def test_build_without_projections_gives_the_reason():
     out = sp.build(None, "ml.player_projections is stale")
     assert out["players"] == {} and out["note"] == "ml.player_projections is stale" and out["min_match"] == sp.MIN_MATCH
