@@ -13,7 +13,7 @@ Work from the repo root. If your working directory is the parent `Projects` fold
 `git status`, `git log --oneline main..HEAD`, `git diff main...HEAD`, plus uncommitted changes (`git diff`, `git diff --cached`). If the work sits on `main` itself, flag it, because `main` is protected and changes go through a PR.
 
 ## 2. Check each change
-- **Secrets / privacy (blocker).** Look for `DATABASE_URL` or any `postgresql://`/`neon.tech` string, `ESPN_S2`/`SWID` values, the league id, passwords, staged `.env`/`.api.env`, notebook outputs that show credentials, and private plans that belong in `CLAUDE.local.md`. Grep the diff, not just the filenames.
+- **Secrets / privacy (blocker).** Look for `DATABASE_URL` or any `postgresql://`/`neon.tech` string, `ESPN_S2`/`SWID` values, the league id, passwords, staged `.env`/`.api.env`, notebook outputs that show credentials, and private plans that belong in `.claude/harness/` (git-excluded). Grep the diff, not just the filenames.
 - **Query gotchas.**
   - FG%/FT% must be summed makes over attempts, never an average of percentages.
   - `player_name`, not `full_name`.
