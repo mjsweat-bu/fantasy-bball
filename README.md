@@ -465,10 +465,19 @@ last three seasons, each by a model fit on earlier ones only:
 | season value | 7.3% | 8.1% | 6.2% | 7.5% |
 | random free agent | 3.7% | | | |
 
+Over every free agent in those three seasons, not only the top 10 (log loss and Brier: lower is better):
+
+| | AUC | Log loss | Brier |
+|---|---|---|---|
+| the model | 0.759 | 0.1427 | 0.0344 |
+| a model on last-5 value alone | 0.731 | 0.1480 | 0.0351 |
+| the average breakout rate for everyone | – | 0.1598 | 0.0360 |
+
 The model's lead over last-5 value is 2.7 points (95% interval 0.6 to 5.2) but not in every season, and 30% of its picks were worth a roster
 spot with or without more minutes. The ranking was picked from about seven, so the dashboard grades the live lists too
 (Model health). `fbb.refresh` scores the day's list into `ml.breakout_alerts` (a failure only warns); `--dry-run` prints
-it (nothing is scored in the season's first 21 or last 28 days), `--grade` prints the track record, `--fit` refits and logs to MLflow (`fbb-breakout`). Display only: no lineup or
+it (nothing is scored in the season's first 21 or last 28 days), `--grade` prints the track record, `--fit` refits and logs the metrics,
+model, training rows and test predictions to MLflow (`fbb-breakout`). Display only: no lineup or
 waiver tool reads it.
 
 #### Serving the champion: `python -m fbb.ml.score`

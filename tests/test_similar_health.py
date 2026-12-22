@@ -74,6 +74,12 @@ def test_picks_never_read_games_from_the_day_on():
     assert source == "projections" and known.game_date.min() == D - pd.Timedelta(days=7) and known.game_date.max() < D
 
 
+def test_split_test_finds_lasting_shapes():
+    r = sh.split_test(season(days=100, n=220), 2027)
+    assert r["players"] >= 200 and r["same_player_top5"] >= r["same_player_first"] > 5 * r["same_player_guess"]
+    assert r["second_half_alike"] > r["second_half_any_cheaper"] + 0.3
+
+
 def test_payload_reports_a_missing_database():
     pytest.importorskip("fbb.ml.breakout")
 

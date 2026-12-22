@@ -5,10 +5,11 @@ served projections (ml.player_projections, per game he plays, averaged over his 
 than season averages. Two players are compared by the shape of the profile, not its height: the correlation of the
 two z vectors, 1 = the same strengths and weaknesses. A cheaper player can therefore match a star.
 
-How far to trust it (tested on box-score averages of seasons 2025 and 2026, not on projections): from half of a player's games the shape picks
-the same player out of the other half first try 41-42% of the time (guessing: 0.3%), and lookalikes chosen at
-mid-season (the 5 nearest among players ranked 51-200, for each top-50 star) still matched the star's second-half
-shape at 0.55-0.62 (players at the same position: 0.13-0.15).
+How far to trust it (analysis/similar_health.py, on box-score averages of seasons 2024-2026, not on projections): from
+half of a player's games the shape picks the same player out of the other half first try 39-44% of the time (guessing:
+0.3%), and lookalikes chosen at mid-season (the 5 nearest among players ranked 51-200, for each top-50 star) still
+matched the star's second-half shape at 0.53-0.63 (all of those cheaper players: about -0.1). Checked weekly over the
+next 28 days, lookalikes averaged 0.57 and cheaper players at the star's position 0.15.
 Under MIN_MATCH there is no real lookalike, and the page says so.
 
 Reads nothing itself: build() takes fbb.ml.projections.Projections (or None, when the table is missing or stale).

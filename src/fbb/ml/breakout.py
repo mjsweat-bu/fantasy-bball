@@ -316,21 +316,49 @@ def load_snapshots(seasons, read=None) -> pd.DataFrame:
                      ignore_index=True)
 
 
-def fit(t: pd.DataFrame) -> dict:
-    """{const, one per input} on the inputs' own scale: L2 logistic (C = 1) on standardized inputs."""
+def fit_model(t: pd.DataFrame, inputs_=INPUTS):
+    """The sklearn pipeline: L2 logistic (C = 1) on standardized inputs."""
     from sklearn.linear_model import LogisticRegression
+    from sklearn.pipeline import make_pipeline
+    from sklearn.preprocessing import StandardScaler
 
-    mu, sd = t[INPUTS].mean(), t[INPUTS].std(ddof=0)
-    m = LogisticRegression(C=1.0, max_iter=500).fit(((t[INPUTS] - mu) / sd).to_numpy(), t["grew"].astype(int))
-    b = pd.Series(m.coef_[0], INPUTS) / sd
-    return {"const": float(m.intercept_[0] - (b * mu).sum()), **{k: float(v) for k, v in b.items()}}
+    return make_pipeline(StandardScaler(), LogisticRegression(C=1.0, max_iter=500)).fit(
+        t[list(inputs_)].astype(float), t["grew"].astype(int))
+
+
+def coefficients(m) -> dict:
+    """{const, one per input} on the inputs' own scale, from fit_model()'s pipeline (what chance() reads)."""
+    sc, lr = m[0], m[-1]
+    b = lr.coef_[0] / sc.scale_
+    return {"const": float(lr.intercept_[0] - (b * sc.mean_).sum()),
+            **{k: float(v) for k, v in zip(sc.feature_names_in_, b)}}
+
+
+def fit(t: pd.DataFrame) -> dict:
+    return coefficients(fit_model(t))
+
+
+def probability_metrics(y, p) -> dict:
+    """How good the chances are on every row, not only the top of the list. AUC and average precision read the order
+    alone; log loss and Brier score also need the chances to be right (lower is better)."""
+    from sklearn.metrics import average_precision_score, brier_score_loss, log_loss, roc_auc_score
+
+    y = np.asarray(y).astype(int)
+    return {"logloss": float(log_loss(y, p, labels=[0, 1])), "brier": float(brier_score_loss(y, p)),
+            "auc": float(roc_auc_score(y, p)), "avg_precision": float(average_precision_score(y, p))}
 
 
 def evaluate(t: pd.DataFrame, test_seasons=TEST_SEASONS, boots: int = 4000, block: int = 4) -> dict:
     """Each test season scored by a model fit on earlier seasons only. Share of each Monday's top TOP that came true, by
     ranking, and the model minus last-5 value with a 95% interval from blocks of 4 Mondays within a season (their 28
-    days overlap)."""
-    p = pd.concat([t[t["season"] == s].assign(p=lambda x: chance(x, fit(t[t["season"] < s]))) for s in test_seasons])
+    days overlap). all_rows: probability_metrics() over every test row for the model, a one-input model on last-5 value
+    and a constant (the earlier seasons' breakout rate). predictions: the test rows with each one's chance."""
+    p = []
+    for s in test_seasons:
+        past, x = t[t["season"] < s], t[t["season"] == s]
+        p.append(x.assign(p=chance(x, fit(past)), p_last5=fit_model(past, ["l5_z"]).predict_proba(x[["l5_z"]].astype(float))[:, 1],
+                          p_constant=past["grew"].mean()))
+    p = pd.concat(p)
     wk = {}
     for name, col in (("model", "p"), ("last5", "l5_z"), ("season", "td_z")):
         top = p.sort_values(col, ascending=False).groupby("D").head(TOP)
@@ -345,7 +373,11 @@ def evaluate(t: pd.DataFrame, test_seasons=TEST_SEASONS, boots: int = 4000, bloc
         draws.append(np.concatenate([d[starts + k] for k in range(block)], axis=1)[:, :len(d)])
     bs = np.concatenate(draws, axis=1).mean(1)
     bins = pd.cut(p["p"], [0, .02, .05, .1, .15, 1])
-    return {"mondays": len(diff), "random": float(p["grew"].mean()), **{k: float(v.mean()) for k, v in wk.items()},
+    all_rows = {k: probability_metrics(p["grew"], p[c]) for k, c in (("model", "p"), ("last5", "p_last5"), ("constant", "p_constant"))}
+    for m in ("auc", "avg_precision"):                # a constant puts nobody in order
+        del all_rows["constant"][m]
+    return {"predictions": p, "all_rows": all_rows,
+            "mondays": len(diff), "random": float(p["grew"].mean()), **{k: float(v.mean()) for k, v in wk.items()},
             "useful": useful, "diff": float(diff.mean()), "diff_lo": float(np.quantile(bs, .025)),
             "diff_hi": float(np.quantile(bs, .975)),
             "by_season": {k: {int(s): round(float(x), 3) for s, x in v.groupby(p.groupby("D")["season"].first()).mean().items()}
@@ -356,12 +388,18 @@ def evaluate(t: pd.DataFrame, test_seasons=TEST_SEASONS, boots: int = 4000, bloc
 def run_fit(log: bool = True) -> dict:
     seasons = range(FIRST_SEASON, config.current_season())
     t = load_snapshots(seasons)
-    ev, coef = evaluate(t), fit(t)
+    ev, model = evaluate(t), fit_model(t)
+    coef = coefficients(model)
+    if not np.allclose(chance(t, coef), model.predict_proba(t[INPUTS].astype(float))[:, 1], atol=1e-9):
+        raise RuntimeError("the coefficients don't reproduce the fitted model")
     print(f"{len(t):,} free agent x Monday rows, {t['grew'].mean():.1%} broke out")
-    print(json.dumps({k: v for k, v in ev.items() if k != "calibration"}, indent=1))
+    print(json.dumps({k: v for k, v in ev.items() if k not in ("calibration", "predictions")}, indent=1))
     print(ev["calibration"].round(3).to_string())
     print("COEF =", json.dumps({k: float(f"{v:.5g}") for k, v in coef.items()}))
     if log:
+        import tempfile
+        from pathlib import Path
+
         import mlflow
 
         from fbb.ml import tracking
@@ -371,10 +409,17 @@ def run_fit(log: bool = True) -> dict:
                                "line_rank": LINE_RANK, "min_played": MIN_PLAYED, "active_days": ACTIVE_DAYS, "top": TOP,
                                "seasons": f"{seasons[0]}-{seasons[-1]}", "test_seasons": ",".join(map(str, TEST_SEASONS)),
                                "n_rows": len(t), "inputs": ",".join(INPUTS), "model_version": MODEL_VERSION})
-            mlflow.log_metrics({k: v for k, v in ev.items() if isinstance(v, (int, float))} | {"base_rate": float(t["grew"].mean())})
+            mlflow.log_metrics({k: v for k, v in ev.items() if isinstance(v, (int, float))} | {"base_rate": float(t["grew"].mean())}
+                               | {f"{k}_{m}": v for k, d in ev["all_rows"].items() for m, v in d.items()})
             mlflow.log_text(json.dumps(coef, indent=2), "coefficients.json")
             mlflow.log_text(json.dumps(ev["by_season"], indent=2), "by_season.json")
             mlflow.log_text(ev["calibration"].to_csv(), "calibration.csv")
+            mlflow.sklearn.log_model(model, name="model", input_example=t[INPUTS].head(2).astype(float),
+                                     pyfunc_predict_fn="predict_proba")       # the chance, not a yes/no
+            with tempfile.TemporaryDirectory() as tmp:
+                for name, frame in (("training_rows", t), ("test_predictions", ev["predictions"])):
+                    frame.to_parquet(Path(tmp) / f"{name}.parquet", index=False)
+                    mlflow.log_artifact(str(Path(tmp) / f"{name}.parquet"), "data")
             print("MLflow run", run.info.run_id, f"({EXPERIMENT})")
     return {"coef": coef, "eval": ev}
 
