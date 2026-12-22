@@ -262,16 +262,36 @@ def fake_proj(ids, pts=25.0, p_play=0.7):
 
 
 def test_apply_projections_sets_lines_and_p_play():
+    from fbb.ml import projections as PR
     a, b = player(1, [0]), player(2, [0])
     a.status = "DAY_TO_DAY"
     missing = dl.apply_projections([a, b], fake_proj([1], p_play=0.9), None)
-    assert missing == ["P2"] and b.model_p_play is None and b.play_prob == 1.0
+    assert missing == ["P2"] and b.model_p_play is None and b.model_minutes is None
+    assert b.play_prob == b.play_prob_on(5, 4) == 1.0                         # blend: PLAY_PROB on every day
     assert a.line[dl.PTS] == 25.0 and a.line[dl.TPM] == 2.0 and a.line[dl.TPA] == pytest.approx(2.8)   # 3PA: blend
-    assert a.play_prob == league.PLAY_PROB["DAY_TO_DAY"]           # the tag caps the model's 0.9
+    assert a.model_minutes == 30.0
+    assert a.play_prob == a.play_prob_on(5, 4) == league.PLAY_PROB["DAY_TO_DAY"]   # the tag caps the model's 0.9
     a.status = "ACTIVE"
-    assert a.play_prob == 0.9
+    today, later = PR.p_play_days(0.9, "ACTIVE", league.PLAY_PROB, 1.0, minutes=30.0)
+    assert a.play_prob == a.play_prob_on(4, 4) == today and a.play_prob_on(5, 4) == later
+    assert a.play_prob_on(4, None) == later                                   # a preview: every day is later
     a.status = "OUT"
-    assert a.play_prob == 0.0
+    assert a.play_prob == 0.0 and 0 < a.play_prob_on(5, 4) < 0.5              # OUT: 0 today, a small chance later
+    a.avail = 0.4
+    assert a.play_prob == a.play_prob_on(5, 4) == 0.4                         # --avail wins on every day
+    a.avail, a.slot = None, dl.IR
+    assert a.play_prob == a.play_prob_on(5, 4) == 0.0                         # IR slot: 0 on every day
+
+
+def test_plan_gives_todays_games_the_same_day_chance():
+    """A Gordon-like ACTIVE player (model 0.34, 30 projected minutes) is likelier to play today than later."""
+    g = player(1, [0])
+    g.model_p_play, g.model_minutes, g.games = 0.34, 30.0, {4: {}, 5: {}}
+    lineups, _ = dl.plan([g], [4, 5], [0], lambda p: 1.0, allow_empty=False, today=4)
+    (p0, today), (p1, later) = lineups[0][0], lineups[1][0]
+    assert p0 is p1 is g and today == pytest.approx(0.814, abs=0.002) and later == pytest.approx(0.688, abs=0.002)
+    preview, _ = dl.plan([g], [4, 5], [0], lambda p: 1.0, allow_empty=False, today=None)
+    assert [x[0][1] for x in preview] == [later, later]
 
 
 def test_report_with_model_projections_and_fallback_names():

@@ -11,6 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "analysis"))
 import lineup as lu  # noqa: E402
 from fbb import league  # noqa: E402
 
+from fbb.ml import projections as PR  # noqa: E402
 from fbb.ml.projections import Projections  # noqa: E402
 
 SEASON = 2027
@@ -35,18 +36,44 @@ def proj():
 
 def test_roster_takes_model_lines_and_falls_back_per_player():
     team = {"roster": {"entries": [entry(1, "Model Guy"), entry(2, "Hurt Guy", injury="DAY_TO_DAY"),
-                                   entry(3, "Blend Guy", pts=12.0), entry(1, "On IR", slot=lu.IR_SLOT)]}}
-    r = {p["name"]: p for p in lu.roster(team, SEASON, {}, proj(), DAY)}
+                                   entry(3, "Blend Guy", pts=12.0), entry(1, "On IR", slot=lu.IR_SLOT),
+                                   entry(1, "Out Guy", injury="OUT")]}}
+    r = {p["name"]: p for p in lu.roster(team, SEASON, {}, proj(), DAY, today=DAY)}
     m = r["Model Guy"]
-    assert m["source"] == "model" and m["line"][lu.I["PTS"]] == 30.0 and m["p_play"] == 0.8
+    today, later = PR.p_play_days(0.8, "ACTIVE", league.PLAY_PROB, 1.0, minutes=34.0)   # his row: p 0.8, 34 min
+    assert m["source"] == "model" and m["line"][lu.I["PTS"]] == 30.0
+    assert (m["p_today"], m["p_later"]) == (today, later) and m["p_play"] == today > later   # target day = today
     assert m["line"][lu.I["FGM"]] == m["line"][lu.I["FGA"]] == 10.0
-    assert r["Hurt Guy"]["p_play"] == league.PLAY_PROB["DAY_TO_DAY"]                             # DTD caps the model's 0.9
+    hurt = r["Hurt Guy"]                                                 # DTD caps the model's 0.9 on every day
+    assert hurt["p_play"] == hurt["p_today"] == hurt["p_later"] == league.PLAY_PROB["DAY_TO_DAY"]
     assert r["Blend Guy"]["source"] == "blend" and r["Blend Guy"]["line"][lu.I["PTS"]] == 12.0
-    assert r["Blend Guy"]["p_play"] == league.PLAY_PROB["ACTIVE"]
-    assert r["On IR"]["p_play"] == 0.0                                  # IR never plays
+    assert r["Blend Guy"]["p_today"] == r["Blend Guy"]["p_later"] == league.PLAY_PROB["ACTIVE"]
+    assert r["On IR"]["p_today"] == r["On IR"]["p_later"] == r["On IR"]["p_play"] == 0.0        # IR never plays
+    tomorrow = {p["name"]: p for p in lu.roster(team, SEASON, {}, proj(), DAY, today=DAY - dt.timedelta(days=1))}
+    assert tomorrow["Model Guy"]["p_play"] == later                     # a target day after today: the later P
+    out = tomorrow["Out Guy"]                                            # but OUT is never a pick for a lineup day
+    assert out["p_play"] == out["p_today"] == 0.0 < out["p_later"]        # he can come back in the rest-of-week sims
     blend = {p["name"]: p for p in lu.roster(team, SEASON, {}, None, DAY)}
     assert blend["Model Guy"]["source"] == "blend" and blend["Model Guy"]["line"][lu.I["PTS"]] == 10.0
-    assert lu.roster(team, SEASON, {"Model Guy": 0.3}, proj(), DAY)[0]["p_play"] == 0.3   # --avail wins
+    over = lu.roster(team, SEASON, {"Model Guy": 0.3}, proj(), DAY, today=DAY)[0]     # --avail wins on every day
+    assert over["p_play"] == over["p_today"] == over["p_later"] == 0.3
+
+
+def test_sim_team_plays_todays_p_today_and_the_later_p_after(monkeypatch):
+    """A Gordon-like ACTIVE player (model 0.34, 30 projected minutes) plays more often today than later in the week."""
+    monkeypatch.setattr(lu, "draw", lambda rng, lam: np.array(lam, float))   # each starter adds exactly his line
+    p_today, p_later = PR.p_play_days(0.34, "ACTIVE", league.PLAY_PROB, 1.0, minutes=30)
+    gordon = {"pro": 1, "p_play": p_today, "p_today": p_today, "p_later": p_later, "line": np.ones(len(lu.LINE)),
+              "elig": {"PF", "C"}}
+    sim = lambda day: lu.sim_team(np.random.default_rng(3), [gordon], np.ones(1), [day], lambda pro, d: True,
+                                  20000, today=5)[:, 0].mean()       # noqa: E731
+    assert sim(5) == pytest.approx(p_today, abs=0.01) and sim(6) == pytest.approx(p_later, abs=0.01)
+    assert p_today - p_later > 0.1
+
+
+def test_analyze_reads_the_tags_day_from_the_clock(monkeypatch):
+    R = run_analyze(monkeypatch, FakeESPN(*locked_rosters()))
+    assert R["same_day"] == R["target"] == SP                # the target day is today (NOW): it gets today's P
 
 
 def test_load_projections_falls_back_to_the_blend(capsys):

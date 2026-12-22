@@ -15,10 +15,14 @@ Method:
      the blend is used (with a warning): this season (weight = games played), the last 15 days (half
      weight) and ESPN's preseason projection (worth 8 games). Shooting is projected as attempts and
      makes, so FG% and FT% come out of the simulated totals.
-  2. Availability: ESPN's injury tag gives the chance of playing each game (fbb.league.PLAY_PROB,
-     shared with daily_lineup.py); OUT, suspended and IR-slot players don't play. With the model,
-     ACTIVE players play with the model's P(plays) and other tags with the smaller of it and the
-     tag's chance. Change this with --avail "Name=p".
+  2. Availability: with the model, each player has one chance of playing for a game today (the ET
+     date the tool runs: ESPN's tag is today's) and one for any later game, from the model's P(plays)
+     and the tag (fbb.ml.projections.combine_p_play): ACTIVE is calibrated on P and projected minutes
+     and is higher today; OUT is 0 today and small later; DAY_TO_DAY and other tags take the smaller
+     of the model's P and the tag's chance (fbb.league.PLAY_PROB). The target day uses its own value
+     (a target day of tomorrow gets the later one, but OUT stays 0 on it: nobody is told to start an
+     OUT player), and every other simulated day uses today's or the later one. Blend players use PLAY_PROB on every day (OUT and suspended don't play); IR-slot
+     players never play. --avail "Name=p" sets the chance for every day.
   3. Simulation: each simulated game multiplies the player's line by one random factor, which
      stands in for minutes, foul trouble and blowouts. Counting stats are then Poisson draws, and
      makes are binomial draws from the simulated attempts.
@@ -98,24 +102,31 @@ def model_line(row):
     return np.clip(line, 0, None)
 
 
-def roster(team, season, overrides, proj=None, day=None):
+def roster(team, season, overrides, proj=None, day=None, today=None):
     """Players with a line. proj (fbb.ml.projections.Projections) gives the line and P(plays) of his game on
-    `day` (else his next); a player without rows gets the blend and source 'blend'."""
-    from fbb.ml.projections import combine_p_play
+    `day` (else his next); a player without rows gets the blend and source 'blend'. P(plays) of a game: 'p_today'
+    on `today` (the ET date the tool runs, so the day of ESPN's injury tags; default now) and 'p_later' on any later
+    day (fbb.ml.projections.p_play_days); 'p_play' is the one for `day`, except that OUT stays 0 there on any day: a
+    lineup is set for it. IR slot 0 and --avail win on every day."""
+    from fbb.ml.projections import p_play_days
+    today = today or datetime.now(ET).date()
     rows = []
     for e in team['roster']['entries']:
         p = e['playerPoolEntry']['player']
         line, gp = projection(p, season)
         status = p.get('injuryStatus', 'ACTIVE')
-        pp = 0.0 if e['lineupSlotId'] == IR_SLOT else play_prob(status)
+        p_today = p_later = play_prob(status)
         source = 'blend'
         row = proj.get(p['id'], day) if proj is not None else None
         if row is not None:
             line, source = model_line(row), 'model'
-            if e['lineupSlotId'] != IR_SLOT: pp = combine_p_play(row['p_play'], status, PLAY_PROB, 1.0)
-        pp = overrides.get(p['fullName'], pp)
+            p_today, p_later = p_play_days(row['p_play'], status, PLAY_PROB, 1.0, minutes=row.get('minutes'))
+        if e['lineupSlotId'] == IR_SLOT: p_today = p_later = 0.0
+        if p['fullName'] in overrides: p_today = p_later = overrides[p['fullName']]
         rows.append({'name': p['fullName'], 'pro': p['proTeamId'], 'status': status, 'slot': e['lineupSlotId'],
-                     'elig': {SLOT_OF_ID[s] for s in p['eligibleSlots'] if s in SLOT_OF_ID}, 'p_play': pp,
+                     'elig': {SLOT_OF_ID[s] for s in p['eligibleSlots'] if s in SLOT_OF_ID},
+                     'p_play': p_today if day == today or status == 'OUT' else p_later,
+                     'p_today': p_today, 'p_later': p_later,
                      'line': line, 'gp': gp, 'source': source})
     return [r for r in rows if r['line'] is not None]
 
@@ -168,16 +179,24 @@ def best_starters(players, val, avail, slots=SLOTS):
     return idx[r[M[r, c] < 1e5]]
 
 
-def sim_team(rng, players, val, days, has_game, sims, free=None):
+def p_on(p, sp, today):
+    """P(plays) of a roster() player in a game on day sp: his p_today on `today` (the scoring period of the injury
+    tags' day), his p_later on any other day; p_play when he has neither."""
+    return p.get('p_today' if sp == today else 'p_later', p['p_play'])
+
+
+def sim_team(rng, players, val, days, has_game, sims, free=None, today=None):
     """Totals [sims, LINE] over days, best lineup each day from who actually plays.
     has_game(pro team, day): a game that day that hasn't started yet. free(day): the slots still open
-    that day (default: all; on a day in progress, starters whose game has tipped keep theirs)."""
+    that day (default: all; on a day in progress, starters whose game has tipped keep theirs).
+    today: the scoring period of the injury tags' day; each player plays with p_on(p, day, today)."""
     tot = np.zeros((sims, len(LINE)))
-    pp = np.array([p['p_play'] for p in players]); lines = np.stack([p['line'] for p in players])
+    lines = np.stack([p['line'] for p in players])
     for d in days:
         plays = np.array([has_game(p['pro'], d) for p in players])
         if not plays.any(): continue
         slots = SLOTS if free is None else free(d)
+        pp = np.array([p_on(p, d, today) for p in players])
         avail = (rng.random((sims, len(players))) < pp) & plays
         mask = np.zeros_like(avail); cache = {}
         for s in range(sims):
@@ -232,6 +251,7 @@ def analyze(team, target_date=None, overrides=None, sims=10000, seed=7, proj=Non
     sp_dates = {sp: game_dates[sp0] + timedelta(days=sp - sp0) for sp in range(1, max(game_dates) + 1)}
     target = next((sp for sp, d in sp_dates.items() if d == target_date), None)
     if target not in game_dates: raise LineupError(f'no NBA games on {target_date}')
+    same_day = next((sp for sp, d in sp_dates.items() if d == now.date()), None)   # the injury tags' day (read now)
 
     lg = req.league_get(params={'view': ['mStatus', 'mSettings', 'mTeam']})
     today, final = lg['scoringPeriodId'], lg['status']['finalScoringPeriod']
@@ -269,12 +289,12 @@ def analyze(team, target_date=None, overrides=None, sims=10000, seed=7, proj=Non
     sim_days = list(range(lo, hi + 1))
 
     teams = {t['id']: t for t in d['teams']}
-    mine = roster(teams[team], season, overrides, proj, target_date)
-    theirs = roster(teams[opp_id], season, overrides, proj, target_date)
+    mine = roster(teams[team], season, overrides, proj, target_date, now.date())
+    theirs = roster(teams[opp_id], season, overrides, proj, target_date, now.date())
     unknown = [n for n in overrides if not any(p['name'] == n for p in mine + theirs)]
 
     # 9-cat value (z9 vs the top 156 rostered players) ranks players for the other days' lineups
-    allp = [p for t in d['teams'] for p in roster(t, season, {}, proj, target_date)]
+    allp = [p for t in d['teams'] for p in roster(t, season, {}, proj, target_date, now.date())]
     pool = pd.DataFrame([dict(zip(LINE, p['line'])) | {'GP': max(p['gp'], 1)} for p in allp])
     _, params = zscore_season(pool, 0, CATS)
     zline = lambda p: zrows(pd.Series(dict(zip(LINE, p['line']))), params, CATS)
@@ -283,10 +303,11 @@ def analyze(team, target_date=None, overrides=None, sims=10000, seed=7, proj=Non
 
     rng = np.random.default_rng(seed); S = sims
     rest_me = sim_team(rng, mine, val_me, [x for x in sim_days if x != target], has_game, S,
-                       lambda sp: free_slots(team, sp))
-    tot_opp = base_opp + sim_team(rng, theirs, val_opp, sim_days, has_game, S, lambda sp: free_slots(opp_id, sp))
+                       lambda sp: free_slots(team, sp), same_day)
+    tot_opp = base_opp + sim_team(rng, theirs, val_opp, sim_days, has_game, S, lambda sp: free_slots(opp_id, sp),
+                                  same_day)
 
-    # target day: my candidates' draws; availability is unknown when I set the lineup
+    # target day: my candidates' draws (p_play is the target day's P); availability is unknown when I set the lineup
     C_ = [p for p in mine if has_game(p['pro'], target) and p['p_play'] > 0]
     locked = [p for p in mine if target in games.get(p['pro'], {}) and not has_game(p['pro'], target)]
     free = free_slots(team, target)          # the target day's lineup fills only the slots locked starters don't hold
@@ -337,7 +358,8 @@ def analyze(team, target_date=None, overrides=None, sims=10000, seed=7, proj=Non
                          'if_out': [C_[k]['name'] for k in wo['set'] if k not in best['set']] if j in best['set'] else []})
 
     return dict(team=team, opp_id=opp_id, names=names, mp=mp, lo=lo, hi=hi, target=target, target_date=target_date,
-                today=today, live=live, sp_dates=sp_dates, games=games, has_game=has_game, locked=locked, free=free,
+                today=today, same_day=same_day, live=live, sp_dates=sp_dates, games=games, has_game=has_game,
+                locked=locked, free=free,
                 official=official, now=now, sim_days=sim_days,
                 base_me=base_me, base_opp=base_opp, mine=mine, theirs=theirs, cands=C_, rest_me=rest_me,
                 tot_opp=tot_opp, tdraw=tdraw, plays=plays, evals=evals, best=best, compared=compared,
@@ -381,13 +403,13 @@ def report(R):
         live_games = [g for g, (sp, ok, t) in R['official'].items() if sp == R['today'] and not ok and t <= R['now']]
         if live_games:
             print(f"  note: {len(live_games)} of today's NBA games are in progress; their remaining minutes are not simulated")
-    left = lambda ps: sum(1 for p in ps for x in R['sim_days'] if R['has_game'](p['pro'], x) and p['p_play'] > 0)
-    print(f"player-games left (rostered, available): you {left(R['mine'])}, opponent {left(R['theirs'])}; {S} sims\n")
+    left = lambda ps: sum(p_on(p, x, R.get('same_day')) for p in ps for x in R['sim_days'] if R['has_game'](p['pro'], x))
+    print(f"expected player-games left: you {left(R['mine']):.1f}, opponent {left(R['theirs']):.1f}; {S} sims\n")
 
     print(f"=== {R['target_date']:%a %b %d} (scoring period {R['target']}): your players with a game")
     print(player_table(R).round(2).to_string(index=False))
     out_ = [p['name'] for p in R['mine'] if R['has_game'](p['pro'], R['target']) and p['p_play'] == 0]
-    if out_: print('not counted (OUT / IR / suspended):', ', '.join(out_))
+    if out_: print('not counted for this day (OUT / IR / suspended):', ', '.join(out_))
     if R['locked']: print('locked (game already started):', ', '.join(p['name'] for p in R['locked']))
     print('no game:', ', '.join(p['name'] for p in R['mine'] if R['target'] not in R['games'].get(p['pro'], {})) or '-')
 
