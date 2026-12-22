@@ -189,16 +189,29 @@ def test_static_export_writes_league_error_instead_of_failing():
     assert ex.league_or_error(FakeApp(), 4) == {"__error": "couldn't build the league page (RuntimeError: database asleep)"}
 
 
-def test_site_leak_check_would_catch_a_plain_league_file():
-    """dashboard-site.yml greps the published data for these keys; an unencrypted league.json must match."""
+def test_site_leak_check_passes_ciphertext_and_catches_plain_files(tmp_path):
+    """Every published data file must be {"iv", "ct"} and the manifest only its four keys: a plain league.json,
+    a plain lineup file (none of the old grep's keys in it) or an extra manifest key fails the build."""
     import json
-    import re
     sys.path.insert(0, str(ROOT / "tests"))
+    import site_leak
     import test_league_state as t
-    wf = (ROOT / ".github" / "workflows" / "dashboard-site.yml").read_text()
-    pattern = re.search(r"grep -l -E '([^']+)'", wf).group(1)
-    plain = json.dumps(app.clean(t.ls.payload(t.seasons(), t.teams(), t.matchups(), t.cats(), t.bench(), 2026)))
-    assert re.search(pattern, plain)
+    data = site_leak.data_dir(tmp_path)
+    (data / "lineup_4_2026-12-22.json").write_text(json.dumps({"iv": "AAAA", "ct": "BBBB"}))
+    assert site_leak.run(tmp_path) == (0, "")
+
+    league = json.dumps(app.clean(t.ls.payload(t.seasons(), t.teams(), t.matchups(), t.cats(), t.bench(), 2026)))
+    (data / "league.json").write_text(league)
+    (data / "lineup_4_2026-12-23.json").write_text(json.dumps({"date": "2026-12-23", "players": [{"name": "X"}]}))
+    code, out = site_leak.run(tmp_path)
+    assert code == 1 and "league.json" in out and "lineup_4_2026-12-23.json" in out
+    assert "lineup_4_2026-12-22.json" not in out
+
+    for f in ("league.json", "lineup_4_2026-12-23.json"):
+        (data / f).unlink()
+    (data / "manifest.json").write_text(json.dumps({**site_leak.MANIFEST, "teams": ["Owner A"]}))
+    code, out = site_leak.run(tmp_path)
+    assert code == 1 and "manifest.json" in out
 
 
 def test_load_projections_model_blend_and_fallbacks():
@@ -361,3 +374,17 @@ def test_lineup_payload_explains_each_player_by_category(monkeypatch):
     assert a["cats_with"]["3PM"] == 0.6 and a["cats_with"]["TO"] == 0.4     # sim order mapped to names
     assert a["would_bench"] == [] and b["would_bench"] == ["A"]
     assert b["cats_with"]["REB"] == 0.6 and b["cats_without"]["AST"] == 0.7
+
+
+def test_lineup_payload_keeps_locked_starters_off_the_bench_list(monkeypatch):
+    """Starters whose game has tipped hold their slots: not in "Bench" moves, listed with their slots instead."""
+    sys.path.insert(0, str(ROOT / "tests"))
+    import test_lineup as tl
+    R = tl.run_analyze(monkeypatch, tl.FakeESPN(*tl.locked_rosters()))
+    monkeypatch.setattr(app, "team_labels", lambda: {4: "Owner A", 2: "Owner B"})
+    out = app.lineup_payload(R)
+    assert not {"P1", "P2", "P3"} & set(out["moves"]["bench"])
+    assert out["locked_starters"] == [{"slot": "PG", "name": "P1"}, {"slot": "SG", "name": "P2"},
+                                      {"slot": "UT", "name": "P3"}]
+    assert len(out["recommended"]["lineup"]) + len(out["locked_starters"]) <= 7
+    assert {x["slot"] for x in out["recommended"]["lineup"]} <= {"SF", "PF", "C", "UT"}

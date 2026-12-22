@@ -12,9 +12,12 @@ SLOTS = ["PG", "SG", "SF", "PF", "C", "UT", "UT"]
 # the nine categories, in display order (dashboard/web/src/types.ts CATS matches this)
 CATS = ["PTS", "REB", "AST", "3PM", "STL", "BLK", "TO", "FG%", "FT%"]
 
-# chance a player plays a game his team plays, by ESPN injury tag. Hand-set. With model projections
-# a tag caps the model's P(plays) (fbb.ml.projections.combine_p_play); without them it is the chance.
-# Not the ML v0 baseline: tags have no history (see src/fbb/ml/baseline.py). IR-slot players don't play.
+# chance a player plays a game his team plays, by ESPN injury tag. Hand-set. Without model projections it
+# is the chance on every day. With them, fbb.ml.projections.combine_p_play maps the model's P(plays) by
+# tag, fit on the tag history (fbb.ml.tag_calibration): ACTIVE / NORMAL are calibrated (higher for a game
+# today), OUT is 0 today and small later, the other non-zero tags (DAY_TO_DAY ...) cap the model's P at
+# the value here, and tags worth 0 here other than OUT stay 0. Not the ML v0 baseline (see
+# src/fbb/ml/baseline.py). IR-slot players don't play.
 PLAY_PROB = {"ACTIVE": 1.0, "NORMAL": 1.0, "PROBABLE": 0.9, "DAY_TO_DAY": 0.65,
              "QUESTIONABLE": 0.5, "DOUBTFUL": 0.2, "OUT": 0.0, "INJURY_RESERVE": 0.0,
              "SUSPENSION": 0.0}

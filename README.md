@@ -73,6 +73,7 @@ A full season is ~350 requests (one per day for box scores, one per day for tran
 ESPN only returns today's injury tags, so every load of the current season saves them: one row per
 player in ESPN's pool (rostered and free agents) per day. Kept forever, never rebuilt. To save only the
 tags (2 requests): `python -m fbb.ingest_injuries`. Columns and gotchas: [docs/data_contracts.md](docs/data_contracts.md).
+The lineup tools' P(plays) by tag is fit on it (`python -m fbb.ml.tag_calibration`, under Experiment tracking).
 
 | Table | Grain |
 |---|---|
@@ -91,7 +92,7 @@ on all 11 stats and minutes. Details: [docs/data_contracts.md](docs/data_contrac
 |---|---|
 | `core.player_games` | NBA player × game: `season_type` (Regular Season / Play-In / Playoffs), opponent, home/away, minutes, box score, `espn_player_id`, ESPN `scoring_period`, `source` (`stats.nba.com`, or `espn` for a fallback game: `game_id` is then the ESPN game id) |
 | `core.espn_box_scores` | **ESPN game × ESPN player who played**, every game in `raw.espn_box_scores`, in `core.player_games`' columns, with `nba_player_id` (via `ref.player_xwalk`) and `in_nba_logs` (stats.nba.com has the game too) |
-| `core.team_schedule` | NBA team × game: opponent, home/away, fantasy week, previous game, `days_since_last_game`, `is_back_to_back` (every game appears twice, once per side) |
+| `core.team_schedule` | NBA team × game: opponent, home/away, fantasy week, `postponed` (never played; ESPN keeps it under its first date, and the make-up game gets a new id), previous game, `days_since_last_game`, `is_back_to_back` (rest skips postponed games; count games with `NOT postponed`; every game appears twice, once per side) |
 | `ref.player_xwalk` | NBA player id ↔ ESPN player id, with `match_method` (manual / name / name_team) |
 | `ref.player_xwalk_manual` | your hand fixes, kept across rebuilds |
 | `ml.player_projections` | **NBA player × game date × model version** (`'3'`, ... = the fbb-projection version that was `@champion`; `'v0'` = the v0 bar on the same rows): P(plays), line given he plays, minutes quantiles, `asof_date`, `scored_at`. Written by `python -m fbb.ml.score` (not rebuilt); each run replaces the rows dated from its as-of day on |
@@ -144,16 +145,26 @@ python analysis/lineup.py --team 4 --proj blend             # ESPN blend instead
 
 Player lines and P(plays) come from `ml.player_projections` (`--proj model`, the default; the served
 `fbb-projection@champion`). When the table is missing or older than 36 hours, or a player has no rows, the ESPN
-blend is used with a warning. Injury tags still apply: OUT / IR = 0, and any other tag (probable, day-to-day,
-questionable, doubtful) caps the model's P(plays) at that tag's chance in `src/fbb/league.py` `PLAY_PROB`.
+blend is used with a warning. Injury tags still apply. They are read live, so each player gets one P(plays) for a
+game today and one for later games (`fbb.ml.projections.combine_p_play`, fit by `python -m fbb.ml.tag_calibration`):
+- ACTIVE goes through a calibration on the model's P(plays) and projected minutes, higher today. A starter at 0.95 becomes
+  0.97 today and 0.93 later; a rotation player the model has at 0.34 after injuries, 0.81 and 0.69; a deep-bench player
+  at 0.34, 0.33 and 0.20.
+- OUT is 0 today and about 9-33% on later days of the simulated week (by the model's P). On the target day it stays
+  0, even tomorrow, so an OUT player is never a pick. IR slot and suspended are 0.
+- Any other tag (day-to-day, questionable, ...) caps the model's P(plays) at that tag's chance in `src/fbb/league.py`
+  `PLAY_PROB`.
 
-Lineups lock per game, so today's games that haven't tipped off are still simulated and can be chosen.
+The target day uses its own value (tomorrow gets the later one); `--avail` sets every day.
+
+Lineups lock per game, so today's games that haven't tipped off are still simulated and can be chosen;
+starters whose game has tipped keep their slots, and games under way count through ESPN's live score.
 In `--week` mode, each later day is optimized with the other days at the best 9-cat lineup, using
 today's injury tags. Rerun it each morning.
 
 It reads live from ESPN (rosters, injury tags, the matchup score including today's games), so it needs
 only `.api.env` and works before the database is loaded. Each player's per-game line blends this season,
-the last 15 days and ESPN's projection. ESPN's injury tag sets the chance he plays each game
+the last 15 days and ESPN's projection. With the blend, ESPN's injury tag sets the chance he plays every game
 (`src/fbb/league.py` `PLAY_PROB`, the same table as `daily_lineup.py`: active 100%, probable 90%,
 day-to-day 65%, questionable 50%, doubtful 20%, out 0). The rest of the week is simulated for both teams, with each team
 starting its best legal lineup every day. Every legal set of your players with a game that day is then scored
@@ -177,7 +188,13 @@ python analysis/trade_eval.py --team 4 \
 
 `--targets` are the categories you build for (the rest are punted). `--avail` scales a player's
 games-played rate (for example, for an injury). `--alt` adds another scenario, written
-`"Give A, B > Get C / Drop D"`. Run `--help` for the rest.
+`"A, B > C / D"`: give A and B, get C, drop D (the drop is optional). Roster spots are counted on
+the real rosters, so a player the simulation can't use still fills one. A side pushed over the
+18-player limit drops players: you drop your `--drop` players first, then whichever drop keeps the
+most simulated category wins; the partner drops its lowest-value players. A side left with fewer
+players than before picks up the best free agents. The dashboard's Trade page counts spots the same
+way but drops your lowest-value player instead of searching.
+Run `--help` for the rest.
 
 How it values players:
 
@@ -218,7 +235,9 @@ python analysis/daily_lineup.py --team 4 --avail "Darius Garland=0.5" --keep "Ty
 ```
 
 1. **Lines:** each player's per-game stats blend this season, the last 15 days and ESPN's projection;
-   ESPN's injury tag sets the chance he plays (OUT = 0, DTD = 65%).
+   ESPN's injury tag sets the chance he plays (OUT = 0, DTD = 65%). With the model projections the chance
+   comes from the model's P(plays) and the tag, one value for today's game and one for later days, as in
+   `lineup.py` (a preview week is all later days).
 2. **Rest of week:** every remaining day of the matchup, both teams start their best legal lineup
    from the players whose NBA team plays. Added to the totals so far, that gives each category's
    win probability and the chance of winning the week.
@@ -454,6 +473,39 @@ only the newest champion's days are compared.
 A write as of a day before today (ET) or before the table's newest `asof_date` is refused (served history stays as served); if the v0 bar can't be built (no local feature table), only the champion's rows are written.
 Known gaps: `--days` beyond the published schedule just yields fewer dates, and a player traded since his last game is projected on his old team until he plays for the new one (the team comes from his last box score).
 Tests: `tests/test_ml_score.py`, `tests/test_lineup.py`, `tests/test_daily_lineup.py`.
+
+#### P(plays) and injury tags: `python -m fbb.ml.tag_calibration`
+
+```bash
+python -m fbb.ml.tag_calibration           # refit on every clean snapshot day, cross-validate, log to `availability`
+python -m fbb.ml.tag_calibration --no-log
+```
+
+The model's P(plays) never sees ESPN's injury tag, which the lineup tools read live. So `fbb.ml.projections.combine_p_play`
+maps the two to one P(plays) for a game today and one for later games. A tag says most about today's game: a starter
+the model had at 0.95 played 98% on the tag's day and 91% three or more days later.
+
+The fit table takes each snapshot day in `raw.espn_injury_daily` whose tags were all captured before that day's first
+tip-off. For it, the champion's rows as of that morning (`fbb.ml.score.projection_rows`) for the next 7 days of games
+are joined to the day's first tag and to whether he played. Rows of waived or traded players and games not played
+yet are dropped.
+
+The fits:
+- ACTIVE: a logistic fit on logit P(plays), projected minutes / 10, their product and a same-day indicator.
+- OUT on later days: a logistic fit on logit P(plays). OUT today stays 0.
+- DAY_TO_DAY: keeps min(P, 65%), which beat a fit out of fold.
+
+Both arms are scored out of fold against the old rule (the model's P as is), holding out one game date at a time: a
+game is in the table once per snapshot day that covers it, so holding out snapshot days would let the fit see its
+outcome. The 2026-12-22 fit used 5 snapshot days (games 11-16 to 12-21, 3,198 ACTIVE rows):
+- Same-day rows with 15+ projected minutes, today's games for rotation players: log loss 0.1607 vs 0.1778. The gain
+  holds with whole players held out too (-0.017, 95% CI -0.028 to -0.006).
+- All ACTIVE and DAY_TO_DAY rows: log loss 0.3570 vs 0.3632, better on 4 of 5 snapshot days, but within noise with
+  players held out too (95% CI -0.015 to +0.002). Rotation players come out about even on later days.
+- OUT on later days: Brier 0.125 vs 0.146 for 0.
+
+A refit ships by copying its coefficients into `projections.ACTIVE_COEF` / `OUT_LATER_COEF`, with its run id. Tests:
+`tests/test_ml_tag_calibration.py`.
 
 ### Notebooks
 

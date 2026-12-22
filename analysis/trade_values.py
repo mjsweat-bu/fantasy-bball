@@ -141,23 +141,12 @@ def build(season, m=None):
     missing = set(played.astype(int)) - set(m.A[m.A.season == season].PLAYER_ID.astype(int))  # no age: left out
     last = read_sql(f"SELECT max(game_date) AS d FROM core.player_games WHERE season = {int(season)} "
                     "AND season_type = 'Regular Season'").d.iloc[0]
-    league = read_sql(f"SELECT payload FROM raw.espn_league WHERE season = {int(season)}").payload[0]
+    league = read_sql(f"SELECT payload FROM raw.espn_league WHERE season = {int(season)} AND kind = 'league'").payload[0]
     return payload(m, players, season, len(missing), games_through=last, roster_limit=roster_limit(league))
 
 
-def roster_limit(league):
-    """Roster spots per team: every lineup slot in ESPN's settings (starters, bench, IR); 18 in this league."""
-    return int(sum(league["settings"]["rosterSettings"]["lineupSlotCounts"].values()))
-
-
-def roster_moves(n_before, n_out, n_in, limit):
-    """(drops, pickups) a team needs after a trade, counting real roster spots (players the simulation
-    can't use still fill one). Over the limit: drop down to it, so a team with open spots absorbs incoming
-    players first. Fewer players than before: refill to the old count with free agents, as trade_eval does.
-    n_out includes any drops already chosen. Same rule as trade.ts rosterMoves()."""
-    after = n_before - n_out + n_in
-    drops = max(after - limit, 0)
-    return drops, max(n_before - (after - drops), 0)
+# roster spots after a trade: one rule for the CLI, this page and notebooks/trade_market.ipynb (trade_eval)
+roster_limit, roster_moves = te.roster_limit, te.roster_moves
 
 
 # ---------------------------------------------------------------- rest-of-season simulation (live API only)
@@ -186,19 +175,6 @@ def team_summary(L, res, T, team):
                                                                         "TOV", "FG", "FT"])}}
 
 
-def roster_after(L, base, team, out_names, in_names, mode, my_team):
-    """A team's simulation inputs after a trade: base minus out_names plus in_names (valued for my_team's
-    targets if team == my_team). Players the simulation can't use (no games this season, ...) are skipped."""
-    ros = {k: v for k, v in base[team].items() if k not in out_names}
-    for n in in_names:
-        r = L.rosters[L.rosters.player_name == n]
-        if len(r):
-            p = L.player(r.iloc[0], mode == "form", team == my_team)
-            if p:
-                ros[p["name"]] = p
-    return ros
-
-
 def base_run(L, mode, sims):
     """The league as rosters stand: (simulation inputs, weekly totals, season results) for one mode."""
     L.skipped = []
@@ -210,41 +186,20 @@ def base_run(L, mode, sims):
 def simulate_trade(L, give, get, partner, drops, sims, modes=("talent",), bases=None, limit=18):
     """As-is vs the trade for L.my_team and the partner, per mode ('talent' = projected talent, 'form' = this
     season only), following notebooks/trade_market.ipynb's simulate(). give / get / drops are player names.
-    Roster spots are counted on the real rosters (roster_moves, `limit` spots per team): a side pushed over
-    the limit drops its lowest lineup-value simulated players not just received (mine: `drops` first); a side
-    left with fewer players than before adds the best free agents. Untouched teams reuse identical simulated
-    weeks (common random numbers). bases: optional {(mode, sims): base_run(...)} cache, filled here, so
-    trying another trade for the same team re-simulates only the two teams involved."""
+    Rosters after the trade come from trade_eval.trade_rosters: spots counted on the real rosters (`limit` per
+    team), a side pushed over the limit drops its lowest lineup-value simulated players not just received
+    (mine: `drops` first), a side left with fewer players than before adds the best free agents. Untouched
+    teams reuse identical simulated weeks (common random numbers). bases: optional {(mode, sims): base_run(...)}
+    cache, filled here, so trying another trade for the same team re-simulates only the two teams involved."""
     me, out = L.my_team, {}
     bases = {} if bases is None else bases
-    size = L.rosters.groupby("team_id").size()
-    extra_me, fill_me = roster_moves(int(size.get(me, 0)), len(give) + len(drops), len(get), limit)
-    extra_p, fill_p = roster_moves(int(size.get(partner, 0)), len(get), len(give), limit)
     for mode in modes:
         if (mode, sims) not in bases:
             bases[(mode, sims)] = base_run(L, mode, sims)
         base, T0, res0, skipped = bases[(mode, sims)]
         L.skipped = list(skipped)
-        mine = roster_after(L, base, me, set(give) | set(drops), get, mode, me)
-        part = roster_after(L, base, partner, set(get), give, mode, me)
-        dropped = {me: list(drops), partner: []}
-        for t, ros, keep, n in ((me, mine, get, extra_me), (partner, part, give, extra_p)):
-            for _ in range(n):                      # still over the limit: lowest lineup value not just received
-                cands = [p for p in ros.values() if p["name"] not in keep]
-                if not cands:
-                    break
-                d = min(cands, key=lambda p: p["val"])["name"]
-                ros.pop(d)
-                dropped[t].append(d)
-        fas = iter(p for p in L.free_agents(form_only=mode == "form") if p["name"] not in get + give)
-        added = {me: [], partner: []}
-        for t, ros, n in ((me, mine, fill_me), (partner, part, fill_p)):
-            for _ in range(n):
-                p = next(fas, None)
-                if p is None:
-                    break
-                ros[p["name"]] = p if t != me else {**p, "val": p["val_targets"]}
-                added[t].append(p["name"])
+        fa_pool = L.free_agents(form_only=mode == "form")
+        mine, part, dropped, added = te.trade_rosters(L, base, partner, give, get, drops, mode, limit, fa_pool)
         involved = set(L.rosters[L.rosters.team_id.isin([me, partner])].player_name)
         T = dict(T0)
         T[me] = L.sim_team(me, mine, sims)[0]

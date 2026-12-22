@@ -1,6 +1,5 @@
 """analysis/model_health.py (the dashboard's Model health tab). Offline: made-up served projections and box scores."""
 import json
-import re
 import sys
 from pathlib import Path
 
@@ -138,13 +137,17 @@ def test_v0_missing_gives_no_diff():
     assert m["v0"] is None and m["diff"] is None and m["model"]["pplay_brier"] == pytest.approx(0.01)
 
 
-def test_payload_is_caught_by_the_site_leak_check():
-    """dashboard-site.yml greps the published data for these keys; an unencrypted model_health.json must match,
-    the empty one included."""
-    wf = (ROOT / ".github" / "workflows" / "dashboard-site.yml").read_text()
-    pattern = re.search(r"grep -l -E '([^']+)'", wf).group(1)
-    empty = mh.build(pd.DataFrame(), pd.DataFrame(), WEEKS, "2026-12-19")
-    assert re.search(pattern, json.dumps(empty, default=str))
+def test_payload_is_caught_by_the_site_leak_check(tmp_path):
+    """dashboard-site.yml fails the build on any published data file that isn't ciphertext: an unencrypted
+    model_health.json is caught, the empty one included."""
+    sys.path.insert(0, str(ROOT / "tests"))
+    import site_leak
+    data = site_leak.data_dir(tmp_path)
     proj, act = frames(["2026-12-21"])
-    assert re.search(pattern, json.dumps(mh.build(proj, act, WEEKS, "2026-12-22"), default=str))
-    assert np.isfinite(mh.build(proj, act, WEEKS, "2026-12-22")["windows"][0]["metrics"]["diff"]["pplay_brier"])
+    full = mh.build(proj, act, WEEKS, "2026-12-22")
+    (data / "model_health.json").write_text(json.dumps(full, default=str))
+    (data / "model_health_empty.json").write_text(
+        json.dumps(mh.build(pd.DataFrame(), pd.DataFrame(), WEEKS, "2026-12-19"), default=str))
+    code, out = site_leak.run(tmp_path)
+    assert code == 1 and "model_health.json" in out and "model_health_empty.json" in out
+    assert np.isfinite(full["windows"][0]["metrics"]["diff"]["pplay_brier"])

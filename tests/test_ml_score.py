@@ -63,6 +63,15 @@ def test_schedule_from_team_schedule_matches_the_backtests(nba):
         assert T.frame_equal(m[c], m[f"{c}_s"]), c
 
 
+def test_load_schedule_leaves_postponed_games_out(monkeypatch):
+    # a postponed game left in makes the team's next game a fake back-to-back in the served rest features
+    import fbb.db
+    seen = []
+    monkeypatch.setattr(fbb.db, "read_sql", lambda sql: seen.append(" ".join(sql.split())) or pd.DataFrame())
+    S.load_schedule(2027)
+    assert "FROM core.team_schedule WHERE season = 2027 AND NOT postponed" in seen[0]
+
+
 def test_rows_cover_the_horizon_once_per_player_game_and_version(nba):
     pg, ps, pos, sched = nba
     rows = rows_for(pg, ps, pos, sched)
@@ -227,12 +236,39 @@ def test_load_falls_back_when_missing_empty_or_stale(scored_at, fail, reason):
     assert proj is None and reason in note
 
 
-def test_injury_tags_cap_the_models_p_play():
-    probs = {"ACTIVE": 0.95, "DAY_TO_DAY": 0.6}
-    assert PR.combine_p_play(0.97, "ACTIVE", probs, 0.0) == 0.97
-    assert PR.combine_p_play(0.9, "DAY_TO_DAY", probs, 0.0) == 0.6
-    assert PR.combine_p_play(0.4, "DAY_TO_DAY", probs, 0.0) == 0.4
-    assert PR.combine_p_play(0.9, "OUT", probs, 0.0) == 0.0
+def test_injury_tags_map_the_models_p_play_today_and_later():
+    """combine_p_play: ACTIVE is calibrated on p and projected minutes, higher today (the tag's day) than later; OUT is
+    0 today and small later; DAY_TO_DAY keeps min(p, its chance) on both; SUSPENSION / INJURY_RESERVE are 0 on both."""
+    from fbb.league import PLAY_PROB
+    days = lambda p, tag, m: PR.p_play_days(p, tag, PLAY_PROB, 1.0, minutes=m)   # noqa: E731
+    gordon = days(0.34, "ACTIVE", 30)          # a rotation player the model has low after injuries
+    bench = days(0.34, "ACTIVE", 8)            # a deep-bench player at the same P (DNP-CDs)
+    starter = days(0.95, "ACTIVE", 32)
+    assert gordon == pytest.approx((0.814, 0.688), abs=0.002)
+    assert bench == pytest.approx((0.327, 0.196), abs=0.002)
+    assert starter == pytest.approx((0.965, 0.932), abs=0.002)
+    assert gordon[0] > gordon[1] > 0.34 > bench[0] > bench[1]          # the rotation player rises, the bench doesn't
+    assert days(0.6, "DAY_TO_DAY", 28) == (0.6, 0.6) and days(0.9, "DAY_TO_DAY", 28) == (0.65, 0.65)
+    out = days(0.5, "OUT", 30)
+    assert out[0] == 0.0 and out[1] == pytest.approx(0.196, abs=0.002)
+    assert days(0.05, "OUT", 30)[1] < out[1] < days(0.9, "OUT", 30)[1] < 0.4    # long injuries stay low later too
+    for tag in ("SUSPENSION", "INJURY_RESERVE"):
+        assert days(0.9, tag, 30) == (0.0, 0.0)
+    assert days(0.34, None, 30) == days(0.34, "NORMAL", 30) == gordon         # no tag counts as ACTIVE
+    assert days(0.34, "ACTIVE", None) == days(0.34, "ACTIVE", float("nan")) == (0.34, 0.34)   # no minutes: as is
+    assert days(0.8, "SOME_NEW_TAG", 30) == (0.8, 0.8)                         # a tag not in the table: `default`
+    assert PR.combine_p_play(0.9, "DAY_TO_DAY", {"DAY_TO_DAY": 0.6}, 0.0, minutes=30, same_day=True) == 0.6
+
+
+def test_active_mapping_is_monotone_in_p_and_higher_on_the_tags_day():
+    p = np.linspace(0.001, 0.999, 500)
+    for m in (0, 5, 12, 20, 30, 36, 40, 48):                  # 48: above the cap, treated as 40
+        today, later = PR.p_active(p, m, True), PR.p_active(p, m, False)
+        assert (np.diff(today) > 0).all() and (np.diff(later) > 0).all() and (today > later).all()
+    assert (np.diff(PR.p_out_later(p)) > 0).all()
+    c = PR.ACTIVE_COEF
+    assert c["logit_p"] + PR.MINUTES_CAP / 10 * c["logit_p_x_minutes"] > 0    # what keeps it monotone in p
+    assert PR.active_terms([0.5, 0.9], 50, [True, False]).shape == (2, len(PR.ACTIVE_TERMS))
 
 
 def test_write_refuses_to_overwrite_served_history(nba, monkeypatch):

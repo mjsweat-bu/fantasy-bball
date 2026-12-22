@@ -73,7 +73,8 @@ export function LineupCard({ data }: { data: LineupResponse }) {
   const byName = Object.fromEntries(data.players.map((p) => [p.name, p]));
   const bench = data.players.filter((p) => !p.start);
   const gain = data.current_p_win == null ? null : data.recommended.p_win - data.current_p_win;
-  const openSlots = 7 - data.recommended.lineup.length;
+  const lockedStarters = data.locked_starters ?? [];      // their games have tipped: ESPN keeps them in these slots
+  const openSlots = 7 - data.recommended.lineup.length - lockedStarters.length;
 
   // what this lineup plays for: per-category odds vs. the ESPN lineup, or vs. starting nobody when they match
   const rec = Object.fromEntries(data.categories.map((c) => [c.cat, c.p_win])) as Record<Cat, number>;
@@ -175,6 +176,12 @@ export function LineupCard({ data }: { data: LineupResponse }) {
             </li>
           );
         })}
+        {lockedStarters.map(({ slot, name }) => (
+          <li key={`locked-${slot}-${name}`} className="slot-row slot-open">
+            <span className="slot">{slot}</span>
+            <span className="muted">{name}: game started, locked in on ESPN</span>
+          </li>
+        ))}
         {Array.from({ length: openSlots }, (_, i) => (
           <li key={`open-${i}`} className="slot-row slot-open">
             <span className="slot">—</span>

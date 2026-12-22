@@ -126,6 +126,7 @@ def test_roster_moves_counts_real_spots():
     assert tv.roster_moves(18, 2, 1, 18) == (0, 1)      # sends more: refill to the old count
     assert tv.roster_moves(16, 2, 1, 18) == (0, 1)      # refill to 16, not to the limit
     assert tv.roster_moves(18, 2, 2, 18) == (0, 0)      # 1-for-2 with the chosen drop in n_out: full, no refill
+    assert tv.roster_moves(19, 1, 1, 18) == (1, 0)      # already over the limit: drop to it, never refill too
 
 
 class StubLeague:

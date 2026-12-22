@@ -46,12 +46,13 @@ LIVE_EXPERIMENT = "backtests"
 # ---------------------------------------------------------------------------------------------- schedule
 
 def load_schedule(season: int) -> pd.DataFrame:
-    """core.team_schedule rows of the season (one per team per game), NBA team codes."""
+    """core.team_schedule rows of the season (one per team per game), NBA team codes. Postponed games are left
+    out: schedule_frame would count one as a game, making the team's next game a fake back-to-back."""
     from fbb.db import read_sql
     return read_sql(f"""
         SELECT season, espn_game_id::text AS game_id, game_date, core.nba_team_abbrev(team) AS team,
                core.nba_team_abbrev(opponent) AS opponent, is_home
-        FROM core.team_schedule WHERE season = {int(season)}""")
+        FROM core.team_schedule WHERE season = {int(season)} AND NOT postponed""")
 
 
 def schedule_frame(ts: pd.DataFrame, conferences: dict | None = None) -> pd.DataFrame:

@@ -28,6 +28,11 @@ Method (see docs/trade_2026-11-16_boozer_brown.md for a worked example):
      real remaining H2H schedule, then the 6-team bracket -> P(win week), final wins,
      P(playoffs), P(title). Teams the trade doesn't touch reuse identical simulated weeks
      (common random numbers), so differences between scenarios come from the trade, not noise.
+     Rosters after the trade count real roster spots (trade_rosters, shared with the dashboard's
+     Trade page and notebooks/trade_market.ipynb): a side left with fewer players than before adds
+     the best free agents, a side over the limit drops players: the partner its lowest value; mine
+     --drop first, then (here) the drop that keeps the most simulated category wins, where the page
+     and the notebook drop my lowest-value player.
 """
 import argparse, math, sys, time
 
@@ -44,6 +49,7 @@ pd.set_option('display.width', 250); pd.set_option('display.max_columns', 40); p
 CNT = ['PTS', 'REB', 'AST', 'STL', 'BLK', 'FG3M', 'TOV']
 CATS = CNT + ['FG', 'FT']
 LINE = ['PTS', 'REB', 'AST', 'STL', 'BLK', 'FG3M', 'TOV', 'FGM', 'FGA', 'FTM', 'FTA']
+L_FGM, L_FGA, L_FTM, L_FTA = (LINE.index(c) for c in ('FGM', 'FGA', 'FTM', 'FTA'))
 POOL = 156                       # 12 teams x 13 roster-relevant players
 RECENCY = {0: 1.0, 1: 0.5, 2: 0.25}   # weight per game played: this season, last season, two ago
 # ESPN abbreviations differ between core.players and the ESPN pro schedule
@@ -297,7 +303,8 @@ class League:
         sched = read_sql(f"SELECT payload FROM raw.espn_pro_schedule WHERE season={season}").payload[0]
         self.games = {t['abbrev']: {int(sp) for sp in t.get('proGamesByScoringPeriod', {})}
                       for t in sched['settings']['proTeams']}
-        lg = read_sql(f"SELECT payload FROM raw.espn_league WHERE season={season}").payload[0]
+        lg = read_sql(f"SELECT payload FROM raw.espn_league WHERE season={season} AND kind='league'").payload[0]
+        self.limit = roster_limit(lg)
         ss = lg['settings']['scheduleSettings']
         self.cur_mp, self.n_reg = lg['status']['currentMatchupPeriod'], ss['matchupPeriodCount']
         self.n_playoff_teams = ss['playoffTeamCount']
@@ -423,7 +430,14 @@ class League:
                     ri, ci = linear_sum_assignment(M)
                     st = cache[key] = idx[ri[M[ri, ci] < 1e5]]
                 cnt[st, self.week_of_day[d]] += 1
-            out[s] = rng.poisson(cnt.T @ lines)   # sum of per-game Poissons = Poisson of the summed means
+            lam = cnt.T @ lines                   # [weeks, LINE] summed per-game means
+            x = rng.poisson(lam)                  # sum of per-game Poissons = Poisson of the summed means
+            # makes out of the drawn attempts, as lineup.draw does: independent Poissons for makes and attempts
+            # overstate a team-week's FG% noise ~1.7x and FT% ~3x, which undervalues the two percentage categories
+            for m, a_ in ((L_FGM, L_FGA), (L_FTM, L_FTA)):
+                pct = np.divide(lam[:, m], lam[:, a_], out=np.zeros(W), where=lam[:, a_] > 0)
+                x[:, m] = rng.binomial(x[:, a_], np.clip(pct, 0, 1))
+            out[s] = x
             starts += cnt.sum(1)
         return out, {p['name']: starts[i] / (sims * W) for i, p in enumerate(plist)}
 
@@ -479,23 +493,117 @@ class League:
         return out
 
 
+# ---------------------------------------------------------------- roster spots after a trade (CLI, Trade page, notebook)
+def roster_limit(league):
+    """Roster spots per team: every lineup slot in ESPN's settings (starters, bench, IR); 18 in this league."""
+    return int(sum(league['settings']['rosterSettings']['lineupSlotCounts'].values()))
+
+
+def roster_moves(n_before, n_out, n_in, limit):
+    """(drops, pickups) a team needs after a trade, counting real roster spots (players the simulation
+    can't use still fill one). Over the limit: drop down to it, so a team with open spots absorbs incoming
+    players first. Fewer players than before: refill to the old count (at most the limit) with free agents,
+    so a side never both drops and refills.
+    n_out includes any drops already chosen. Same rule as trade.ts rosterMoves()."""
+    after = n_before - n_out + n_in
+    drops = max(after - limit, 0)
+    return drops, max(min(n_before, limit) - (after - drops), 0)
+
+
+def roster_after(L, base, team, out_names, in_names, mode):
+    """A team's simulation inputs after a trade: base minus out_names plus in_names (valued for my targets if
+    team is L.my_team). Players the simulation can't use (no games this season, ...) are skipped."""
+    ros = {k: v for k, v in base[team].items() if k not in out_names}
+    for n in in_names:
+        r = L.rosters[L.rosters.player_name == n]
+        if len(r):
+            p = L.player(r.iloc[0], mode == 'form', team == L.my_team)
+            if p:
+                ros[p['name']] = p
+    return ros
+
+
+def lowest_value(ros, keep):
+    """The player to drop by default: the lowest lineup value among those not in keep (None if nobody)."""
+    cands = [p for p in ros.values() if p['name'] not in keep]
+    return min(cands, key=lambda p: p['val'])['name'] if cands else None
+
+
+def trade_rosters(L, base, partner, give, get, drops, mode, limit, fa_pool, pick_drop=None):
+    """My team's and the partner's simulation inputs after a trade: (mine, part, dropped, added), the last two
+    {team_id: [names]}. Spots are counted on the real rosters (roster_moves on L.rosters, `limit` a team), so a
+    player the simulation can't use still fills one. Each side loses what it sends and gains what it receives,
+    and I also drop `drops`. A side left with fewer players than before adds the best free agents of fa_pool
+    (mine first); a side pushed over the limit drops players it didn't just receive, the lowest lineup value
+    first. pick_drop(mine, part, keep) -> name chooses my extra drops instead; the partner's roster is final by
+    then."""
+    me = L.my_team
+    size = L.rosters.groupby('team_id').size()
+    extra_me, fill_me = roster_moves(int(size.get(me, 0)), len(give) + len(drops), len(get), limit)
+    extra_p, fill_p = roster_moves(int(size.get(partner, 0)), len(get), len(give), limit)
+    mine = roster_after(L, base, me, set(give) | set(drops), get, mode)
+    part = roster_after(L, base, partner, set(get), give, mode)
+    dropped, added = {me: list(drops), partner: []}, {me: [], partner: []}
+    fas = iter(p for p in fa_pool if p['name'] not in set(give) | set(get))
+    for t, ros, n in ((me, mine, fill_me), (partner, part, fill_p)):
+        for _ in range(n):
+            p = next(fas, None)
+            if p is None:
+                break
+            ros[p['name']] = p if t != me else {**p, 'val': p['val_targets']}
+            added[t].append(p['name'])
+    mine_pick = (lambda ros, keep: pick_drop(ros, part, keep)) if pick_drop else lowest_value
+    for t, ros, keep, n, pick in ((partner, part, set(give), extra_p, lowest_value),
+                                  (me, mine, set(get), extra_me, mine_pick)):
+        for _ in range(n):
+            d = pick(ros, keep)
+            if d is None:
+                break
+            ros.pop(d)
+            dropped[t].append(d)
+    return mine, part, dropped, added
+
+
+def best_drop(L, T0, partner, n_q):
+    """A pick_drop for trade_rosters: of my 5 lowest-value players not just received, the one whose drop keeps the
+    most expected category wins over the league's simulated weeks T0 (quick n_q-sim runs)."""
+    partner_sims = {}
+
+    def pick(mine, part, keep):
+        Tq = {t: v[:n_q] for t, v in T0.items()}
+        k = frozenset(part)                        # the partner's roster is final: simulate it once
+        if k not in partner_sims:
+            partner_sims[k] = L.sim_team(partner, part, n_q)[0]
+        Tq[partner] = partner_sims[k]
+        best = None
+        for c in sorted((p for p in mine.values() if p['name'] not in keep), key=lambda p: p['val'])[:5]:
+            Tq[L.my_team] = L.sim_team(L.my_team, {k: v for k, v in mine.items() if k != c['name']}, n_q)[0]
+            score = L.my_summary(L.season_results(Tq, n_q))['exp_cats_won']
+            if best is None or score > best[1]:
+                best = (c['name'], score)
+        return best[0] if best else None
+    return pick
+
+
 # ---------------------------------------------------------------- main
 def parse_alt(s):
-    """'A, B > C, D / Drop Name' -> (give, get, drop)."""
+    """'A, B > C, D / E, F' -> (give, get, drops): give A and B, get C and D, drop E and F to make room."""
     left, _, drop = s.partition('/')
     give, _, get = left.partition('>')
     split = lambda x: [n.strip() for n in x.split(',') if n.strip()]
-    return split(give), split(get), drop.strip() or None
+    return split(give), split(get), split(drop)
 
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--team', type=int, required=True, help='your ESPN team_id')
     ap.add_argument('--give', nargs='+', required=True); ap.add_argument('--get', nargs='+', required=True)
-    ap.add_argument('--drop', help='player you would drop to make room (default: best by simulation)')
+    ap.add_argument('--drop', nargs='+', default=[],
+                    help='players you would drop to make room (default: the best drop by simulation, if needed)')
     ap.add_argument('--targets', nargs='+', default=CATS, help=f'categories you build for, from {CATS}')
     ap.add_argument('--avail', action='append', default=[], help='"Name=0.6": scale a player\'s games-played rate')
-    ap.add_argument('--alt', action='append', default=[], help='"Give A, B > Get C / Drop D" extra scenario')
+    ap.add_argument('--alt', action='append', default=[],
+                    help='"A, B > C / D" extra scenario: give A and B, get C, drop D (the drop part is optional)')
     ap.add_argument('--season', type=int, default=config.current_season())
     ap.add_argument('--sims', type=int, default=300)
     ap.add_argument('--refresh-ages', action='store_true')
@@ -581,16 +689,22 @@ def main(argv=None):
     L = League(m, season, a.team, overrides)
     owner = dict(zip(L.rosters.player_name, L.rosters.team_id))
 
-    def scenario(give, get):
+    def scenario(give, get, drops=()):
         partners = {owner.get(n) for n in get}
-        if len(partners) != 1 or a.team in partners: sys.exit(f'{get} must all be on one other team')
+        if len(partners) != 1 or a.team in partners or None in partners:
+            sys.exit(f'{get} must all be on one other team')
+        mine_not = [n for n in [*give, *drops] if owner.get(n) != a.team]
+        if mine_not: sys.exit(f'not on your roster: {mine_not}')
+        if set(give) & set(drops): sys.exit(f'traded and dropped: {sorted(set(give) & set(drops))}')
         return partners.pop()
 
-    scen = {'as is': ([], [], None)}
-    scen['offer'] = (a.give, a.get, a.drop)
+    # a list, not a dict: two --alt runs of one deal with different drops are two scenarios (the drops label them)
+    scen = [('as is', [], [], []), ('offer', a.give, a.get, a.drop)]
     for s_ in a.alt:
         g, t, d = parse_alt(s_)
-        scen[f"{', '.join(g)} > {', '.join(t)}"] = (g, t, d)
+        scen.append((f"{', '.join(g)} > {', '.join(t)}", g, t, d))
+    for _, give, get, drops in scen[1:]:
+        scenario(give, get, drops)              # check every scenario's names before the long simulation
     print(f'\n=== 4. Rest of season: all {len(L.teams)} teams set their best legal lineup every day; '
           f'weeks {L.week_ids[0]}-{L.n_reg} + playoffs {L.n_reg + 1}-{L.week_ids[-1]}; {a.sims} sims')
     if L.note: print('   ', L.note)
@@ -625,54 +739,30 @@ def main(argv=None):
             print('    calibration, league-average team week (sim vs actual weeks so far):')
             print(cal.round(3).T.to_string())
 
-        def build(give, get, drop):
-            """Rosters for a scenario: my team and the partner swap players; I drop one if needed."""
-            partner = scenario(give, get)
-            mine = {k: v for k, v in base[a.team].items() if k not in give and k != drop}
-            # a received player's lineup value follows MY targets
-            inc = {n: L.player(L.rosters[L.rosters.player_name == n].iloc[0], mode == 'form', True) for n in get}
-            mine.update({k: v for k, v in inc.items() if v})
-            part = {k: v for k, v in base[partner].items() if k not in get}
-            out = {n: L.player(L.rosters[L.rosters.player_name == n].iloc[0], mode == 'form', False) for n in give}
-            part.update({k: v for k, v in out.items() if v})
-            # a team left with an open roster spot picks up the best free agent(s)
-            fas = iter(fa_pool)
-            for team, ros in ((partner, part), (a.team, mine)):
-                while len(ros) < len(base[team]):
-                    p = next(fas); ros[p['name']] = p if team != a.team else {**p, 'val': p['val_targets']}
-                    pickups.setdefault(team, []).append(p['name'])
-            return partner, mine, part
-
         fa_pool = L.free_agents(form_only=mode == 'form')
         if mode == 'talent':
             print('    best free agents:', ', '.join(f"{p['name']} ({p['val']:.2f})" for p in fa_pool[:5]))
         rows, partner_rows, starts = {}, {}, {}
         base_res = L.season_results(T0, a.sims)
-        for name, (give, get, drop) in scen.items():
+        for name, give, get, drops in scen:
+            key = name
             if name == 'as is':
                 res, st, partner = base_res, S0[a.team], scenario(a.give, a.get)
             else:
-                pickups = {}
-                partner, mine, part = build(give, get, drop)
-                if drop is None and len(mine) > len(base[a.team]):
-                    # pick the drop that keeps the most expected category wins (quick 80-sim runs)
-                    n_q = min(80, a.sims); best = None
-                    cands = sorted([p for p in mine.values() if p['name'] not in get], key=lambda p: p['val'])[:5]
-                    Tq = {t: v[:n_q] for t, v in T0.items()}
-                    Tq[partner] = L.sim_team(partner, part, n_q)[0]
-                    for c in cands:
-                        Tq[a.team] = L.sim_team(a.team, {k: v for k, v in mine.items() if k != c['name']}, n_q)[0]
-                        score = L.my_summary(L.season_results(Tq, n_q))['exp_cats_won']
-                        if best is None or score > best[1]: best = (c['name'], score)
-                    drop = best[0]
-                    mine.pop(drop)
+                # real roster spots: a full roster that takes back more players drops the best extra player(s)
+                # by quick simulation, the partner its lowest-value ones; a side left short adds free agents
+                partner = scenario(give, get, drops)
+                mine, part, dropped, added = trade_rosters(L, base, partner, give, get, drops, mode, L.limit, fa_pool,
+                                                           pick_drop=best_drop(L, T0, partner, min(80, a.sims)))
                 T = dict(T0)
                 T[a.team], st = L.sim_team(a.team, mine, a.sims)
                 T[partner], _ = L.sim_team(partner, part, a.sims)
                 res = L.season_results(T, a.sims)
-            key = name + (f' (drop {drop})' if drop else '')
-            if name != 'as is' and pickups:
-                key += ''.join(f"; {L.names[t]} adds {', '.join(ns)}" for t, ns in pickups.items())
+                if dropped[a.team]:
+                    key += f" (drop {', '.join(dropped[a.team])})"
+                if dropped[partner]:
+                    key += f"; {L.names[partner]} drops {', '.join(dropped[partner])}"
+                key += ''.join(f"; {L.names[t]} adds {', '.join(ns)}" for t, ns in added.items() if ns)
             rows[key] = L.my_summary(res); starts[key] = st
             partner_rows[key] = {f'{L.names[partner]}: ' + k: v for k, v in L.summary(res, partner).items()}
 

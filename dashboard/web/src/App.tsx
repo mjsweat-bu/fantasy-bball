@@ -6,7 +6,9 @@ import {
 import { Login } from "./components/Login";
 import { STATIC } from "./staticData";
 
-interface StaticMeta { generated_at: string; sims: number; days: string[]; weeks: number[] }
+// refresh: the site workflow's refresh-job result (absent in sites built before it was recorded). A rebuild
+// triggered by a push skips the refresh ("skipped"), so it can't tell whether the last scheduled one failed.
+interface StaticMeta { generated_at: string; sims: number; days: string[]; weeks: number[]; refresh?: string | null }
 const fmtUpdated = (iso: string) =>
   new Date(iso).toLocaleString(undefined, { weekday: "short", month: "numeric", day: "numeric", hour: "numeric", minute: "2-digit" });
 import type { Day, FormRow, LeagueResponse, LineupResponse, ModelHealthResponse, PlayerMapResponse, ScheduleRow, TeamsResponse, TradeValuesResponse, WaiverResponse } from "./types";
@@ -162,18 +164,25 @@ export default function App() {
     storeTeam(team);
   }, [team]);
 
+  // Only the latest load may land: the live API queues these behind a running simulation, so after a team
+  // switch the old team's schedule and form could otherwise arrive last and show under the new team.
+  const baseReq = useRef(0);
   const loadBase = useCallback(() => {
     if (team == null) return;
+    const req = ++baseReq.current;
     setBootError(null);
     setSchedule(null);
     setForm(null);
     Promise.all([getJSON<ScheduleRow[]>(scheduleUrl(team)), getJSON<FormRow[]>(formUrl(team))])
       .then(([s, f]) => {
+        if (req !== baseReq.current) return;
         setSchedule(s);
         setForm(f);
         setDate((d) => (d && s.some((r) => r.game_date === d) ? d : s[0]?.game_date ?? null));
       })
-      .catch((e) => setBootError(errText(e)));
+      .catch((e) => {
+        if (req === baseReq.current) setBootError(errText(e));
+      });
   }, [team]);
   useEffect(loadBase, [loadBase]);
 
@@ -252,7 +261,8 @@ export default function App() {
     if (view === "model" && !healthData && !healthError) loadHealth();
   }, [view, healthData, healthError, loadHealth]);
 
-  const wKey = `${team}:${week}`;
+  // keyed by the what-ifs too: pickups found before a new what-if was applied don't show as current
+  const wKey = `${team}:${week}:${JSON.stringify(applied)}`;
   const loadWaivers = () => {
     if (team == null) return;
     const key = wKey;
@@ -339,6 +349,11 @@ export default function App() {
           {view !== "start" ? null : STATIC ? (
             <span className="muted small" title="The site is re-computed a few times a day">
               {staticMeta ? <>Updated {fmtUpdated(staticMeta.generated_at)}</> : null}
+              {staticMeta && (staticMeta.refresh === "failure" || staticMeta.refresh === "cancelled") && (
+                <strong className="warn-text" title="This build ran on the data from the last refresh that worked">
+                  {" "}· data refresh failed, numbers may be stale
+                </strong>
+              )}
             </span>
           ) : (
             <div className="seg" aria-label="Simulation size">
@@ -510,8 +525,10 @@ export default function App() {
         {STATIC
           ? `Pre-computed a few times a day from ESPN and the league database${staticMeta ? ` (${staticMeta.sims.toLocaleString()} simulated weeks per day)` : ""}; changes nothing.`
           : "Reads ESPN live and the league database; changes nothing."}
-        {view === "start" && <> Model: each player's line blends this season, the last
-        15 days and ESPN's projection; both teams' weeks are simulated with the opponent starting their best lineup daily.</>}
+        {view === "start" && <> Model: {lineup?.proj_source?.used === "model"
+          ? `each player's line comes from the projection model (v${lineup.proj_source.version}; the blend for players it doesn't cover)`
+          : "each player's line blends this season, the last 15 days and ESPN's projection"}; both teams' weeks are simulated
+        with the opponent starting their best lineup daily.</>}
       </footer>
     </div>
   );

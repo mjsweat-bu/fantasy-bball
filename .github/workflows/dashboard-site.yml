@@ -158,6 +158,7 @@ jobs:
         run: pip install -r dashboard/requirements.txt
       - name: Pre-compute (plain JSON stays in the runner's temp folder, never published)
         env:
+          REFRESH_RESULT: ${{ needs.refresh.result }}   # into meta.json: the page warns when the refresh failed
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
           ESPN_LEAGUE_ID: ${{ secrets.ESPN_LEAGUE_ID }}
           ESPN_S2: ${{ secrets.ESPN_S2 }}
@@ -175,11 +176,25 @@ jobs:
           DASHBOARD_PASSWORD: ${{ secrets.DASHBOARD_PASSWORD }}
         run: node scripts/encrypt-data.mjs "$RUNNER_TEMP/plain" dist/data
       - name: Make sure nothing readable leaks
+        # Every data file but the manifest must be exactly {"iv", "ct"} (ciphertext), and the manifest only the
+        # KDF settings, the password check and the update time. A shape check, not a grep for known keys, so a
+        # new export file (or a plain copy of one) can't slip through.
         run: |
-          # every data file but the manifest must be ciphertext: no player names, no JSON keys from the export
-          if grep -l -E '"player_name"|"team_name"|"pickups"|"pplay_brier"' dashboard/web/dist/data/*.json; then
-            echo "::error::unencrypted data in the site"; exit 1
-          fi
+          python - <<'EOF'
+          import json, pathlib, sys
+          bad = []
+          for f in sorted(pathlib.Path("dashboard/web/dist/data").iterdir()):
+              want = {"v", "kdf", "check", "generated_at"} if f.name == "manifest.json" else {"iv", "ct"}
+              try:
+                  obj = json.loads(f.read_text()) if f.suffix == ".json" else None
+              except (OSError, ValueError):
+                  obj = None
+              if not (isinstance(obj, dict) and set(obj) == want):
+                  bad.append(f.name)
+          if bad:
+              print("::error::unencrypted data in the site:", ", ".join(bad[:20]))
+              sys.exit(1)
+          EOF
       - uses: actions/configure-pages@983d7736d9b0ae728b81ab479565c72886d7745b  # v5.0.0
       - uses: actions/upload-pages-artifact@56afc609e74202658d3ffba0e8f6dda462b719fa  # v3.0.1
         with:

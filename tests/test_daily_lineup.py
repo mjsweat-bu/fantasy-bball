@@ -80,6 +80,9 @@ def test_week_odds_and_leverage():
 # --- full report on a fake league -------------------------------------------------
 
 TODAY, LAST = 10, 12
+TIP = (1795055400000 + TODAY * 86400000) / 1000     # today's fake tip-off (NBA team 1), in seconds
+# the fake games are in November 2026: builds that plan today's games pass this, not the real clock
+BEFORE_TIP = dl.datetime.fromtimestamp(TIP - 3600, tz=dl.timezone.utc)
 SLOT_COUNTS = {"0": 1, "1": 1, "2": 1, "3": 1, "4": 1, "11": 2, "12": 9, "13": 2}
 
 
@@ -145,12 +148,14 @@ class FakeLive:
 
 
 def test_report_end_to_end():
-    md, summary = dl.build(FakeLive(), team_id=4)
+    md, summary = dl.build(FakeLive(), team_id=4, now=BEFORE_TIP)
     assert md is not None, summary
     assert "week 2, Me vs Them" in md
     assert "## Start today" in md and "## Waiver wire" in md
     start = md.split("## Start today")[1].split("##")[0]
     assert "Mine 0" in start                       # plays today (NBA team 1)
+    assert "started" not in next(ln for ln in start.splitlines() if "| Mine 0 |" in ln)   # planned, not locked
+    assert "locked in on ESPN" not in start and "under way" not in start
     assert "Mine 1" not in start.split("**")[0]     # team 2 never plays
     assert "Mine Hurt" not in start                  # OUT and on IR
     waiver = md.split("## Waiver wire")[1]
@@ -181,7 +186,7 @@ def test_after_first_tip_adds_count_from_tomorrow():
 
 
 def test_rest_of_week_and_avail_override():
-    md, _ = dl.build(FakeLive(), team_id=4, avail={"Mine 0": 0.0})
+    md, _ = dl.build(FakeLive(), team_id=4, avail={"Mine 0": 0.0}, now=BEFORE_TIP)
     rest = md.split("## Rest of the week")[1].split("## Categories")[0]
     assert rest.count("\n| ") >= 3                                 # header row + one row per later day
     start = md.split("## Start today")[1].split("##")[0]
@@ -257,25 +262,46 @@ def fake_proj(ids, pts=25.0, p_play=0.7):
 
 
 def test_apply_projections_sets_lines_and_p_play():
+    from fbb.ml import projections as PR
     a, b = player(1, [0]), player(2, [0])
     a.status = "DAY_TO_DAY"
     missing = dl.apply_projections([a, b], fake_proj([1], p_play=0.9), None)
-    assert missing == ["P2"] and b.model_p_play is None and b.play_prob == 1.0
+    assert missing == ["P2"] and b.model_p_play is None and b.model_minutes is None
+    assert b.play_prob == b.play_prob_on(5, 4) == 1.0                         # blend: PLAY_PROB on every day
     assert a.line[dl.PTS] == 25.0 and a.line[dl.TPM] == 2.0 and a.line[dl.TPA] == pytest.approx(2.8)   # 3PA: blend
-    assert a.play_prob == league.PLAY_PROB["DAY_TO_DAY"]           # the tag caps the model's 0.9
+    assert a.model_minutes == 30.0
+    assert a.play_prob == a.play_prob_on(5, 4) == league.PLAY_PROB["DAY_TO_DAY"]   # the tag caps the model's 0.9
     a.status = "ACTIVE"
-    assert a.play_prob == 0.9
+    today, later = PR.p_play_days(0.9, "ACTIVE", league.PLAY_PROB, 1.0, minutes=30.0)
+    assert a.play_prob == a.play_prob_on(4, 4) == today and a.play_prob_on(5, 4) == later
+    assert a.play_prob_on(4, None) == later                                   # a preview: every day is later
     a.status = "OUT"
-    assert a.play_prob == 0.0
+    assert a.play_prob == 0.0 and 0 < a.play_prob_on(5, 4) < 0.5              # OUT: 0 today, a small chance later
+    a.avail = 0.4
+    assert a.play_prob == a.play_prob_on(5, 4) == 0.4                         # --avail wins on every day
+    a.avail, a.slot = None, dl.IR
+    assert a.play_prob == a.play_prob_on(5, 4) == 0.0                         # IR slot: 0 on every day
+
+
+def test_plan_gives_todays_games_the_same_day_chance():
+    """A Gordon-like ACTIVE player (model 0.34, 30 projected minutes) is likelier to play today than later."""
+    g = player(1, [0])
+    g.model_p_play, g.model_minutes, g.games = 0.34, 30.0, {4: {}, 5: {}}
+    lineups, _ = dl.plan([g], [4, 5], [0], lambda p: 1.0, allow_empty=False, today=4)
+    (p0, today), (p1, later) = lineups[0][0], lineups[1][0]
+    assert p0 is p1 is g and today == pytest.approx(0.814, abs=0.002) and later == pytest.approx(0.688, abs=0.002)
+    preview, _ = dl.plan([g], [4, 5], [0], lambda p: 1.0, allow_empty=False, today=None)
+    assert [x[0][1] for x in preview] == [later, later]
 
 
 def test_report_with_model_projections_and_fallback_names():
     ids = [100 + i for i in range(7)] + [200 + i for i in range(8)]       # Mine Hurt (107) has no rows
-    md, summary = dl.build(FakeLive(), team_id=4, proj=fake_proj(ids), proj_note="model fbb-projection v3")
+    md, summary = dl.build(FakeLive(), team_id=4, proj=fake_proj(ids), proj_note="model fbb-projection v3",
+                           now=BEFORE_TIP)
     assert md is not None, summary
     assert summary["projections"] == "model fbb-projection v3" and summary["blend_players"] == ["Mine Hurt"]
     assert "_Projections: model fbb-projection v3; blend for Mine Hurt._" in md
-    _, blend = dl.build(FakeLive(), team_id=4)
+    _, blend = dl.build(FakeLive(), team_id=4, now=BEFORE_TIP)
     assert blend["projections"] == "blend" and blend["blend_players"] == []
 
 
@@ -299,12 +325,52 @@ def test_solve_keeps_the_best_plan_when_releveraging_backfires(monkeypatch):
     opp_lineups, _ = dl.plan([opp], week.days, week.slots, gen, allow_empty=False)
 
     real_plan = dl.plan
-    def benching_plan(players, days, slots, value_fn, allow_empty):
+    def benching_plan(players, days, slots, value_fn, allow_empty, **kw):
         if allow_empty:                                   # every leverage re-plan benches everyone
             return [[] for _ in days], [{} for _ in days]
-        return real_plan(players, days, slots, value_fn, allow_empty)
+        return real_plan(players, days, slots, value_fn, allow_empty, **kw)
     monkeypatch.setattr(dl, "plan", benching_plan)
 
     base = dl.solve(week, [me], opp_lineups, scale)
     assert base.win > 0.9
     assert all(len(day) == 1 for day in base.lineups)    # the full lineup, not the empty one
+
+
+def test_totals_prefer_the_live_score():
+    """cumulativeScore leaves out today's games; the live score has them (build() then doesn't simulate them)."""
+    side = {"cumulativeScore": {"scoreByStat": {"0": {"score": 267}}},
+            "cumulativeScoreLive": {"scoreByStat": {"0": {"score": 343}}}}
+    assert dl.totals(side)[0] == 343
+    assert dl.totals({"cumulativeScore": {"scoreByStat": {"0": {"score": 267}}}})[0] == 267
+
+
+def test_games_that_have_tipped_are_locked_not_planned():
+    """An hour after NBA team 1's game tips: its players can't be moved. A benched one gets no "move in", and the
+    starters in it keep their slots (shown as locked, never "move to bench")."""
+    live = FakeLive()
+    live._league["teams"][0]["roster"]["entries"][3]["lineupSlotId"] = 12      # Mine 3 (team 1) on the bench
+    now = dl.datetime.fromtimestamp(TIP + 3600, tz=dl.timezone.utc)
+    md, summary = dl.build(live, team_id=4, now=now)
+    start = md.split("## Start today")[1].split("## ")[0]
+    assert "move in" not in start and "start Mine 3" not in summary["moves"]
+    assert "| PG | Mine 0 | started | locked in on ESPN |" in start                # team 1, in PG
+    assert "| UT | Mine 6 | started | locked in on ESPN |" in start
+    assert "Mine 0" not in start.split("**Move to bench:**")[-1] if "**Move to bench:**" in start else True
+    assert "5 slots empty" in start                  # 7 slots, 2 locked starters, nobody else plays today
+    # before the tip, the same roster plans Mine 3 in and nobody is locked
+    md, summary = dl.build(FakeLive(), team_id=4, now=BEFORE_TIP)
+    assert "locked in on ESPN" not in md
+
+
+def test_a_locked_starter_without_a_stat_line_still_holds_his_slot():
+    """A call-up with no stats yet isn't a Player (make_player drops him), but once his game tips he holds his slot."""
+    live = FakeLive()
+    entries = live._league["teams"][0]["roster"]["entries"]
+    entries[2]["lineupSlotId"] = 12                       # Mine 2 (SF) to the bench; the call-up takes SF
+    entries[3]["lineupSlotId"] = 12                       # Mine 3 (team 1) on the bench, as above
+    entries.append({"lineupSlotId": 2, "playerPoolEntry": {"player": {
+        "id": 199, "fullName": "Call Up", "proTeamId": 1, "eligibleSlots": [2, 11, 12, 13], "stats": []}}})
+    md, _ = dl.build(live, team_id=4, now=dl.datetime.fromtimestamp(TIP + 3600, tz=dl.timezone.utc))
+    start = md.split("## Start today")[1].split("## ")[0]
+    assert "4 slots empty" in start                       # PG, UT and the call-up's SF are held
+    assert "under way" in start                           # the live-score note
