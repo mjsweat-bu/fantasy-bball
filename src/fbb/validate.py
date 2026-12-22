@@ -416,6 +416,25 @@ CHECKS = [
                           WHERE p.game_date = s.game_date AND p.team = core.nba_team_abbrev(s.team)
                             AND p.model_version <> 'v0')""", severity="warn",
           requires="ml.player_projections"),
+
+    # ---- ml.breakout_alerts: scored by fbb.ml.breakout after each refresh (warn, likewise) ----
+    Check("ml.breakout_alerts", "scored within the last 36 hours while NBA games are being played", """
+        SELECT max(scored_at) AS last_scored FROM ml.breakout_alerts
+        HAVING coalesce(max(scored_at), '-infinity') < now() - interval '36 hours'
+           AND EXISTS (SELECT 1 FROM core.player_games
+                       WHERE season_type = 'Regular Season'
+                         AND game_date >= (now() AT TIME ZONE 'America/New_York')::date - 3)
+           -- nothing is scored in the season's first 21 or last 28 days (fbb.ml.breakout.in_season)
+           AND EXISTS (SELECT 1 FROM ref.espn_scoring_dates GROUP BY season
+                       HAVING (now() AT TIME ZONE 'America/New_York')::date
+                              BETWEEN min(game_date) + 23 AND max(game_date) - 27)""", severity="warn",
+          requires="ml.breakout_alerts"),
+
+    Check("ml.breakout_alerts", "ranks run 1, 2, 3, ... within each day and chances are between 0 and 1", """
+        SELECT asof_date, count(rank) AS ranked, max(rank) AS last_rank, min(chance) AS lo, max(chance) AS hi
+        FROM ml.breakout_alerts GROUP BY asof_date
+        HAVING count(rank) <> coalesce(max(rank), 0) OR count(DISTINCT rank) <> count(rank)
+            OR min(chance) < 0 OR max(chance) > 1""", severity="warn", requires="ml.breakout_alerts"),
 ]
 
 SHOW_ROWS = 5

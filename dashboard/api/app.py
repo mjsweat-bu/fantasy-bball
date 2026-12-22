@@ -31,6 +31,9 @@ Endpoints (JSON; all GET but the two POSTs at the end). Every GET but /api/teams
                                                            and core.player_games (sql/analysis/model_health_*.sql), plus
                                                            the retrain flag (league-wide; empty windows + note until the
                                                            first served day is scored; never queries MLflow)
+    /api/breakouts                                         src/fbb/ml/breakout.py payload(): the newest ml.breakout_alerts
+                                                           list (free agents whose role may grow) and how the finished
+                                                           lists did (league-wide; empty list + note without the table)
     POST /api/trade-sim                                    analysis/trade_values.py simulate_trade(): rest-of-season
                                                            league simulation, as is vs a trade (live app only)
     POST /api/refresh-cache                                forget cached results
@@ -567,6 +570,15 @@ def get_model_health(team: int = TEAM_ID):
     import model_health                                   # analysis/model_health.py
     check_team(team)
     return cached(("model-health",), lambda: clean(model_health.payload(SEASON)))
+
+
+@app.get("/api/breakouts")
+def get_breakouts(team: int = TEAM_ID):
+    """Breakout watch (Start/sit) and its track record (Model health): fbb.ml.breakout on ml.breakout_alerts.
+    League-wide: ?team= is only checked, so the static site needs one file."""
+    from fbb.ml import breakout
+    check_team(team)
+    return cached(("breakouts",), lambda: clean(breakout.payload(SEASON)))
 
 
 @app.post("/api/refresh-cache")

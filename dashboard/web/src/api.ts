@@ -77,6 +77,7 @@ export const formUrl = (team: number) => `/api/form?team=${team}`;
 export const playerMapUrl = (team: number) => `/api/player-map?team=${team}`;
 export const tradeValuesUrl = (team: number) => `/api/trade-values?team=${team}`;
 export const leagueUrl = (team: number) => `/api/league?team=${team}`;
+export const breakoutsUrl = (team: number) => `/api/breakouts?team=${team}`;
 export const modelHealthUrl = (team: number) => `/api/model-health?team=${team}`;
 
 /** The page shown (?view=map / ?view=trade / ?view=league), kept in the URL next to ?team= so it can be bookmarked. */

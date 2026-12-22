@@ -21,7 +21,8 @@ local Docker database. No psql or Docker CLI needed.
 Each build script runs in a transaction, so a failure leaves that table as it was.
 After the build, a current-season refresh serves the champion projection model (python -m fbb.ml.score:
 ml.player_projections; --skip-score skips it, and a failure there only warns), then logs each finished
-fantasy week's live comparison to MLflow once (fbb.ml.score --weekly; same skip, also only warns).
+fantasy week's live comparison to MLflow once (fbb.ml.score --weekly; same skip, also only warns) and scores the
+day's breakout alerts (python -m fbb.ml.breakout: ml.breakout_alerts; same skip, also only warns).
 Then the data checks in
 fbb.validate run; a failed check exits with code 1.
 """
@@ -102,6 +103,15 @@ def weekly_compare():
         print(f"--- WARN  weekly compare skipped: {type(e).__name__}: {str(e).strip()[:300]}")
 
 
+def serve_breakouts():
+    """fbb.ml.breakout as of today. Never fails the refresh: the dashboard keeps showing the last list, with its date."""
+    try:
+        from fbb.ml import breakout
+        breakout.score()
+    except Exception as e:                      # noqa: BLE001 (no value cache for last season, ...)
+        print(f"--- WARN  breakout alerts not scored: {type(e).__name__}: {str(e).strip()[:300]}")
+
+
 def summary():
     conn = get_conn()
     try:
@@ -125,7 +135,7 @@ if __name__ == "__main__":
     p.add_argument("--history", action="store_true", help="load every season of the league")
     p.add_argument("--full", action="store_true", help="refetch every day, not just new/recent")
     p.add_argument("--skip-load", action="store_true", help="rebuild only, no API calls")
-    p.add_argument("--skip-score", action="store_true", help="don't serve projections (fbb.ml.score)")
+    p.add_argument("--skip-score", action="store_true", help="don't serve projections or breakout alerts (fbb.ml.score, fbb.ml.breakout)")
     a = p.parse_args()
 
     if not a.skip_load:
@@ -140,6 +150,7 @@ if __name__ == "__main__":
     if not a.skip_score and not a.history and a.season == config.current_season():
         serve_projections()
         weekly_compare()
+        serve_breakouts()
     summary()
     if not validate.run():
         sys.exit(1)

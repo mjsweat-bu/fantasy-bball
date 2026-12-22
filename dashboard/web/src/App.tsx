@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  ApiError, formUrl, getJSON, leagueUrl, lineupUrl, modelHealthUrl, playerMapUrl, postApi, scheduleUrl, setTeamInUrl, setTradeInUrl, setViewInUrl, teamFromUrl,
+  ApiError, breakoutsUrl, formUrl, getJSON, leagueUrl, lineupUrl, modelHealthUrl, playerMapUrl, postApi, scheduleUrl, setTeamInUrl, setTradeInUrl, setViewInUrl, teamFromUrl,
   tradeFromUrl, tradeValuesUrl, viewFromUrl, waiversUrl, type TradeState, type View,
 } from "./api";
 import { Login } from "./components/Login";
@@ -11,7 +11,7 @@ import { STATIC } from "./staticData";
 interface StaticMeta { generated_at: string; sims: number; days: string[]; weeks: number[]; refresh?: string | null }
 const fmtUpdated = (iso: string) =>
   new Date(iso).toLocaleString(undefined, { weekday: "short", month: "numeric", day: "numeric", hour: "numeric", minute: "2-digit" });
-import type { Day, FormRow, LeagueResponse, LineupResponse, ModelHealthResponse, PlayerMapResponse, ScheduleRow, TeamsResponse, TradeValuesResponse, WaiverResponse } from "./types";
+import type { BreakoutResponse, Day, FormRow, LeagueResponse, LineupResponse, ModelHealthResponse, PlayerMapResponse, ScheduleRow, TeamsResponse, TradeValuesResponse, WaiverResponse } from "./types";
 import { dayLabel, monthDay, weekday } from "./format";
 import { LineupCard } from "./components/LineupCard";
 import { CategoryOdds } from "./components/CategoryOdds";
@@ -26,6 +26,7 @@ import { PlayerMap } from "./components/PlayerMap";
 import { Trade } from "./components/Trade";
 import { League } from "./components/League";
 import { ModelHealth } from "./components/ModelHealth";
+import { BreakoutTrack, BreakoutWatch } from "./components/BreakoutWatch";
 import { MY_BUILD, replacement, type ZScores } from "./zfit";
 import { CATS, type Cat } from "./types";
 
@@ -109,6 +110,10 @@ export default function App() {
   const [waivers, setWaivers] = useState<Record<string, WaiverResponse>>({});
   const [wLoading, setWLoading] = useState(false);
   const [wError, setWError] = useState<string | null>(null);
+
+  // breakout alerts: league-wide; the list on Start/sit, its track record on Model health
+  const [breakouts, setBreakouts] = useState<BreakoutResponse | null>(null);
+  const [breakoutError, setBreakoutError] = useState<string | null>(null);
 
   // team fit: the z-score model (loaded once) and the categories this team builds for
   const [zscores, setZscores] = useState<ZScores | null>(null);
@@ -261,6 +266,11 @@ export default function App() {
     if (view === "model" && !healthData && !healthError) loadHealth();
   }, [view, healthData, healthError, loadHealth]);
 
+  useEffect(() => {
+    if ((view !== "start" && view !== "model") || team == null || breakouts || breakoutError) return;
+    getJSON<BreakoutResponse>(breakoutsUrl(team)).then(setBreakouts).catch((e) => setBreakoutError(errText(e)));
+  }, [view, team, breakouts, breakoutError]);
+
   // keyed by the what-ifs too: pickups found before a new what-if was applied don't show as current
   const wKey = `${team}:${week}:${JSON.stringify(applied)}`;
   const loadWaivers = () => {
@@ -277,6 +287,8 @@ export default function App() {
   const refresh = async () => {
     await postApi("/api/refresh-cache").catch(() => undefined);
     setWaivers({});
+    setBreakouts(null);
+    setBreakoutError(null);
     loadBase();
     setMapData(null);
     setMapError(null);
@@ -446,6 +458,7 @@ export default function App() {
             </section>
           )}
           {healthData && <ModelHealth data={healthData} />}
+          <BreakoutTrack data={breakouts} error={breakoutError} />
         </main>
       )}
 
@@ -519,6 +532,7 @@ export default function App() {
               precomputed={STATIC} />
           </div>
         )}
+        <div className="span-2"><BreakoutWatch data={breakouts} error={breakoutError} /></div>
       </main>}
 
       <footer className="muted small foot">

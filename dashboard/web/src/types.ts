@@ -430,3 +430,34 @@ export interface ModelHealthResponse {
   source: string | null;
   note: string | null;
 }
+
+/** /api/breakouts: free agents whose role may grow over the next `horizon` days (src/fbb/ml/breakout.py). */
+export interface BreakoutPlayer {
+  espn_player_id: number;
+  nba_player_id: number;
+  player_name: string;
+  team: string;
+  positions: string | null;            // "PG,SG"
+  injury_status: string | null;
+  chance: number;
+  td_minutes: number;
+  l5_minutes: number;
+  td_z: number;                        // per-game 9-category value, on last season's scale
+  l5_z: number;
+  n_td: number;
+  teammates_out: string | null;
+}
+
+/** One finished list a week: how many of its top players broke out. */
+export interface BreakoutList { date: string; n: number; grew: number; useful: number; expected: number; last5_grew: number; all_n: number; all_grew: number; names: string[] }
+
+export interface BreakoutResponse {
+  as_of: string | null;
+  horizon: number;
+  top: number;
+  tested: { grew: number; useful: number; last5: number; random: number };
+  players: BreakoutPlayer[];
+  track_note: string | null;           // why the past lists couldn't be graded
+  track: { lists: BreakoutList[]; total: Omit<BreakoutList, "date" | "names"> | null; next_grade: string | null } | null;
+  note: string | null;
+}

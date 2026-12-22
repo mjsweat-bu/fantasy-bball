@@ -99,6 +99,7 @@ function fileFor(url: string): string {
     case "/api/trade-values": return "trade_values.json";   // likewise
     case "/api/league": return "league.json";               // likewise
     case "/api/model-health": return "model_health.json";   // likewise
+    case "/api/breakouts": return "breakouts.json";         // likewise
     case "/api/schedule": return `schedule_${team}.json`;
     case "/api/form": return `form_${team}.json`;
     case "/api/lineup":
