@@ -55,12 +55,12 @@ export const bestFreeAgents = (tv: TradeValuesResponse) =>
 
 /** Drops and free-agent pickups a team needs after a trade, on real roster spots (an injured player who
  *  can't be simulated still fills one). Over the limit: drop down to it, so open spots absorb incoming
- *  players first. Fewer players than before: refill to the old count. nOut includes chosen drops.
- *  Same rule as analysis/trade_values.py roster_moves(). */
+ *  players first. Fewer players than before: refill to the old count (at most the limit), so a team never
+ *  both drops and refills. nOut includes chosen drops. Same rule as analysis/trade_eval.py roster_moves(). */
 export function rosterMoves(nBefore: number, nOut: number, nIn: number, limit: number) {
   const after = nBefore - nOut + nIn;
   const drops = Math.max(after - limit, 0);
-  return { drops, pickups: Math.max(nBefore - (after - drops), 0) };
+  return { drops, pickups: Math.max(Math.min(nBefore, limit) - (after - drops), 0) };
 }
 
 // ---------------------------------------------------------------- partner's acceptance (trade_market.ipynb)

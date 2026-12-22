@@ -178,7 +178,13 @@ python analysis/trade_eval.py --team 4 \
 
 `--targets` are the categories you build for (the rest are punted). `--avail` scales a player's
 games-played rate (for example, for an injury). `--alt` adds another scenario, written
-`"Give A, B > Get C / Drop D"`. Run `--help` for the rest.
+`"A, B > C / D"`: give A and B, get C, drop D (the drop is optional). Roster spots are counted on
+the real rosters, so a player the simulation can't use still fills one. A side pushed over the
+18-player limit drops players: you drop your `--drop` players first, then whichever drop keeps the
+most simulated category wins; the partner drops its lowest-value players. A side left with fewer
+players than before picks up the best free agents. The dashboard's Trade page counts spots the same
+way but drops your lowest-value player instead of searching.
+Run `--help` for the rest.
 
 How it values players:
 
