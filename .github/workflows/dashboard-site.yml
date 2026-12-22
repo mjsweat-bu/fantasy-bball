@@ -81,7 +81,7 @@ jobs:
         id: nba
         if: steps.setup.outputs.run == 'true'
         continue-on-error: true
-        timeout-minutes: 12
+        timeout-minutes: 3             # it has blocked GitHub runners every time: two tries, then the ESPN fallback
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL_OWNER }}
         run: python -m fbb.ingest_nba

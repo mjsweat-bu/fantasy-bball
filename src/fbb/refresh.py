@@ -53,11 +53,14 @@ def build():
         conn.close()
 
 
-def load_nba(season):
-    """fbb.ingest_nba for a season. Never fails the refresh: the ESPN fallback fills the games it misses."""
+def load_nba(season, fallback):
+    """fbb.ingest_nba for a season. When stats.nba.com doesn't answer and the ESPN fallback runs after it
+    (fallback=True: the current season, not --history), only warns; any other error, or no fallback, fails."""
     try:
         ingest_nba.main([str(season)])
-    except Exception as e:                      # noqa: BLE001 (stats.nba.com blocks or throttles cloud servers)
+    except ingest_nba.Unavailable as e:
+        if not fallback:
+            raise
         print(f"--- WARN  NBA game logs not loaded: {type(e).__name__}: {str(e).strip()[:300]}")
 
 
@@ -128,8 +131,9 @@ if __name__ == "__main__":
     if not a.skip_load:
         argv = ["history"] if a.history else [str(a.season)]
         ingest.main(argv + (["--full"] if a.full else []))
-        load_nba(a.season)                 # NBA game logs; backfill with python -m fbb.ingest_nba 2022 2027
-        if not a.history and a.season == config.current_season():
+        live = not a.history and a.season == config.current_season()
+        load_nba(a.season, fallback=live)  # NBA game logs; backfill with python -m fbb.ingest_nba 2022 2027
+        if live:
             load_espn_box(a.season)        # ESPN box scores for games stats.nba.com hasn't delivered
             load_odds()                    # betting lines; backfill with python -m fbb.ingest_odds --backfill
     build()

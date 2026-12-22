@@ -167,8 +167,7 @@ GAMES_SQL = """
     WHERE g.game_date <= %(today)s
       AND (   (g.game_date >= %(since)s::date)
            OR (NOT EXISTS (SELECT 1 FROM logged l
-                           WHERE l.game_date = g.game_date AND l.team = CASE pt.abbrev WHEN 'PHL' THEN 'PHI'
-                                                                           WHEN 'PHO' THEN 'PHX' ELSE pt.abbrev END)
+                           WHERE l.game_date = g.game_date AND l.team = core.nba_team_abbrev(pt.abbrev))
                AND (b.espn_game_id IS NULL OR g.game_date >= %(today)s::date - %(refetch)s)))
     ORDER BY g.game_date, g.espn_game_id
 """

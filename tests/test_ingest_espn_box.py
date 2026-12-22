@@ -87,7 +87,7 @@ def test_made_attempted():
 def test_games_sql_skips_games_stats_nba_has():
     sql = box.GAMES_SQL
     assert "raw.nba_game_logs" in sql and "NOT EXISTS" in sql
-    assert "'PHL' THEN 'PHI'" in sql and "'PHO' THEN 'PHX'" in sql   # stats.nba.com abbreviations
+    assert "core.nba_team_abbrev(pt.abbrev)" in sql                  # stats.nba.com abbreviations (PHI/PHX)
 
 
 def test_validate_has_fallback_checks():
@@ -103,11 +103,39 @@ def test_refresh_never_fails_on_the_loaders(monkeypatch, capsys):
     from fbb import ingest_nba, refresh
 
     def blocked(argv):
-        raise RuntimeError("stats.nba.com kept failing for 2027 Regular Season")
+        raise ingest_nba.Unavailable("stats.nba.com kept failing for 2027 Regular Season")
     monkeypatch.setattr(ingest_nba, "main", blocked)
     monkeypatch.setattr(box, "main", lambda argv: (_ for _ in ()).throw(RuntimeError("ESPN answered 403")))
-    refresh.load_nba(2027)
+    refresh.load_nba(2027, fallback=True)
     refresh.load_espn_box(2027)
     out = capsys.readouterr().out
-    assert "WARN  NBA game logs not loaded: RuntimeError" in out
+    assert "WARN  NBA game logs not loaded: Unavailable" in out
     assert "WARN  ESPN box scores not loaded: RuntimeError: ESPN answered 403" in out
+
+
+def test_refresh_fails_on_nba_errors_without_fallback_or_that_are_bugs(monkeypatch):
+    pytest.importorskip("nba_api")
+    from fbb import ingest_nba, refresh
+
+    monkeypatch.setattr(ingest_nba, "main", lambda argv: (_ for _ in ()).throw(ingest_nba.Unavailable("blocked")))
+    with pytest.raises(ingest_nba.Unavailable):
+        refresh.load_nba(2024, fallback=False)       # --history / past season: no ESPN fallback behind it
+    monkeypatch.setattr(ingest_nba, "main", lambda argv: (_ for _ in ()).throw(KeyError("GAME_DATE")))
+    with pytest.raises(KeyError):
+        refresh.load_nba(2027, fallback=True)        # a bug, not a block
+
+
+def test_player_games_fallback_rule():
+    """core.player_games takes a whole game from ESPN only while stats.nba.com lacks it, mapped players only."""
+    sql = (Path(__file__).resolve().parents[1] / "sql" / "build" / "09_core_player_games.sql").read_text()
+    flat = " ".join(sql.split())
+    # in_nba_logs is per game: the home team on that date in raw.nba_game_logs, same season
+    assert ("LEFT JOIN logged l ON l.season = h.season AND l.game_date = h.game_date "
+            "AND l.team = core.nba_team_abbrev(ht.abbrev)") in flat
+    assert "l.team IS NOT NULL AS in_nba_logs" in flat
+    # the fallback rows: games stats.nba.com doesn't have, players with an NBA id
+    assert "FROM core.espn_box_scores e" in flat
+    assert "WHERE NOT e.in_nba_logs AND e.nba_player_id IS NOT NULL;" in flat
+    assert flat.count("UNION ALL") >= 1
+    # one row per game and player across both sources
+    assert "ALTER TABLE core.player_games ADD PRIMARY KEY (game_id, nba_player_id);" in flat
