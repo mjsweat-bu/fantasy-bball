@@ -1,7 +1,7 @@
 # The static dashboard on GitHub Pages. Scheduled and manual runs first refresh Neon (job `refresh`:
-# ESPN, stats.nba.com game logs, betting lines, rebuild, ML projections, data checks); every run then
-# pre-computes every team's start/sit, waivers, schedule and game logs, encrypts them with the shared
-# password, and publishes. Free on a public repo.
+# ESPN, stats.nba.com game logs, ESPN box scores for the games those miss, betting lines, rebuild,
+# ML projections, data checks); every run then pre-computes every team's start/sit, waivers, schedule
+# and game logs, encrypts them with the shared password, and publishes. Free on a public repo.
 #
 # Setup (once): repo Settings → Pages → Source: GitHub Actions. Then Settings → Secrets and
 # variables → Actions → Secrets: DASHBOARD_PASSWORD, DATABASE_URL (read-only Neon role),
@@ -32,9 +32,9 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  # python -m fbb.refresh in steps, so a stats.nba.com block (it sometimes refuses cloud servers) skips
-  # only the game logs: ESPN, odds, the rebuild and the projections still run. Not on push: a merge
-  # republishes the site from Neon as it is.
+  # python -m fbb.refresh in steps, so a stats.nba.com block (it refuses GitHub's runners) skips only the
+  # game logs, which ESPN's box scores then stand in for: ESPN, odds, the rebuild and the projections
+  # still run. Not on push: a merge republishes the site from Neon as it is.
   refresh:
     if: github.event_name != 'push'
     runs-on: ubuntu-latest
@@ -81,13 +81,22 @@ jobs:
         id: nba
         if: steps.setup.outputs.run == 'true'
         continue-on-error: true
-        timeout-minutes: 12
+        timeout-minutes: 3             # it has blocked GitHub runners every time: two tries, then the ESPN fallback
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL_OWNER }}
         run: python -m fbb.ingest_nba
       - name: Flag skipped game logs
         if: steps.setup.outputs.run == 'true' && steps.nba.outcome != 'success'
-        run: echo "::warning::stats.nba.com didn't answer; NBA game logs not updated, projections use box scores through the last load"
+        run: echo "::warning::stats.nba.com didn't answer; the games it hasn't delivered come from ESPN's box scores (next step)"
+      # Fallback: ESPN box scores for every played game stats.nba.com hasn't delivered (a no-op when it has
+      # them all). core.player_games uses them until stats.nba.com's rows arrive.
+      - name: Load ESPN box scores (fallback for games missing from stats.nba.com)
+        if: steps.setup.outputs.run == 'true'
+        continue-on-error: true
+        timeout-minutes: 10
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL_OWNER }}
+        run: python -m fbb.ingest_espn_box
       - name: Load betting lines
         if: steps.setup.outputs.run == 'true'
         continue-on-error: true

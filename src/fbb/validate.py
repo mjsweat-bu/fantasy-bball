@@ -180,7 +180,7 @@ CHECKS = [
     # Latest season only (core.seasons.is_active is true for every season, so it can't be used).
     # Past seasons keep known gaps: COVID postponements (Dec 2021), the LA fires (Jan 2025)
     # and NBA Cup knockout games.
-    Check("core.player_games", "latest season: NBA logs have every game ESPN scheduled, by date", """
+    Check("core.player_games", "latest season: box scores (stats.nba.com, else the ESPN fallback) have every game ESPN scheduled, by date", """
         WITH active AS (SELECT max(season) AS season FROM core.seasons),
         sched AS (SELECT season, game_date, count(*) / 2 AS games
                   FROM core.team_schedule
@@ -194,6 +194,60 @@ CHECKS = [
         FROM sched FULL JOIN logs USING (season, game_date)
         WHERE sched.games IS DISTINCT FROM logs.games""",
         severity="warn"),
+
+    Check("core.player_games", "one source per game: no team-date has rows from both stats.nba.com and ESPN", """
+        SELECT game_date, team, array_agg(DISTINCT source) AS sources, count(DISTINCT game_id) AS games
+        FROM core.player_games GROUP BY game_date, team HAVING count(DISTINCT game_id) > 1"""),
+
+    Check("core.player_games", "one row per player per date across sources", """
+        SELECT nba_player_id, game_date, array_agg(source) AS sources, count(*)
+        FROM core.player_games GROUP BY nba_player_id, game_date HAVING count(*) > 1"""),
+
+    # ---- core.espn_box_scores: ESPN box scores, the fallback for games stats.nba.com hasn't delivered ----
+    Check("core.espn_box_scores", "every stat parsed (core.int_or_null gave no nulls)", """
+        SELECT espn_game_id, espn_player_id, player_name
+        FROM core.espn_box_scores
+        WHERE num_nulls(minutes, pts, reb, oreb, dreb, ast, stl, blk, tov, fg3m, fg3a, fgm, fga, ftm, fta,
+                        pf, plus_minus, season_type, team, opponent) > 0""", requires="core.espn_box_scores"),
+
+    # An ESPN athlete with no stats.nba.com history (a debut while stats.nba.com is down) is left out of
+    # core.player_games. Fix: his NBA id (nba.com/player/<id>) into ref.player_xwalk_manual, then --skip-load.
+    Check("core.espn_box_scores", "fallback players map to an NBA player id", """
+        SELECT espn_game_id, game_date, espn_player_id, player_name, team, minutes
+        FROM core.espn_box_scores WHERE NOT in_nba_logs AND nba_player_id IS NULL""", severity="warn", requires="core.espn_box_scores"),
+
+    # Games where both sources exist must list the same players: a gap here is a DNP or mapping
+    # difference that would skew the ML features when ESPN fills in.
+    Check("core.espn_box_scores", "where stats.nba.com has the game too, both list the same players", """
+        WITH e AS (SELECT * FROM core.espn_box_scores WHERE in_nba_logs),
+        n AS (SELECT * FROM core.player_games
+              WHERE source = 'stats.nba.com' AND (game_date, team) IN (SELECT game_date, team FROM e))
+        SELECT coalesce(e.game_date, n.game_date) AS game_date, coalesce(e.team, n.team) AS team,
+               e.espn_player_id, n.nba_player_id, coalesce(e.player_name, n.player_name) AS player_name,
+               e.minutes AS espn_min, n.minutes AS nba_min
+        FROM e FULL JOIN n ON n.nba_player_id = e.nba_player_id AND n.game_date = e.game_date
+        WHERE e.espn_game_id IS NULL OR n.game_id IS NULL""", severity="warn", requires="core.espn_box_scores"),
+
+    # Stat corrections and ESPN's minute rounding make a few rows differ (2026-12: 98.8% of rows equal on
+    # all 12, minutes within 1 on all but one game); a lower rate means ESPN's format changed.
+    Check("core.espn_box_scores", "where stats.nba.com has the game too, >= 97% of rows agree on minutes and the 11 stats", """
+        SELECT count(*) AS rows, avg((e.minutes = n.minutes AND e.pts = n.pts AND e.reb = n.reb AND e.ast = n.ast
+                                     AND e.stl = n.stl AND e.blk = n.blk AND e.tov = n.tov AND e.fg3m = n.fg3m
+                                     AND e.fgm = n.fgm AND e.fga = n.fga AND e.ftm = n.ftm AND e.fta = n.fta)::int) AS agree
+        FROM core.espn_box_scores e
+        JOIN core.player_games n ON n.source = 'stats.nba.com' AND n.nba_player_id = e.nba_player_id
+                                AND n.game_date = e.game_date
+        WHERE e.in_nba_logs
+        HAVING avg((e.minutes = n.minutes AND e.pts = n.pts AND e.reb = n.reb AND e.ast = n.ast
+                    AND e.stl = n.stl AND e.blk = n.blk AND e.tov = n.tov AND e.fg3m = n.fg3m
+                    AND e.fgm = n.fgm AND e.fga = n.fga AND e.ftm = n.ftm AND e.fta = n.fta)::int) < 0.97""",
+        severity="warn", requires="core.espn_box_scores"),
+
+    # The fallback is a stopgap: rows ESPN supplies days ago mean stats.nba.com still isn't loading.
+    Check("core.player_games", "ESPN fallback is temporary: no ESPN-sourced game older than 3 days", """
+        SELECT game_date, count(DISTINCT game_id) AS games
+        FROM core.player_games WHERE source = 'espn' AND game_date < current_date - 3
+        GROUP BY game_date""", severity="warn"),
 
     # ---- raw.espn_injury_daily: one row per day per player (append-only, filled by the loader) ----
     Check("raw.espn_injury_daily", "one row per snapshot date and player", """

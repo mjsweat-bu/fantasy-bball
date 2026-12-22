@@ -21,6 +21,10 @@ SEASON_TYPES = ["Regular Season", "PlayIn", "Playoffs"]
 PAUSE = 2   # seconds between requests
 
 
+class Unavailable(RuntimeError):
+    """stats.nba.com kept failing (it blocks or throttles cloud servers); other errors are bugs and propagate."""
+
+
 def fetch(season, season_type):
     """Rows for one season/type as dicts, or [] if that type has no games yet."""
     for attempt in range(4):
@@ -37,7 +41,7 @@ def fetch(season, season_type):
             wait = 10 * 2 ** attempt
             print(f"    {season_type}: {type(e).__name__}, retrying in {wait}s")
             time.sleep(wait)
-    raise RuntimeError(f"stats.nba.com kept failing for {season} {season_type}")
+    raise Unavailable(f"stats.nba.com kept failing for {season} {season_type}")
 
 
 def load_season(conn, season):

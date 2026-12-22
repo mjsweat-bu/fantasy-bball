@@ -127,6 +127,20 @@ CREATE TABLE IF NOT EXISTS raw.espn_game_odds (
 );
 CREATE INDEX IF NOT EXISTS espn_game_odds_season ON raw.espn_game_odds (season);
 
+-- NBA box scores from ESPN's site API (site.api.espn.com/.../nba/summary?event={id}), one row per
+-- finished game, loaded by src/fbb/ingest_espn_box.py: the fallback for games raw.nba_game_logs
+-- doesn't have yet (stats.nba.com refuses GitHub's runners). espn_game_id = core.team_schedule.espn_game_id;
+-- game_date is the Eastern date from the schedule. payload is the summary slimmed to the header and
+-- box score (ingest_espn_box.slim): each athlete's stats are an object keyed by ESPN's column names.
+CREATE TABLE IF NOT EXISTS raw.espn_box_scores (
+    espn_game_id    bigint  PRIMARY KEY,
+    season          integer NOT NULL,
+    game_date       date    NOT NULL,
+    payload         jsonb   NOT NULL,
+    fetched_at      timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS espn_box_scores_season ON raw.espn_box_scores (season, game_date);
+
 -- Accent stripping for name matching in the player crosswalk (Jokić -> Jokic).
 CREATE EXTENSION IF NOT EXISTS unaccent;
 
