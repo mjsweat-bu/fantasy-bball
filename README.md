@@ -91,7 +91,7 @@ on all 11 stats and minutes. Details: [docs/data_contracts.md](docs/data_contrac
 |---|---|
 | `core.player_games` | NBA player × game: `season_type` (Regular Season / Play-In / Playoffs), opponent, home/away, minutes, box score, `espn_player_id`, ESPN `scoring_period`, `source` (`stats.nba.com`, or `espn` for a fallback game: `game_id` is then the ESPN game id) |
 | `core.espn_box_scores` | **ESPN game × ESPN player who played**, every game in `raw.espn_box_scores`, in `core.player_games`' columns, with `nba_player_id` (via `ref.player_xwalk`) and `in_nba_logs` (stats.nba.com has the game too) |
-| `core.team_schedule` | NBA team × game: opponent, home/away, fantasy week, previous game, `days_since_last_game`, `is_back_to_back` (every game appears twice, once per side) |
+| `core.team_schedule` | NBA team × game: opponent, home/away, fantasy week, `postponed` (never played; ESPN keeps it under its first date, and the make-up game gets a new id), previous game, `days_since_last_game`, `is_back_to_back` (rest skips postponed games; count games with `NOT postponed`; every game appears twice, once per side) |
 | `ref.player_xwalk` | NBA player id ↔ ESPN player id, with `match_method` (manual / name / name_team) |
 | `ref.player_xwalk_manual` | your hand fixes, kept across rebuilds |
 | `ml.player_projections` | **NBA player × game date × model version** (`'3'`, ... = the fbb-projection version that was `@champion`; `'v0'` = the v0 bar on the same rows): P(plays), line given he plays, minutes quantiles, `asof_date`, `scored_at`. Written by `python -m fbb.ml.score` (not rebuilt); each run replaces the rows dated from its as-of day on |
@@ -147,7 +147,8 @@ Player lines and P(plays) come from `ml.player_projections` (`--proj model`, the
 blend is used with a warning. Injury tags still apply: OUT / IR = 0, and any other tag (probable, day-to-day,
 questionable, doubtful) caps the model's P(plays) at that tag's chance in `src/fbb/league.py` `PLAY_PROB`.
 
-Lineups lock per game, so today's games that haven't tipped off are still simulated and can be chosen.
+Lineups lock per game, so today's games that haven't tipped off are still simulated and can be chosen;
+starters whose game has tipped keep their slots, and games under way count through ESPN's live score.
 In `--week` mode, each later day is optimized with the other days at the best 9-cat lineup, using
 today's injury tags. Rerun it each morning.
 

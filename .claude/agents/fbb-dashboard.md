@@ -31,8 +31,9 @@ cd dashboard/web && npm install && npm run build && cd ../..      # tsc + vite b
 ## Adding a page or league-wide panel (the pattern Player map / Trade / League follow)
 1. Logic in `analysis/<name>.py` (pure functions, testable with made-up frames) + SQL in `sql/analysis/`.
 2. One GET endpoint in `app.py`, cached, `?team=` checked; add it to the docstring list at the top.
-3. `export_static.py` writes one league-wide JSON; map its URL in `web/src/staticData.ts`. The file must
-   contain a `"player_name"`/`"team_name"` key so the workflow's leak grep catches an unencrypted copy.
+3. `export_static.py` writes one league-wide JSON; map its URL in `web/src/staticData.ts`. The workflow's
+   leak check fails the build on any published data file that isn't `{"iv", "ct"}` ciphertext (the manifest
+   aside), so new files are covered with no extra step.
 4. Tab in `App.tsx` via `?view=`; component in `components/`; README panel row + endpoint + SQL.
 5. Tests in `tests/` (no database): the pure logic, the payload shape, and the export path.
 

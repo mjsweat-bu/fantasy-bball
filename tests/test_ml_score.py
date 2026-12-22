@@ -63,6 +63,15 @@ def test_schedule_from_team_schedule_matches_the_backtests(nba):
         assert T.frame_equal(m[c], m[f"{c}_s"]), c
 
 
+def test_load_schedule_leaves_postponed_games_out(monkeypatch):
+    # a postponed game left in makes the team's next game a fake back-to-back in the served rest features
+    import fbb.db
+    seen = []
+    monkeypatch.setattr(fbb.db, "read_sql", lambda sql: seen.append(" ".join(sql.split())) or pd.DataFrame())
+    S.load_schedule(2027)
+    assert "FROM core.team_schedule WHERE season = 2027 AND NOT postponed" in seen[0]
+
+
 def test_rows_cover_the_horizon_once_per_player_game_and_version(nba):
     pg, ps, pos, sched = nba
     rows = rows_for(pg, ps, pos, sched)

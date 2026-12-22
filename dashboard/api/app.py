@@ -253,9 +253,13 @@ def lineup_payload(R):
     has_game_today = lambda p: target in R["games"].get(p["pro"], {})
     out = [p["name"] for p in mine if R["has_game"](p["pro"], target) and p["p_play"] == 0]
     no_game = [p["name"] for p in mine if not has_game_today(p)]
-    # players sitting in an active slot on ESPN who can't help that day: bench them
+    # players sitting in an active slot on ESPN who can't help that day: bench them. Not the ones whose game has
+    # tipped (R["locked"]): ESPN keeps those where they are, and a starter among them holds his slot
+    locked_names = {p["name"] for p in R["locked"]}
     wasted = [p["name"] for p in mine if p["slot"] not in (lineup.BENCH_SLOT, lineup.IR_SLOT)
-              and (not R["has_game"](p["pro"], target) or p["p_play"] == 0)]
+              and p["name"] not in locked_names and (not R["has_game"](p["pro"], target) or p["p_play"] == 0)]
+    locked_starters = sorted(({"slot": lineup.SLOT_OF_ID[p["slot"]], "name": p["name"]} for p in R["locked"]
+                              if p["slot"] in lineup.SLOT_OF_ID), key=lambda x: lineup.SLOTS.index(x["slot"]))
     score = None
     if R["live"]:
         r0 = compare(R["base_me"], R["base_opp"])
@@ -277,7 +281,8 @@ def lineup_payload(R):
         "moves": {"start": [p["name"] for p in players if p["start"] and p["now"] in ("BE", "IR")],
                   "bench": [p["name"] for p in players if not p["start"] and p["now"] not in ("BE", "IR")] + wasted},
         "players": players,
-        "not_counted": out, "locked": [p["name"] for p in R["locked"]], "no_game": no_game,
+        "not_counted": out, "locked": [p["name"] for p in R["locked"]], "locked_starters": locked_starters,
+        "no_game": no_game,
         "compared": compared,
         "categories": [{"cat": SIM_TO_CAT[c], "me": cats9(best["my_mean"])[SIM_TO_CAT[c]],
                         "opp": cats9(R["tot_opp"].mean(0))[SIM_TO_CAT[c]], "p_win": p}

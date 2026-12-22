@@ -44,7 +44,8 @@ How it decides:
    happen, re-plan every remaining day, and rank by the change in P(win week).
    Before the swap the dropped player still plays, after it the free agent does,
    so the best add day is reported, with the latest day that's just as good.
-   Once today's first game has tipped, adds count from tomorrow.
+   Once today's first game has tipped, adds count from tomorrow. Games under way count through
+   ESPN's live score; they aren't planned or simulated, and their starters keep their slots.
 6. --week N previews a later matchup: that opponent, every day of that week,
    totals starting at zero, today's rosters.
 """
@@ -220,6 +221,10 @@ class Week:
     first_add: int = 0         # index into days of the first day an add can play
     labels: dict = field(default_factory=dict)    # scoring period -> "Thu 11/19"
     preview: bool = False      # a later week (--week): no games played yet
+    held_me: list = field(default_factory=list)    # slots my starters whose game has tipped hold today
+    held_opp: list = field(default_factory=list)   # the same for the opponent
+    locked: set = field(default_factory=set)       # my players whose game today has tipped (any slot)
+    in_progress: bool = False  # some of today's games have tipped: they count through the live score only
 
     def label(self, sp):
         return self.labels.get(sp, f"day {sp}")
@@ -233,7 +238,8 @@ def team_name(t, names=None):
 
 
 def totals(side):
-    by_stat = (side.get("cumulativeScore") or {}).get("scoreByStat") or {}
+    """Week totals so far. The live score counts games in progress too, which build() then leaves unsimulated."""
+    by_stat = (side.get("cumulativeScoreLive") or side.get("cumulativeScore") or {}).get("scoreByStat") or {}
     return {int(k): float(v.get("score") or 0) for k, v in by_stat.items()}
 
 
@@ -432,12 +438,17 @@ def best_lineup(candidates, slots, allow_empty=True):
     return {candidates[r][0].id: slots[c] for r, c in zip(rows, cols) if c < k and cost[r, c] < 0}
 
 
-def plan(players, days, slots, value_fn, allow_empty):
-    """Lineups for each day: list of [(player, prob)] and the per-day assignments."""
+def plan(players, days, slots, value_fn, allow_empty, held_today=()):
+    """Lineups for each day: list of [(player, prob)] and the per-day assignments.
+    held_today: slots that starters whose game has tipped hold on days[0] (lineups lock per game)."""
     lineups, assignments = [], []
-    for sp in days:
+    for i, sp in enumerate(days):
+        free = list(slots)
+        for s in (held_today if i == 0 else ()):
+            if s in free:
+                free.remove(s)
         cands = [(p, value_fn(p) * p.play_prob) for p in players if sp in p.games and p.play_prob > 0]
-        lineup = best_lineup(cands, slots, allow_empty)
+        lineup = best_lineup(cands, free, allow_empty)
         by_id = {p.id: p for p, _ in cands}
         lineups.append([(by_id[i], by_id[i].play_prob) for i in lineup])
         assignments.append(lineup)
@@ -463,7 +474,7 @@ def solve(week, mine, opp_lineups, scale, iterations=3):
     so the next plan benches players to protect FG%/FT%, loses the lead, and so on.
     Every plan tried is scored, and the one with the best P(win week) is kept."""
     gen = lambda p: generic_value(p, week.cats, week.reverse, scale) + 10.0   # noqa: E731
-    my_lineups, assignments = plan(mine, week.days, week.slots, gen, allow_empty=False)
+    my_lineups, assignments = plan(mine, week.days, week.slots, gen, allow_empty=False, held_today=week.held_me)
     best = None
     for i in range(iterations + 1):
         odds = category_odds(week, my_lineups, opp_lineups)
@@ -474,7 +485,7 @@ def solve(week, mine, opp_lineups, scale, iterations=3):
         if i == iterations:
             break
         val = lambda p, odds=odds, lev=cand.lev: leverage_value(p, week, odds, lev)   # noqa: E731
-        my_lineups, assignments = plan(mine, week.days, week.slots, val, allow_empty=True)
+        my_lineups, assignments = plan(mine, week.days, week.slots, val, allow_empty=True, held_today=week.held_me)
     return best
 
 
@@ -610,10 +621,17 @@ def render(week, mine, opp_lineups, base, pickups, abbrevs, today_date, acq_note
             note.append("**move in** (on your bench)")
         lines.append(f"| {SLOT_NAMES[slot]} | {p.name} | {game_label(p, week.today, abbrevs)} | {'; '.join(note)} |")
         used.add(pid)
-    empty = len(week.slots) - len(starters)
+    for p in sorted((p for p in mine if p.id in week.locked and p.slot not in (BENCH, IR)),
+                    key=lambda p: order.get(p.slot, 99)):
+        lines.append(f"| {SLOT_NAMES[p.slot]} | {p.name} | started | locked in on ESPN |")
+    empty = len(week.slots) - len(week.held_me) - len(starters)
     if empty:
         lines.append(f"| — | *{empty} slot{'s' if empty > 1 else ''} empty: not enough players with a game* | | |")
     lines.append("")
+    if week.in_progress:
+        lines.append("_Games already under way count through ESPN's live score so far; the rest of them isn't "
+                     "simulated (for either team)._")
+        lines.append("")
 
     val = {p.id: leverage_value(p, week, base.odds, base.lev) for p in mine}
 
@@ -626,7 +644,8 @@ def render(week, mine, opp_lineups, base, pickups, abbrevs, today_date, acq_note
             return f"optional sit: hurts {', '.join(hurt_cats(p, week, base))}"
         return "no slot left"
 
-    move_out = [p for p in mine if p.slot not in (BENCH, IR) and p.id not in used and not week.preview]
+    move_out = [p for p in mine if p.slot not in (BENCH, IR) and p.id not in used and p.id not in week.locked
+                and not week.preview]
     if move_out:
         lines.append("**Move to bench:** " + ", ".join(f"{p.name} ({why_sit(p)})" for p in move_out))
     sitting = [p for p in mine if week.today in p.games and p.id not in used
@@ -716,7 +735,7 @@ def render(week, mine, opp_lineups, base, pickups, abbrevs, today_date, acq_note
         lines.append("_Preview from today's rosters and injury tags; both teams start at zero. "
                      "Waiver moves are planned for days of that week._")
     lines.append(f"_Live from ESPN {datetime.now(ET):%-I:%M%p ET}. Injury tags change during the day: "
-                 "recheck DTD/Q players before tip-off. Lines blend season, last-15 and ESPN projections._")
+                 "recheck DTD/Q players before tip-off._")
     return "\n".join(lines)
 
 
@@ -829,6 +848,24 @@ def build(live, team_id, today_date=None, week_no=None, avail=None, keep=(), now
         apply_projections(everyone + free_agents, proj, today_date)
         blend_only = apply_projections(mine + opp, proj, today_date)
     attach_games(mine + opp + free_agents, pro_teams, days)
+    # Today's games that have tipped count through ESPN's live score (totals()), so they're neither planned nor
+    # simulated, and the starters in them keep their slots today: ESPN locks a player once his game starts.
+    if not preview:
+        tipped_teams = {t["id"] for t in pro_teams for g in t.get("proGamesByScoringPeriod", {}).get(str(today), [])[:1]
+                  if datetime.fromtimestamp(g["date"] / 1000, tz=timezone.utc) <= now}      # NBA teams
+        for p in mine + opp + free_agents:
+            if p.pro_team in tipped_teams:
+                p.games.pop(today, None)
+
+        def held(team):
+            """Slots held today by starters whose game has tipped. From the raw roster, so a starter
+            make_player() leaves out (no stat line yet, e.g. a call-up) still holds his."""
+            return [e.get("lineupSlotId", BENCH) for e in team["roster"]["entries"]
+                    if e.get("lineupSlotId", BENCH) not in (BENCH, IR)
+                    and e["playerPoolEntry"]["player"].get("proTeamId") in tipped_teams]
+        week.held_me, week.held_opp = held(teams[team_id]), held(teams[opp_side["teamId"]])
+        week.locked = {p.id for p in mine if p.pro_team in tipped_teams}
+        week.in_progress = bool(tipped_teams)
     for p in mine + opp + free_agents:
         if avail and p.name in avail:
             p.avail = float(avail[p.name])
@@ -838,7 +875,7 @@ def build(live, team_id, today_date=None, week_no=None, avail=None, keep=(), now
         p.season_value = generic_value(p, cats, reverse, scale)
 
     gen = lambda p: generic_value(p, cats, reverse, scale) + 10.0   # noqa: E731
-    opp_lineups, _ = plan(opp, days, week.slots, gen, allow_empty=False)
+    opp_lineups, _ = plan(opp, days, week.slots, gen, allow_empty=False, held_today=week.held_opp)
     base = solve(week, mine, opp_lineups, scale)
     roster_win, pickups = waiver_moves(week, mine, free_agents, opp_lineups, base, scale, keep=set(keep))
 

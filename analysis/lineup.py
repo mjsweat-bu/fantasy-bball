@@ -26,7 +26,8 @@ Method:
      legal lineup (PG SG SF PF C UT UT) from the players who actually play, ranked by 9-cat
      z-score. The same goes for the opponent on the target day: managers can react to news.
      Lineups lock per game (INDIVIDUAL_GAME), so today's games that haven't tipped off are still
-     simulated; games already started count only through the live score.
+     simulated; games already started count only through the live score, and the starters in them
+     keep their slots (free_slots), for both teams.
   5. The decision: every legal set of your players who have a game on the target day is scored
      on the same random draws. Your choice is made before you know who sits, so a starter who
      sits scores 0. The lineup with the highest P(win week) is recommended (exact ties go to more
@@ -146,40 +147,42 @@ def draw(rng, means):
     return out
 
 
-def legal(players):
-    """Slot for each player if they can all start together, else None."""
-    if len(players) > len(SLOTS): return None
+def legal(players, slots=SLOTS):
+    """Slot for each player if they can all start together in `slots` (default: every lineup slot), else None."""
+    if len(players) > len(slots): return None
     if not players: return []
-    M = np.array([[0 if s in p['elig'] or s == 'UT' else 1 for s in SLOTS] for p in players])
+    M = np.array([[0 if s in p['elig'] or s == 'UT' else 1 for s in slots] for p in players])
     r, c = linear_sum_assignment(M)
     if M[r, c].sum(): return None
     out = [None] * len(players)
-    for ri, ci in zip(r, c): out[ri] = SLOTS[ci]
+    for ri, ci in zip(r, c): out[ri] = slots[ci]
     return out
 
 
-def best_starters(players, val, avail):
-    """Indices of the highest-value legal lineup among available players (most starters first)."""
+def best_starters(players, val, avail, slots=SLOTS):
+    """Indices of the highest-value legal lineup in `slots` among available players (most starters first)."""
     idx = np.flatnonzero(avail)
-    if not len(idx): return idx
-    M = np.array([[-(val[i] + 100) if (s == 'UT' or s in players[i]['elig']) else 1e6 for s in SLOTS] for i in idx])
+    if not len(idx) or not len(slots): return idx[:0]
+    M = np.array([[-(val[i] + 100) if (s == 'UT' or s in players[i]['elig']) else 1e6 for s in slots] for i in idx])
     r, c = linear_sum_assignment(M)
     return idx[r[M[r, c] < 1e5]]
 
 
-def sim_team(rng, players, val, days, has_game, sims):
+def sim_team(rng, players, val, days, has_game, sims, free=None):
     """Totals [sims, LINE] over days, best lineup each day from who actually plays.
-    has_game(pro team, day): a game that day that hasn't started yet."""
+    has_game(pro team, day): a game that day that hasn't started yet. free(day): the slots still open
+    that day (default: all; on a day in progress, starters whose game has tipped keep theirs)."""
     tot = np.zeros((sims, len(LINE)))
     pp = np.array([p['p_play'] for p in players]); lines = np.stack([p['line'] for p in players])
     for d in days:
         plays = np.array([has_game(p['pro'], d) for p in players])
         if not plays.any(): continue
+        slots = SLOTS if free is None else free(d)
         avail = (rng.random((sims, len(players))) < pp) & plays
         mask = np.zeros_like(avail); cache = {}
         for s in range(sims):
             key = avail[s].tobytes()
-            if key not in cache: cache[key] = best_starters(players, val, avail[s])
+            if key not in cache: cache[key] = best_starters(players, val, avail[s], slots)
             mask[s, cache[key]] = True
         tot += (draw(rng, np.broadcast_to(lines, (sims,) + lines.shape)) * mask[..., None]).sum(1)
     return tot
@@ -206,7 +209,7 @@ def analyze(team, target_date=None, overrides=None, sims=10000, seed=7, proj=Non
         for k in range(8):
             try: return analyze(team, start + timedelta(days=k), overrides, sims, seed, proj, proj_note)
             except LineupError: continue
-        raise LineupError(f'no day in the next week where you have a player left to start')
+        raise LineupError('no day in the next week where you have a player left to start')
     season = config.current_season()
     if isinstance(target_date, str): target_date = date.fromisoformat(target_date)
     overrides = overrides or {}
@@ -238,11 +241,25 @@ def analyze(team, target_date=None, overrides=None, sims=10000, seed=7, proj=Non
         """A game on day sp that hasn't tipped off (lineups lock per game)."""
         g = games.get(pro_id, {}).get(sp)
         return g is not None and (sp > today or g[0] > now)
+
+    def free_slots(team_id, sp):
+        """SLOTS minus those held on day sp by starters whose game has tipped: ESPN locks them where they are.
+        From the raw roster, so a starter roster() leaves out (no stat line yet, e.g. a call-up) still counts."""
+        out = list(SLOTS)
+        for e in teams[team_id]['roster']['entries']:
+            s, pro_id = SLOT_OF_ID.get(e.get('lineupSlotId')), e['playerPoolEntry']['player'].get('proTeamId')
+            if s in out and sp in games.get(pro_id, {}) and not has_game(pro_id, sp):
+                out.remove(s)
+        return out
     names = {t['id']: t['name'].strip() for t in lg['teams']}
 
     d = req.league_get(params={'view': ['mMatchupScore', 'mScoreboard', 'mRoster'], 'scoringPeriodId': target})
     mp = matchup_period_for_day(req, target)
-    m = next(x for x in d['schedule'] if x['matchupPeriodId'] == mp and team in (x['home']['teamId'], x['away']['teamId']))
+    # playoff byes are schedule entries with no 'away' side
+    m = next((x for x in d['schedule'] if x['matchupPeriodId'] == mp
+              and team in (x['home']['teamId'], x.get('away', {}).get('teamId'))), None)
+    if m is None or 'away' not in m:
+        raise LineupError(f'team {team} has no opponent in week {mp} (a playoff bye, or out of the playoffs)')
     me_side, opp_side = (m['home'], m['away']) if m['home']['teamId'] == team else (m['away'], m['home'])
     opp_id = opp_side['teamId']
     lo, hi = period_days(req, target, mp, today, final)
@@ -265,12 +282,14 @@ def analyze(team, target_date=None, overrides=None, sims=10000, seed=7, proj=Non
     val_me, val_opp = np.array([p['z']['z9'] for p in mine]), np.array([p['z']['z9'] for p in theirs])
 
     rng = np.random.default_rng(seed); S = sims
-    rest_me = sim_team(rng, mine, val_me, [x for x in sim_days if x != target], has_game, S)
-    tot_opp = base_opp + sim_team(rng, theirs, val_opp, sim_days, has_game, S)
+    rest_me = sim_team(rng, mine, val_me, [x for x in sim_days if x != target], has_game, S,
+                       lambda sp: free_slots(team, sp))
+    tot_opp = base_opp + sim_team(rng, theirs, val_opp, sim_days, has_game, S, lambda sp: free_slots(opp_id, sp))
 
     # target day: my candidates' draws; availability is unknown when I set the lineup
     C_ = [p for p in mine if has_game(p['pro'], target) and p['p_play'] > 0]
     locked = [p for p in mine if target in games.get(p['pro'], {}) and not has_game(p['pro'], target)]
+    free = free_slots(team, target)          # the target day's lineup fills only the slots locked starters don't hold
     if not C_: raise LineupError(f'none of your players has a game left to start on {target_date}')
     plays = rng.random((S, len(C_))) < np.array([p['p_play'] for p in C_])
     tdraw = draw(rng, np.broadcast_to(np.stack([p['line'] for p in C_]), (S, len(C_), len(LINE)))) * plays[..., None]
@@ -283,9 +302,9 @@ def analyze(team, target_date=None, overrides=None, sims=10000, seed=7, proj=Non
         return {'tot': tot, 'r': r, 'win': win, 'cats': cats}
 
     evals = []
-    for k in range(len(C_) + 1):
+    for k in range(min(len(C_), len(free)) + 1):
         for c in itertools.combinations(range(len(C_)), k):
-            slots = legal([C_[j] for j in c])
+            slots = legal([C_[j] for j in c], free)
             if slots is None: continue
             x = sims_for(c)
             evals.append({'set': c, 'slots': slots, 'p_win': x['win'].mean(), 'cats': x['cats'].mean(),
@@ -293,9 +312,9 @@ def analyze(team, target_date=None, overrides=None, sims=10000, seed=7, proj=Non
     best = max(evals, key=lambda e: (e['p_win'], e['cats']))
     find = lambda c: next(e for e in evals if set(e['set']) == set(c))
     current = [j for j, p in enumerate(C_) if p['slot'] not in (BENCH_SLOT, IR_SLOT)]
-    greedy = best_starters(C_, np.array([p['z']['z9'] for p in C_]), np.ones(len(C_), bool))
+    greedy = best_starters(C_, np.array([p['z']['z9'] for p in C_]), np.ones(len(C_), bool), free)
     compared = {'RECOMMENDED': best, 'best 9-cat (z9) lineup': find(list(greedy))}
-    if legal([C_[j] for j in current]) is not None: compared['as currently set on ESPN'] = find(current)
+    if legal([C_[j] for j in current], free) is not None: compared['as currently set on ESPN'] = find(current)
     compared['start nobody'] = find([])
 
     # lineups statistically tied with the best (paired difference within 2 standard errors);
@@ -318,7 +337,7 @@ def analyze(team, target_date=None, overrides=None, sims=10000, seed=7, proj=Non
                          'if_out': [C_[k]['name'] for k in wo['set'] if k not in best['set']] if j in best['set'] else []})
 
     return dict(team=team, opp_id=opp_id, names=names, mp=mp, lo=lo, hi=hi, target=target, target_date=target_date,
-                today=today, live=live, sp_dates=sp_dates, games=games, has_game=has_game, locked=locked,
+                today=today, live=live, sp_dates=sp_dates, games=games, has_game=has_game, locked=locked, free=free,
                 official=official, now=now, sim_days=sim_days,
                 base_me=base_me, base_opp=base_opp, mine=mine, theirs=theirs, cands=C_, rest_me=rest_me,
                 tot_opp=tot_opp, tdraw=tdraw, plays=plays, evals=evals, best=best, compared=compared,

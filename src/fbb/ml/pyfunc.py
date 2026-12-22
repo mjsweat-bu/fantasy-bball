@@ -230,7 +230,7 @@ def register(features_dir=F.OUT_DIR, boot: int | None = None, do_register: bool 
     check_serving_input(full, M.feature_list(), extra=M.FALLBACK_COLS)   # a full build passes the guard, every season
     openers = season_openers(full)
     df = full[full["split"].isin(["train", "valid"])].reset_index(drop=True)
-    train, valid = df[df["split"] == "train"], df[df["split"] == "valid"]
+    train = df[df["split"] == "train"]
     seasons = sorted(int(s) for s in train["season"].unique())
     model = (fit or (lambda d: M.Composite(M.feature_list()).fit(d)))(train)
     scored, report, cmp, score = score_split(df, model, "valid", boot)

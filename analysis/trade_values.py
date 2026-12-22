@@ -141,7 +141,7 @@ def build(season, m=None):
     missing = set(played.astype(int)) - set(m.A[m.A.season == season].PLAYER_ID.astype(int))  # no age: left out
     last = read_sql(f"SELECT max(game_date) AS d FROM core.player_games WHERE season = {int(season)} "
                     "AND season_type = 'Regular Season'").d.iloc[0]
-    league = read_sql(f"SELECT payload FROM raw.espn_league WHERE season = {int(season)}").payload[0]
+    league = read_sql(f"SELECT payload FROM raw.espn_league WHERE season = {int(season)} AND kind = 'league'").payload[0]
     return payload(m, players, season, len(missing), games_through=last, roster_limit=roster_limit(league))
 
 

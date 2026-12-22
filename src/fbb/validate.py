@@ -34,15 +34,16 @@ CHECKS = [
         FROM core.team_schedule GROUP BY espn_game_id
         HAVING count(*) FILTER (WHERE is_home) <> 1"""),
 
-    Check("core.team_schedule", "the two sides of a game agree on teams and date", """
-        SELECT a.espn_game_id, a.team, a.opponent, a.game_date
+    Check("core.team_schedule", "the two sides of a game agree on teams, date and postponed", """
+        SELECT a.espn_game_id, a.team, a.opponent, a.game_date, a.postponed
         FROM core.team_schedule a
         WHERE NOT EXISTS (
             SELECT 1 FROM core.team_schedule b
             WHERE b.espn_game_id = a.espn_game_id
               AND b.pro_team_id = a.opponent_pro_team_id
               AND b.opponent_pro_team_id = a.pro_team_id
-              AND b.game_date = a.game_date)"""),
+              AND b.game_date = a.game_date
+              AND b.postponed = a.postponed)"""),
 
     Check("core.team_schedule", "team and opponent names are filled in (ref.pro_teams join)", """
         SELECT espn_game_id, pro_team_id, opponent_pro_team_id, team, opponent
@@ -51,9 +52,10 @@ CHECKS = [
     Check("core.team_schedule", "no team plays itself", """
         SELECT espn_game_id, team FROM core.team_schedule WHERE pro_team_id = opponent_pro_team_id"""),
 
+    # Postponed games (still in ESPN's schedule under their first date) are left out of every count of games.
     Check("core.team_schedule", "exactly one opening night (null prev_game_date) per team-season", """
         SELECT season, team, count(*) FILTER (WHERE prev_game_date IS NULL) AS null_prev
-        FROM core.team_schedule GROUP BY season, team
+        FROM core.team_schedule WHERE NOT postponed GROUP BY season, team
         HAVING count(*) FILTER (WHERE prev_game_date IS NULL) <> 1"""),
 
     Check("core.team_schedule", "previous games come before this game", """
@@ -72,9 +74,25 @@ CHECKS = [
         LEFT JOIN core.team_schedule t ON t.espn_game_id = 401910034 AND t.team = e.team
         WHERE t.team IS NULL OR t.is_home <> e.is_home OR t.is_back_to_back <> e.b2b"""),
 
+    Check("core.team_schedule", "rest skips postponed games: none is a previous game, and their own rest columns are empty", """
+        SELECT t.espn_game_id, t.team, t.game_date, t.postponed, t.prev_game_date, t.prev_game_date_any_season
+        FROM core.team_schedule t
+        WHERE (t.postponed AND (t.prev_game_date IS NOT NULL OR t.prev_game_date_any_season IS NOT NULL
+                                OR t.is_back_to_back))
+           OR EXISTS (SELECT 1 FROM core.team_schedule p
+                      WHERE p.postponed AND p.pro_team_id = t.pro_team_id
+                        AND p.game_date IN (t.prev_game_date, t.prev_game_date_any_season))"""),
+
+    # The make-up game was a fake back-to-back while the postponed one counted as GSW's and MIN's previous game.
+    Check("core.team_schedule", "known answer: 401810499 (MIN-GSW, 2026-01-24) is postponed, and its make-up 401857824 the next day isn't a back-to-back", """
+        SELECT e.espn_game_id, e.postponed AS want_postponed, t.team, t.postponed, t.is_back_to_back
+        FROM (VALUES (401810499, true), (401857824, false)) AS e(espn_game_id, postponed)
+        LEFT JOIN core.team_schedule t USING (espn_game_id)
+        WHERE t.team IS NULL OR t.postponed <> e.postponed OR t.is_back_to_back"""),
+
     Check("core.team_schedule", "games per team-season between 80 and 85", """
         SELECT season, team, count(*) AS games
-        FROM core.team_schedule GROUP BY season, team
+        FROM core.team_schedule WHERE NOT postponed GROUP BY season, team
         HAVING count(*) NOT BETWEEN 80 AND 85""", severity="warn"),
     # 82 regular-season games, plus NBA Cup knockout games (up to 85 seen). The current
     # season shows 80 until the Cup knockout games are scheduled.
@@ -160,6 +178,25 @@ CHECKS = [
         GROUP BY pd.season, pd.scoring_period, pd.team_id
         HAVING count(*) > 7"""),
 
+    # fbb.ingest skips a day ESPN answers without matchups and says nothing, so a stale or short ESPN load
+    # shows here: the last fantasy day with NBA games that's over (from 6 AM Eastern the next morning, after
+    # late West Coast games) must be loaded. Latest season, fantasy season only (first..final scoring
+    # period), in season only (a game day in the last 10 days).
+    Check("core.player_days", "latest season: loaded through the last fantasy day with NBA games that's over", """
+        WITH active AS (SELECT * FROM core.seasons WHERE season = (SELECT max(season) FROM core.seasons)),
+        nba_today AS (SELECT ((now() AT TIME ZONE 'America/New_York') - interval '6 hours')::date AS d),
+        last_day AS (SELECT t.season, t.game_date, t.scoring_period
+                     FROM core.team_schedule t, active a, nba_today n
+                     WHERE t.season = a.season
+                       AND t.scoring_period BETWEEN a.first_scoring_period AND a.final_scoring_period
+                       AND t.game_date < n.d AND t.game_date >= n.d - 10
+                     ORDER BY t.game_date DESC LIMIT 1)
+        SELECT l.season, l.game_date, l.scoring_period AS should_reach,
+               (SELECT max(pd.scoring_period) FROM core.player_days pd WHERE pd.season = l.season) AS loaded_through
+        FROM last_day l
+        WHERE NOT EXISTS (SELECT 1 FROM core.player_days pd
+                          WHERE pd.season = l.season AND pd.scoring_period >= l.scoring_period)"""),
+
     # ---- core.player_games: one row per NBA player per game (stats.nba.com) ----
     Check("core.player_games", "one row per game and player", """
         SELECT game_id, nba_player_id, count(*)
@@ -177,23 +214,45 @@ CHECKS = [
         FROM core.player_games
         WHERE season_type = 'Regular Season' AND scoring_period IS NULL"""),
 
-    # Latest season only (core.seasons.is_active is true for every season, so it can't be used).
-    # Past seasons keep known gaps: COVID postponements (Dec 2021), the LA fires (Jan 2025)
-    # and NBA Cup knockout games.
+    # Latest season only (core.seasons.is_active is true for every season, so it can't be used); with
+    # postponed games left out, 2022-2026 match on every date too. Dates are Eastern (current_date is UTC
+    # on Neon), and both sides stop before today, so a game that finishes and loads today isn't flagged.
     Check("core.player_games", "latest season: box scores (stats.nba.com, else the ESPN fallback) have every game ESPN scheduled, by date", """
         WITH active AS (SELECT max(season) AS season FROM core.seasons),
+        today AS (SELECT (now() AT TIME ZONE 'America/New_York')::date AS d),
         sched AS (SELECT season, game_date, count(*) / 2 AS games
                   FROM core.team_schedule
-                  WHERE season IN (SELECT season FROM active) AND game_date < current_date
+                  WHERE season IN (SELECT season FROM active) AND NOT postponed
+                    AND game_date < (SELECT d FROM today)
                   GROUP BY season, game_date),
         logs AS (SELECT season, game_date, count(DISTINCT game_id) AS games
                  FROM core.player_games
                  WHERE season IN (SELECT season FROM active) AND season_type = 'Regular Season'
+                   AND game_date < (SELECT d FROM today)
                  GROUP BY season, game_date)
         SELECT season, game_date, sched.games AS scheduled, logs.games AS logged
         FROM sched FULL JOIN logs USING (season, game_date)
         WHERE sched.games IS DISTINCT FROM logs.games""",
         severity="warn"),
+
+    # The warning above can't stop a stale load: fbb.refresh only warns when stats.nba.com is blocked, and
+    # again when the ESPN fallback fails too. The last NBA game day that's over (from 6 AM Eastern the next
+    # morning, after late West Coast games and overtime) needs box scores for at least half its games,
+    # postponed games aside. Days without games (Christmas Eve, the All-Star break) are skipped. Latest
+    # season, in season only: no game day in the last 10 days (the off-season) means nothing to check.
+    Check("core.player_games", "latest season: the last NBA game day that's over has box scores for at least half its games", """
+        WITH active AS (SELECT max(season) AS season FROM core.seasons),
+        nba_today AS (SELECT ((now() AT TIME ZONE 'America/New_York') - interval '6 hours')::date AS d),
+        last_day AS (SELECT t.game_date, count(*) / 2 AS games
+                     FROM core.team_schedule t, active a, nba_today n
+                     WHERE t.season = a.season AND NOT t.postponed
+                       AND t.game_date < n.d AND t.game_date >= n.d - 10
+                     GROUP BY t.game_date
+                     ORDER BY t.game_date DESC LIMIT 1)
+        SELECT l.game_date, l.games AS scheduled, count(DISTINCT p.game_id) AS logged
+        FROM last_day l LEFT JOIN core.player_games p ON p.game_date = l.game_date
+        GROUP BY l.game_date, l.games
+        HAVING count(DISTINCT p.game_id) < 0.5 * l.games"""),
 
     Check("core.player_games", "one source per game: no team-date has rows from both stats.nba.com and ESPN", """
         SELECT game_date, team, array_agg(DISTINCT source) AS sources, count(DISTINCT game_id) AS games
@@ -246,7 +305,8 @@ CHECKS = [
     # The fallback is a stopgap: rows ESPN supplies days ago mean stats.nba.com still isn't loading.
     Check("core.player_games", "ESPN fallback is temporary: no ESPN-sourced game older than 3 days", """
         SELECT game_date, count(DISTINCT game_id) AS games
-        FROM core.player_games WHERE source = 'espn' AND game_date < current_date - 3
+        FROM core.player_games
+        WHERE source = 'espn' AND game_date < (now() AT TIME ZONE 'America/New_York')::date - 3
         GROUP BY game_date""", severity="warn"),
 
     # ---- raw.espn_injury_daily: one row per day per player (append-only, filled by the loader) ----
@@ -328,7 +388,7 @@ CHECKS = [
                round(100.0 * count(DISTINCT g.espn_game_id) / count(DISTINCT t.espn_game_id), 1) AS pct
         FROM core.team_schedule t
         LEFT JOIN core.game_odds g USING (espn_game_id, pro_team_id)
-        WHERE t.game_date < (now() AT TIME ZONE 'America/New_York')::date
+        WHERE t.game_date < (now() AT TIME ZONE 'America/New_York')::date AND NOT t.postponed
           AND NOT (t.season = 2026 AND t.game_date < DATE '2025-11-25')
         GROUP BY t.season
         HAVING count(DISTINCT g.espn_game_id) < 0.9 * count(DISTINCT t.espn_game_id)""",
@@ -344,7 +404,8 @@ CHECKS = [
         SELECT max(scored_at) AS last_scored FROM ml.player_projections
         HAVING coalesce(max(scored_at), '-infinity') < now() - interval '36 hours'
            AND EXISTS (SELECT 1 FROM core.team_schedule
-                       WHERE game_date BETWEEN current_date AND current_date + 7)""", severity="warn",
+                       WHERE game_date BETWEEN (now() AT TIME ZONE 'America/New_York')::date
+                                           AND (now() AT TIME ZONE 'America/New_York')::date + 7)""", severity="warn",
           requires="ml.player_projections"),
 
     Check("ml.player_projections", "every team playing today has projections for today", """

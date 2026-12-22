@@ -28,7 +28,11 @@ export function PlayersTable({ data, pending, applied, onChange, onApply, onRese
     <section className="card" aria-labelledby="players-h">
       <div className="card-head">
         <h2 id="players-h">Players with a game</h2>
-        <span className="muted">projected per game · season, last 15 days and ESPN projection blended</span>
+        <span className="muted">
+          projected per game · {data.proj_source?.used === "model"
+            ? `model v${data.proj_source.version}`
+            : "season, last 15 days and ESPN projection blended"}
+        </span>
       </div>
       {!live ? (
         <p className="small muted">

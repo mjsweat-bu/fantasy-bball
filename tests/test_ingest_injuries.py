@@ -1,7 +1,7 @@
 """fbb.ingest_injuries: ESPN player pool -> raw.espn_injury_daily rows, and the one-row-per-day merge.
 Offline: small made-up payloads in ESPN's shape, no database, no network."""
 import itertools
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, timezone
 
 import pytest
 

@@ -11,7 +11,8 @@ Public repo that doubles as a portfolio: keep secrets, connection strings and pr
 - Cloud sessions install the slim set: `python3 -m venv .venv && .venv/bin/pip install -r requirements-analysis.txt`
   (the environment's setup script does this). Pins must match `requirements.txt`; when you bump a
   version in one, bump it in the other (`tests/test_requirements.py` fails otherwise).
-- Tests: `python -m pytest` (offline, no database needed, ~15 s). New logic gets a test before any push.
+- Tests: `python -m pytest` (offline, no database needed; ~4 min on a 2-core laptop). New logic gets a test
+  before any push. The slim install skips the ~100 model/scoring tests (no scikit-learn or mlflow); CI runs them.
 - Keep answers short and lead with the result.
 - Cloud sessions push to `claude/*` branches: open a PR or delete them, don't leave fixes stranded there.
 
@@ -37,7 +38,8 @@ Public repo that doubles as a portfolio: keep secrets, connection strings and pr
   (Claude cloud sessions); `FBB_DB_TRANSPORT=tcp|http|auto` overrides.
 - Pipeline: `raw.*` (JSON from ESPN / stats.nba.com, filled by `src/fbb/ingest*.py`, never rebuilt)
   → `sql/build/NN_*.sql` rebuild `core.*` and `ref.*` on every `python -m fbb.refresh`
-  → `src/fbb/validate.py` checks run at the end. Ad-hoc queries live in `sql/analysis/`.
+  → `python -m fbb.ml.score` writes `ml.player_projections` (scored, not rebuilt; `11_ml_projections.sql`
+  only creates the table) → `src/fbb/validate.py` checks run at the end. Ad-hoc queries live in `sql/analysis/`.
 - Table grains: README "Tables". Raw JSON paths and join keys: `docs/data_contracts.md`.
 
 ## League rules (2027 season)
@@ -60,6 +62,7 @@ Public repo that doubles as a portfolio: keep secrets, connection strings and pr
   hand fixes go in `ref.player_xwalk_manual`.
 - `scoring_period` is a fantasy day, not a date; `matchup_period` is a fantasy week. Weeks are not
   always 7 days (short opening week, 2-week playoff rounds). Never derive a week from a weekday.
-- `core.team_schedule` lists every game twice (once per team); don't double-count games.
+- `core.team_schedule` lists every game twice (once per team); don't double-count games. Postponed games
+  stay listed under their first date (`postponed` is true): count and space games with `NOT postponed`.
 - `core.player_days` is team × player × day: bench days are rows too (`lineup_slot = 'BE'`);
   filter on `is_starter` / `played` for stats that counted.

@@ -18,19 +18,27 @@ concurrency:
 jobs:
   test:
     runs-on: ubuntu-latest
+    # Actions pinned to commit SHAs (tag in the comment), as in dashboard-site.yml.
     steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-python@v6
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09  # v5.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1  # v6.3.0
         with:
           python-version: "3.12"
-      - name: Install (slim analysis set + dashboard server)
+      - name: Install (slim analysis set + refresh set + dashboard server)
+        # The refresh set adds scikit-learn, mlflow and nba_api, without which the model, scoring and loader
+        # tests skip themselves (about 100 of them): the code every scheduled refresh runs. All three files
+        # pin requirements.txt's versions (tests/test_requirements.py), so they install together.
         # httpx: starlette's TestClient needs it for tests/test_dashboard_api.py (same pins as requirements.txt).
-        run: pip install -r requirements-analysis.txt -r dashboard/requirements.txt httpx==0.28.1 httpcore==1.0.9
+        run: >-
+          pip install -r requirements-analysis.txt -r requirements-refresh.txt -r dashboard/requirements.txt
+          httpx==0.28.1 httpcore==1.0.9
       - name: Tests (offline)
         run: python -m pytest -q
-      - uses: actions/setup-node@v5
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444  # v5.0.0
         with:
           node-version: "22"
       - name: Type-check and build the page
         working-directory: dashboard/web
-        run: npm ci --no-audit --no-fund && npm run build && npm run build:static
+        run: npm ci --ignore-scripts --no-audit --no-fund && npm run build && npm run build:static

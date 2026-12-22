@@ -1,7 +1,8 @@
-"""analysis/trade_eval.py: swapping the cached current season for fresh lines. No database."""
+"""analysis/trade_eval.py: swapping the cached current season for fresh lines; the weekly draws. No database."""
 import sys
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "analysis"))
@@ -36,3 +37,24 @@ def test_merge_current_season_replaces_lines_and_keeps_ages():
     assert cur.loc[1, "GP"] == 21 and cur.loc[1, "PTS"] == 25.0    # fresh line wins
     assert cur.loc[1, "AGE"] == 30.0                               # age from the cached current-season row
     assert cur.loc[2, "AGE"] == 21.0                               # else last season's age + 1
+
+
+def test_league_sim_draws_makes_out_of_the_drawn_attempts():
+    """A team-week's FG% / FT% vary like binomial shooting on its attempts (independent Poissons for makes and
+    attempts gave sd 0.029 / 0.077 here instead of 0.017 / 0.026), and makes never exceed attempts."""
+    L = object.__new__(te.League)                       # only what sim_team reads
+    L.days, L.weeks, L.week_of_day, L.seed = list(range(7)), [1], np.zeros(7, int), 7
+    L.games = {"T": set(range(7))}
+    line = np.array([20, 5, 4, 1, 1, 2, 2, 8, 17, 4, 5], float)          # per game: 8 of 17 FG, 4 of 5 FT
+    ps = {f"P{i}": {"name": f"P{i}", "team": "T", "p_play": 1.0, "pos": {"PG", "SG", "SF", "PF", "C"},
+                    "val": 1.0, "line": line} for i in range(7)}
+    out, _ = L.sim_team(1, ps, 4000)
+    i = {c: k for k, c in enumerate(te.LINE)}
+    w = out[:, 0]
+    fg, ft = w[:, i["FGM"]] / w[:, i["FGA"]], w[:, i["FTM"]] / w[:, i["FTA"]]
+    assert abs(fg.mean() - 8 / 17) < 0.002 and abs(ft.mean() - 0.8) < 0.003
+    assert abs(fg.std() - np.sqrt(8 / 17 * 9 / 17 / (49 * 17))) < 0.002     # 49 starts
+    assert abs(ft.std() - np.sqrt(0.8 * 0.2 / (49 * 5))) < 0.003
+    assert (w[:, i["FGM"]] <= w[:, i["FGA"]]).all() and (w[:, i["FTM"]] <= w[:, i["FTA"]]).all()
+    again, _ = L.sim_team(1, ps, 4000)
+    assert (again == out).all()                          # seeded by (team, sim): an unchanged roster reproduces

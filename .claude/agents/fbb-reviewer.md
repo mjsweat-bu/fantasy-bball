@@ -32,7 +32,8 @@ Work from the repo root. If your working directory is the parent `Projects` fold
   - Roster legality (PG SG SF PF C UT UT, 2 IR) holds.
   - `zfit.ts` stays equivalent to `trade_eval.zscore_season`.
 - **Dashboard.** Localhost-only binding. `?team=` is honored by new endpoints. New static-export files are
-  encrypted and carry a key the workflow's leak grep matches. No manager/team names outside the encrypted data.
+  encrypted (the workflow's leak check fails any data file that isn't `{"iv", "ct"}`, or a manifest with keys
+  beyond its four). No manager/team names outside the encrypted data.
 - **Deps.** Pins in `requirements.txt` and `requirements-analysis.txt` agree. Exact pins in `package.json`.
 - **Docs.** README tables and `dashboard/README.md` match new tables, scripts, flags, panels, and notebooks.
 

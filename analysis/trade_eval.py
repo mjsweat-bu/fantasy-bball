@@ -44,6 +44,7 @@ pd.set_option('display.width', 250); pd.set_option('display.max_columns', 40); p
 CNT = ['PTS', 'REB', 'AST', 'STL', 'BLK', 'FG3M', 'TOV']
 CATS = CNT + ['FG', 'FT']
 LINE = ['PTS', 'REB', 'AST', 'STL', 'BLK', 'FG3M', 'TOV', 'FGM', 'FGA', 'FTM', 'FTA']
+L_FGM, L_FGA, L_FTM, L_FTA = (LINE.index(c) for c in ('FGM', 'FGA', 'FTM', 'FTA'))
 POOL = 156                       # 12 teams x 13 roster-relevant players
 RECENCY = {0: 1.0, 1: 0.5, 2: 0.25}   # weight per game played: this season, last season, two ago
 # ESPN abbreviations differ between core.players and the ESPN pro schedule
@@ -297,7 +298,7 @@ class League:
         sched = read_sql(f"SELECT payload FROM raw.espn_pro_schedule WHERE season={season}").payload[0]
         self.games = {t['abbrev']: {int(sp) for sp in t.get('proGamesByScoringPeriod', {})}
                       for t in sched['settings']['proTeams']}
-        lg = read_sql(f"SELECT payload FROM raw.espn_league WHERE season={season}").payload[0]
+        lg = read_sql(f"SELECT payload FROM raw.espn_league WHERE season={season} AND kind='league'").payload[0]
         ss = lg['settings']['scheduleSettings']
         self.cur_mp, self.n_reg = lg['status']['currentMatchupPeriod'], ss['matchupPeriodCount']
         self.n_playoff_teams = ss['playoffTeamCount']
@@ -423,7 +424,14 @@ class League:
                     ri, ci = linear_sum_assignment(M)
                     st = cache[key] = idx[ri[M[ri, ci] < 1e5]]
                 cnt[st, self.week_of_day[d]] += 1
-            out[s] = rng.poisson(cnt.T @ lines)   # sum of per-game Poissons = Poisson of the summed means
+            lam = cnt.T @ lines                   # [weeks, LINE] summed per-game means
+            x = rng.poisson(lam)                  # sum of per-game Poissons = Poisson of the summed means
+            # makes out of the drawn attempts, as lineup.draw does: independent Poissons for makes and attempts
+            # overstate a team-week's FG% noise ~1.7x and FT% ~3x, which undervalues the two percentage categories
+            for m, a_ in ((L_FGM, L_FGA), (L_FTM, L_FTA)):
+                pct = np.divide(lam[:, m], lam[:, a_], out=np.zeros(W), where=lam[:, a_] > 0)
+                x[:, m] = rng.binomial(x[:, a_], np.clip(pct, 0, 1))
+            out[s] = x
             starts += cnt.sum(1)
         return out, {p['name']: starts[i] / (sims * W) for i, p in enumerate(plist)}
 

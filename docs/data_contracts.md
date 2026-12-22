@@ -53,9 +53,19 @@ payload -> 'settings' -> 'proTeams'                    array, one element per NB
     game ->> 'date'                                    start time, epoch milliseconds (UTC)
     game ->> 'homeProTeamId' / 'awayProTeamId'
     game ->> 'scoringPeriodId'                         the fantasy day
+    game ->> 'statsOfficial'                           true once ESPN's stats are final; false before, and for postponed games
 ```
 
+**Freshness**
+- Refetched on every load of the season (`fbb.ingest`), so `statsOfficial` is as of the last refresh. Past seasons
+  keep their last fetch.
+
 **Gotchas**
+- A postponed game stays listed under its first date and id with `statsOfficial` false (`validForLocking` is
+  usually false too, not always); the make-up game gets a new id. `core.team_schedule.postponed` flags it: the
+  day is over (6 AM Eastern the next morning), the stats aren't official, and neither team has a box score that
+  day. 2022-2026 have 23 (11 of them COVID, Dec 2021; 3 the LA fires, Jan 2025). One played game (401810087,
+  2025-11-15) was never made official; its box scores keep it from being flagged.
 - Each game is listed under **both** teams. Unnesting gives one row per team per game,
   which is what a team schedule wants, but counting games across all rows doubles them.
 - `date` is UTC. Convert to Eastern before taking the date, or late West-coast games land

@@ -20,7 +20,8 @@
 --                                The two rows of a game sum to 1.
 --   implied_pts_open / _close    points the line implies for this team: total / 2 - spread / 2
 --                                (NO -4.5, total 236.5 -> NO 120.5, DAL 116.0). Open needs both opens.
---   team_pts / opponent_pts      final score from the NBA box scores (core.player_games), matched by team pair; null until played
+--   team_pts / opponent_pts      final score from the NBA box scores (core.player_games), matched by team pair and date;
+--                                null until played, and for a postponed game
 --   covered                      team_pts + spread_close > opponent_pts; null on a push or before the game
 --   went_over                    team_pts + opponent_pts > total_close; null on a push or before the game
 --   favorite_flag                ESPN's favorite flag for this side (true for one side; can be null)
@@ -29,8 +30,8 @@
 --   line_fetched_at              when the line was fetched; a game's line is final once fetched after tip
 -- ESPN's spreadWinner / moneylineWinner fields are always false in these payloads, so covered and
 -- went_over come from the box scores instead.
--- A postponed game keeps its id, date and pre-postponement line with null scores (e.g. 401585204 UTA-GSW,
--- 2024-01-17); ESPN lists the make-up game under a new id, with its own line and score.
+-- A postponed game (core.team_schedule.postponed) keeps its id, date and pre-postponement line with null scores
+-- (e.g. 401585204 UTA-GSW, 2024-01-17); ESPN lists the make-up game under a new id, with its own line and score.
 
 DROP TABLE IF EXISTS core.game_odds CASCADE;
 CREATE TABLE core.game_odds AS
@@ -117,18 +118,17 @@ SELECT
     i.payload #>> '{provider,name}'                                            AS book,
     i.fetched_at                                                               AS line_fetched_at
 FROM implied i
--- The box score of this team pair nearest the scheduled date, within 3 days: ESPN's schedule keeps a moved or
--- postponed game's original date (e.g. 401810499 MIN-GSW, dated 2026-01-24, played 01-25). Nearest, because the
--- same two teams can meet twice in a few days (two-game series).
+-- This team pair's box score on the scheduled date only. A postponed game keeps its first date and id in ESPN's
+-- schedule, and its make-up gets a new id with its own line (401810499 MIN-GSW, dated 2026-01-24, was made up
+-- on 01-25 as 401857824), so a looser date match hands a postponed game the score of the make-up or of another
+-- meeting days away (401360347 DEN-GSW, 2021-12-30, took 12-28's). Postponed games keep null scores.
 LEFT JOIN LATERAL (
     SELECT s.pts AS team_pts, so.pts AS opponent_pts
     FROM scores s
     JOIN scores so ON so.game_date = s.game_date AND so.team = s.opponent AND so.opponent = s.team
     WHERE s.team = core.nba_team_abbrev(i.team)
       AND s.opponent = core.nba_team_abbrev(i.opponent)
-      AND s.game_date BETWEEN i.game_date - 3 AND i.game_date + 3
-    ORDER BY abs(s.game_date - i.game_date)
-    LIMIT 1
+      AND s.game_date = i.game_date
 ) sc ON true;
 
 ALTER TABLE core.game_odds ADD PRIMARY KEY (espn_game_id, pro_team_id);
