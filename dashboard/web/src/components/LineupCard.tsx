@@ -1,4 +1,5 @@
-import type { LineupResponse } from "../types";
+import type { Cat, LineupPlayer, LineupResponse } from "../types";
+import { catShifts, type CatShift } from "../catShift";
 import { STATUS_SHORT, dayLabel, pct, projLabel, pts, tipTime } from "../format";
 
 function Tag({ kind }: { kind: "lock" | "tossup" }) {
@@ -10,6 +11,50 @@ function Tag({ kind }: { kind: "lock" | "tossup" }) {
     <span className="tag tag-toss" title="Starts in some of the tied lineups: a coin flip, use your judgment">
       ◐ Toss-up
     </span>
+  );
+}
+
+/** Category names in green (helped) or red (hurt); the change in P(win category) on hover, or shown with `deltas`. */
+function Shifts({ gains, costs, deltas = false }: { gains: CatShift[]; costs: CatShift[]; deltas?: boolean }) {
+  if (!gains.length && !costs.length) return <span className="muted">no category moves 1+ pt</span>;
+  const one = (x: CatShift, up: boolean) => (
+    <span key={x.cat} className={up ? "shift-up" : "shift-down"} title={`${x.cat}: ${pts(x.d)} pts chance to win it`}>
+      {x.cat}
+      {deltas && <span className="shift-d"> {pts(x.d, 0)}</span>}
+    </span>
+  );
+  return (
+    <span className="shifts">
+      {gains.map((x) => one(x, true))}
+      {costs.length > 0 && gains.length > 0 && <span className="muted">gives up</span>}
+      {costs.map((x) => one(x, false))}
+    </span>
+  );
+}
+
+/** Why a starter starts: the best lineup with him vs. the best one without him (same simulated draws). */
+function WhyStart({ p }: { p: LineupPlayer }) {
+  if (!p.cats_with || !p.cats_without) return null;
+  const alt = p.if_out.length ? p.if_out.join(", ") : "an empty slot";
+  return (
+    <li>
+      <strong>{p.name}</strong> <span className="muted">over {alt}:</span>{" "}
+      <strong>{pts(p.p_win_with - p.p_win_without)}</strong> <span className="muted">pts ·</span>{" "}
+      <Shifts {...catShifts(p.cats_with, p.cats_without, 0.01)} deltas />
+    </li>
+  );
+}
+
+/** Why a bench player sits: the best lineup that starts him vs. the recommended one. */
+function WhySit({ p }: { p: LineupPlayer }) {
+  if (!p.cats_with || !p.cats_without) return null;
+  const over = p.would_bench?.length ? ` over ${p.would_bench.join(", ")}` : "";
+  return (
+    <li>
+      <strong>{p.name}</strong> <span className="muted">(bench) if started{over}:</span>{" "}
+      <strong>{pts(p.p_win_with - p.p_win_without)}</strong> <span className="muted">pts ·</span>{" "}
+      <Shifts {...catShifts(p.cats_with, p.cats_without, 0.01)} deltas />
+    </li>
   );
 }
 
@@ -29,6 +74,14 @@ export function LineupCard({ data }: { data: LineupResponse }) {
   const bench = data.players.filter((p) => !p.start);
   const gain = data.current_p_win == null ? null : data.recommended.p_win - data.current_p_win;
   const openSlots = 7 - data.recommended.lineup.length;
+
+  // what this lineup plays for: per-category odds vs. the ESPN lineup, or vs. starting nobody when they match
+  const rec = Object.fromEntries(data.categories.map((c) => [c.cat, c.p_win])) as Record<Cat, number>;
+  const espn = data.compared.find((c) => c.label === "as currently set on ESPN");
+  const nobody = data.compared.find((c) => c.label === "start nobody");
+  const differs = espn != null && Math.abs(espn.diff) >= 0.005;
+  const base = differs ? espn : nobody;
+  const shift = base ? catShifts(rec, base.per_cat) : null;
 
   return (
     <section className="card lineup-card" aria-labelledby="lineup-h">
@@ -88,6 +141,19 @@ export function LineupCard({ data }: { data: LineupResponse }) {
         </div>
       )}
 
+      {shift && (
+        <p className="playing-for small">
+          <strong title={differs ? "Change in P(win category) vs. your lineup as set on ESPN" : "Change in P(win category) from today's starters"}>
+            Playing for
+          </strong>{" "}
+          {shift.gains.length || shift.costs.length ? (
+            <Shifts {...shift} />
+          ) : (
+            <span className="muted">no category moves 2+ pts: today's games barely change the week</span>
+          )}
+        </p>
+      )}
+
       <ol className="slots">
         {data.recommended.lineup.map(({ slot, name }, i) => {
           const p = byName[name];
@@ -96,6 +162,11 @@ export function LineupCard({ data }: { data: LineupResponse }) {
               <span className="slot">{slot}</span>
               <span className="slot-name">
                 {name} <StatusPill status={p?.status ?? null} />
+                {p?.cats_with && p.cats_without && (
+                  <span className="slot-cats">
+                    <Shifts gains={catShifts(p.cats_with, p.cats_without, 0.01).gains.slice(0, 2)} costs={[]} />
+                  </span>
+                )}
               </span>
               <span className="muted slot-game">
                 {p && `${tipTime(p.game.tip)} ${p.game.home ? "vs" : "@"} ${p.game.opp}`}
@@ -123,6 +194,19 @@ export function LineupCard({ data }: { data: LineupResponse }) {
             </span>
           ))}
         </p>
+      )}
+      {data.players.some((p) => p.cats_with) && (
+        <details className="why small">
+          <summary>Why these players?</summary>
+          <p className="muted">
+            Each line compares the best lineup with the player to the best one without him, on the same simulated
+            weeks: the change in chance to win the week, and in chance to win each category.
+          </p>
+          <ul className="why-list">
+            {data.recommended.lineup.map(({ name }) => byName[name] && <WhyStart key={name} p={byName[name]} />)}
+            {bench.map((p) => <WhySit key={p.name} p={p} />)}
+          </ul>
+        </details>
       )}
       {data.not_counted.length > 0 && (
         <p className="muted small">Not counted (OUT / IR): {data.not_counted.join(", ")}</p>

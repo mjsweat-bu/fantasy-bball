@@ -140,6 +140,16 @@ button { font: inherit; color: inherit; }
 .slots { list-style: none; padding: 0; margin: 10px 0 0; }
 .slot-row { display: grid; grid-template-columns: 38px minmax(0, 1fr) auto 78px; gap: 10px; align-items: center; padding: 7px 0; border-bottom: 1px solid var(--grid); }
 .slot-row:last-child { border-bottom: 0; }
+.slot-cats { font-size: 11px; margin-left: 6px; }
+.shifts { display: inline-flex; flex-wrap: wrap; gap: 2px 8px; }
+.shift-up { color: var(--good-text); font-weight: 600; }
+.shift-down { color: var(--bad-text); font-weight: 600; }
+.shift-d { font-weight: 400; color: var(--ink-2); font-variant-numeric: tabular-nums; }
+.playing-for { margin: 10px 0 0; }
+.why { margin-top: 10px; }
+.why summary { cursor: pointer; font-weight: 600; }
+.why-list { list-style: none; padding: 0; margin: 6px 0 0; }
+.why-list li { padding: 3px 0; }
 .slot { display: inline-block; min-width: 30px; text-align: center; font-size: 11px; font-weight: 700; padding: 2px 5px; border-radius: 5px; background: var(--surface-2); color: var(--ink-2); }
 .slot-name { font-weight: 600; }
 .slot-game { font-size: 12px; white-space: nowrap; }
