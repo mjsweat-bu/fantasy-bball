@@ -28,6 +28,8 @@ import { League } from "./components/League";
 import { ModelHealth } from "./components/ModelHealth";
 import { BreakoutTrack, HealthSummary, SimilarTrack } from "./components/NewModelHealth";
 import { Breakouts } from "./components/Breakouts";
+import { Welcome } from "./components/Welcome";
+import { modelStatus } from "./modelStatus";
 import { MY_BUILD, replacement, type ZScores } from "./zfit";
 import { CATS, type Cat } from "./types";
 
@@ -75,7 +77,7 @@ function daysFrom(rows: ScheduleRow[]): Day[] {
 
 // The pages, in tab order. Model health always stays last: add new tabs before it.
 const TABS: [View, string][] = [
-  ["start", "Start/sit"], ["map", "Player map"], ["trade", "Trade"], ["league", "League"], ["breakouts", "Breakouts"],
+  ["welcome", "Welcome"], ["start", "Start/sit"], ["map", "Player map"], ["trade", "Trade"], ["league", "League"], ["breakouts", "Breakouts"],
   ["model", "Model health"],
 ];
 
@@ -83,6 +85,9 @@ export default function App() {
   // which page: start/sit (default) or ?view= one of TABS
   const [view, setView] = useState<View>(viewFromUrl);
   useEffect(() => setViewInUrl(view), [view]);
+  useEffect(() => {        // on a phone the tab bar scrolls: keep the open page's tab in sight
+    document.querySelector(".tabs .on")?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }, [view]);
   const [mapData, setMapData] = useState<PlayerMapResponse | null>(null);
   const [mapError, setMapError] = useState<string | null>(null);
   // the trade page (?view=trade&partner=7&give=..&get=..&drop=.., ESPN ids): values load once, the trade lives in the URL
@@ -270,11 +275,11 @@ export default function App() {
     getJSON<ModelHealthResponse>(modelHealthUrl(team)).then(setHealthData).catch((e) => setHealthError(errText(e)));
   }, [team]);
   useEffect(() => {
-    if (view === "model" && !healthData && !healthError) loadHealth();
+    if ((view === "model" || view === "welcome") && !healthData && !healthError) loadHealth();
   }, [view, healthData, healthError, loadHealth]);
 
   useEffect(() => {
-    if ((view !== "breakouts" && view !== "model") || team == null || breakouts || breakoutError) return;
+    if ((view !== "breakouts" && view !== "model" && view !== "welcome") || team == null || breakouts || breakoutError) return;
     getJSON<BreakoutResponse>(breakoutsUrl(team)).then(setBreakouts).catch((e) => setBreakoutError(errText(e)));
   }, [view, team, breakouts, breakoutError]);
 
@@ -318,6 +323,7 @@ export default function App() {
 
   const weeks = [...new Set(days.map((d) => d.mp))];
   const m = lineup?.matchup;
+  const modelStates = modelStatus(healthData, healthError, breakouts, breakoutError);
 
   if (needLogin) return <Login onDone={() => window.location.reload()} />;
 
@@ -346,7 +352,9 @@ export default function App() {
             </label>
           )}
           <p className="muted">
-            {view === "map" ? (
+            {view === "welcome" ? (
+              "What this site does, the models behind it, and how we know they work"
+            ) : view === "map" ? (
               "Every player this season: 9-cat value against value in your build"
             ) : view === "trade" ? (
               "What a trade does to your categories, your dynasty value, and whether they'd take it"
@@ -394,6 +402,17 @@ export default function App() {
       </header>
 
       {bootError && <div className="card error">{bootError}</div>}
+
+      {view === "welcome" && (
+        <main className="grid">
+          <Welcome onGo={(v) => { setView(v); window.scrollTo(0, 0); }}
+            states={{
+              projections: healthData && modelStates.projections, similar: healthData && modelStates.similar,
+              breakouts: breakouts && modelStates.breakouts,
+            }}
+            failed={{ projections: healthError != null, similar: healthError != null, breakouts: breakoutError != null }} />
+        </main>
+      )}
 
       {view === "map" && (
         <main className="grid">

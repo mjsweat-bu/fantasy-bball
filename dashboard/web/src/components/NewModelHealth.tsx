@@ -1,30 +1,17 @@
 // Model health for the two models that aren't projections: the breakout alerts and Similar players.
 import type { BreakoutResponse, ModelHealthResponse, SimilarHealth } from "../types";
+import { PILL, modelStatus, type ModelState } from "../modelStatus";
 import { monthDay, pct } from "../format";
-
-type Status = "ok" | "check" | "early" | "none";
-const PILL: Record<Status, [string, string]> = {
-  ok: ["Healthy", "pill-good"], check: ["Check", "pill-warning"], early: ["Too early", "pill-quiet"], none: ["No data", "pill-quiet"],
-};
 
 /** One line per model: is it doing its job? Details are in the cards below. */
 export function HealthSummary({ health, healthError, breakouts, breakoutError }: {
   health: ModelHealthResponse | null; healthError: string | null; breakouts: BreakoutResponse | null; breakoutError: string | null;
 }) {
-  const waiting = (data: unknown, error: string | null) => (error ? "couldn't load" : data ? null : "loading…");
-  const w = health?.windows[health.windows.length - 1];
-  const done = health?.windows.filter((x) => x.complete).length ?? 0;
-  const t = breakouts?.track;
-  const s = health?.similar;
-  const last = s?.windows[s.windows.length - 1];
-  const rows: [string, string, Status, string][] = [
-    ["Projections", "beats the old formula (v0)", !w ? "none" : health!.retrain.flag ? "check" : done < 2 ? "early" : "ok",
-      !w ? waiting(health, healthError) ?? "nothing scored yet" : `${done} complete week${done === 1 ? "" : "s"} scored; the flag needs 2`],
-    ["Breakout alerts", "listed players get a bigger role", !t ? "none" : t.flag ? "check" : t.lists.length < (t.flag_lists ?? 8) ? "early" : "ok",
-      !t ? waiting(breakouts, breakoutError) ?? breakouts?.track_note ?? breakouts?.note ?? "nothing scored yet" : t.total ? `${t.total.grew} of ${t.total.n} broke out, ${t.total.expected.toFixed(1)} expected`
-        : t.next_grade ? `first grade ${monthDay(t.next_grade)}` : "no lists yet"],
-    ["Similar players", "lookalikes stay alike", !last ? "none" : s!.flag ? "check" : s!.windows.length < 2 ? "early" : "ok",
-      last ? `latest match ${last.alike.toFixed(2)}, same position ${last.position.toFixed(2)}` : waiting(health, healthError) ?? s?.note ?? "no finished check yet"],
+  const m = modelStatus(health, healthError, breakouts, breakoutError);
+  const rows: [string, string, ModelState][] = [
+    ["Projections", "beats the old formula (v0)", m.projections],
+    ["Breakout alerts", "listed players get a bigger role", m.breakouts],
+    ["Similar players", "lookalikes stay alike", m.similar],
   ];
   return (
     <section className="card span-2" aria-labelledby="mh-sum-h">
@@ -33,10 +20,10 @@ export function HealthSummary({ health, healthError, breakouts, breakoutError }:
         <table className="table compact">
           <thead><tr><th scope="col">Model</th><th scope="col">Its job</th><th scope="col">Status</th><th scope="col">Latest</th></tr></thead>
           <tbody>
-            {rows.map(([name, job, st, latest]) => (
+            {rows.map(([name, job, { status, latest }]) => (
               <tr key={name}>
                 <th scope="row"><strong>{name}</strong></th><td>{job}</td>
-                <td><span className={`pill ${PILL[st][1]}`}>{PILL[st][0]}</span></td><td>{latest}</td>
+                <td><span className={`pill ${PILL[status][1]}`}>{PILL[status][0]}</span></td><td>{latest}</td>
               </tr>
             ))}
           </tbody>
