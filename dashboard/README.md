@@ -77,7 +77,10 @@ models, `.github/workflows/dashboard-site.yml`:
    with a key from PBKDF2-SHA-256, 600,000 iterations) and checks nothing readable is left: every data file
    must be `{"iv", "ct"}` ciphertext, the manifest only its KDF settings, password check and update time.
    The refresh job's result goes into the (encrypted) `meta.json`, and the page says "data refresh failed"
-   next to the update time when it failed (a push-triggered rebuild skips the refresh, so it can't tell);
+   next to the update time when it failed (a push-triggered rebuild skips the refresh, so it can't tell).
+   Under it, the page shows when the next refresh is expected (`web/src/refreshSchedule.ts`, which repeats the
+   workflow's schedule; `npm test` checks they match): 4 to 7 hours after the morning slot and 2.5 to 5 after
+   the others, since GitHub usually starts those runs that late;
 4. publishes to GitHub Pages: `https://<github-user>.github.io/fantasy-bball/`.
 
 The files are public but unreadable without the password; the browser decrypts them after login and

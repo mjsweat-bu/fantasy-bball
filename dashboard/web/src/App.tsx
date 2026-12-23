@@ -5,10 +5,12 @@ import {
 } from "./api";
 import { Login } from "./components/Login";
 import { STATIC } from "./staticData";
+import { nextRefreshText } from "./refreshSchedule";
 
 // refresh: the site workflow's refresh-job result (absent in sites built before it was recorded). A rebuild
 // triggered by a push skips the refresh ("skipped"), so it can't tell whether the last scheduled one failed.
-interface StaticMeta { generated_at: string; sims: number; days: string[]; weeks: number[]; refresh?: string | null }
+// schedule: the cron that started the build, null for a manual run or a push.
+interface StaticMeta { generated_at: string; sims: number; days: string[]; weeks: number[]; refresh?: string | null; schedule?: string | null }
 const fmtUpdated = (iso: string) =>
   new Date(iso).toLocaleString(undefined, { weekday: "short", month: "numeric", day: "numeric", hour: "numeric", minute: "2-digit" });
 import type { BreakoutResponse, Day, FormRow, LeagueResponse, LineupResponse, ModelHealthResponse, PlayerMapResponse, ScheduleRow, TeamsResponse, TradeValuesResponse, WaiverResponse } from "./types";
@@ -382,6 +384,11 @@ export default function App() {
                 <strong className="warn-text" title="This build ran on the data from the last refresh that worked">
                   {" "}· data refresh failed, numbers may be stale
                 </strong>
+              )}
+              {staticMeta && (
+                <span className="next-refresh" title="Estimated: GitHub starts the scheduled refreshes hours late">
+                  {nextRefreshText(staticMeta.generated_at, staticMeta.schedule)}
+                </span>
               )}
             </span>
           ) : (

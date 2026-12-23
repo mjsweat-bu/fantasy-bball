@@ -39,6 +39,6 @@ jobs:
       - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444  # v5.0.0
         with:
           node-version: "22"
-      - name: Type-check and build the page
+      - name: Test, type-check and build the page
         working-directory: dashboard/web
-        run: npm ci --ignore-scripts --no-audit --no-fund && npm run build && npm run build:static
+        run: npm ci --ignore-scripts --no-audit --no-fund && npm test && npm run build && npm run build:static

@@ -14,7 +14,9 @@ name: dashboard-site
 
 on:
   schedule:
-    # ~8:30 AM, 3:00 PM and 6:15 PM US Eastern in winter (an hour earlier in ET during daylight time)
+    # 8:30 AM, 3:00 PM and 6:15 PM US Eastern in winter (an hour later in ET during daylight time). GitHub
+    # starts them hours late. The page shows the next one: change REFRESHES in
+    # dashboard/web/src/refreshSchedule.ts too.
     - cron: "30 13 * * *"
     - cron: "0 20 * * *"
     - cron: "15 23 * * *"
@@ -159,6 +161,7 @@ jobs:
       - name: Pre-compute (plain JSON stays in the runner's temp folder, never published)
         env:
           REFRESH_RESULT: ${{ needs.refresh.result }}   # into meta.json: the page warns when the refresh failed
+          REFRESH_SCHEDULE: ${{ github.event.schedule }}  # into meta.json: the page works out the next refresh from it
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
           ESPN_LEAGUE_ID: ${{ secrets.ESPN_LEAGUE_ID }}
           ESPN_S2: ${{ secrets.ESPN_S2 }}

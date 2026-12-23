@@ -7,7 +7,8 @@
     "dev": "vite",
     "build": "tsc && vite build",
     "preview": "vite preview",
-    "build:static": "tsc && vite build --mode static"
+    "build:static": "tsc && vite build --mode static",
+    "test": "node --test scripts/refreshSchedule.test.mjs"
   },
   "dependencies": {
     "react": "19.3.1",

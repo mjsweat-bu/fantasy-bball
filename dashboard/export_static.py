@@ -9,6 +9,8 @@ The files are the same JSON the API returns, named after the request:
 A day with nothing to decide (no games left, all tipped off) is written as {"__error": "..."}.
 meta.json's "refresh" is the site workflow's refresh-job result (env REFRESH_RESULT: success, failure,
 cancelled or skipped; null when run by hand), so the page can say when the data behind it didn't update.
+"schedule" is the cron that started the run (env REFRESH_SCHEDULE; null for a manual run or a push), so the
+page can work out which refresh comes next.
 
 Then dashboard/web/scripts/encrypt-data.mjs encrypts them with DASHBOARD_PASSWORD into the site.
 Never publish --out itself: it's the unencrypted league data.
@@ -181,7 +183,8 @@ def main(argv=None):
                 write(f"waivers_{t}_{w}.json", payload)
 
     write("meta.json", {"generated_at": datetime.now(ET), "sims": a.sims, "days": [d for d, _ in days],
-                        "weeks": weeks, "teams": teams, "refresh": os.environ.get("REFRESH_RESULT") or None})
+                        "weeks": weeks, "teams": teams, "refresh": os.environ.get("REFRESH_RESULT") or None,
+                        "schedule": os.environ.get("REFRESH_SCHEDULE") or None})
     print(f"done: {len(list(a.out.glob('*.json')))} files in {time.time() - t0:.0f}s", flush=True)
 
 
