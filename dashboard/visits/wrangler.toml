@@ -1,0 +1,18 @@
+# Cloudflare Worker + D1 database that count visits to the static dashboard. Setup: README.md.
+name = "fbb-visits"
+main = "worker.mjs"
+compatibility_date = "2026-12-01"
+workers_dev = true
+preview_urls = false
+
+[vars]
+ALLOWED_ORIGIN = "https://mjsweat-bu.github.io"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "fbb-visits"
+database_id = "9901347e-5d81-45b2-8000-f42ad43da62c"   # an identifier, not a secret
+
+# No request logs: they would hold visitors' details that the table leaves out.
+[observability]
+enabled = false

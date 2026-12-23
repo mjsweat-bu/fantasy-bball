@@ -85,6 +85,9 @@ remembers the key. Use a long password (a few random words): anyone can download
 offline, and the iterations only slow that down. Changing the password locks everyone out until they
 enter the new one.
 
+The site counts which tabs are opened each day, under a random browser id: [`visits/`](visits/README.md) has what is
+stored, the setup and the report.
+
 What the static site can't do: what-if re-runs, the Fast/Accurate switch and the trade simulation (no server). Days past
 the 8 simulated are dimmed. Everything else is the same page.
 
