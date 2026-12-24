@@ -31,7 +31,8 @@ Method:
      z-score. The same goes for the opponent on the target day: managers can react to news.
      Lineups lock per game (INDIVIDUAL_GAME), so today's games that haven't tipped off are still
      simulated; games already started count only through the live score, and the starters in them
-     keep their slots (free_slots), for both teams.
+     keep their slots (free_slots), for both teams. A bench player who fits none of the slots still
+     open that day isn't part of the decision (no_slot).
   5. The decision: every legal set of your players who have a game on the target day is scored
      on the same random draws. Your choice is made before you know who sits, so a starter who
      sits scores 0. The lineup with the highest P(win week) is recommended (exact ties go to more
@@ -275,6 +276,8 @@ def analyze(team, target_date=None, overrides=None, sims=10000, seed=7, proj=Non
 
     d = req.league_get(params={'view': ['mMatchupScore', 'mScoreboard', 'mRoster'], 'scoringPeriodId': target})
     mp = matchup_period_for_day(req, target)
+    if mp is None:
+        raise LineupError(f"ESPN has no fantasy matchups for {target_date} (the next playoff round isn't set yet, or the season is over)")
     # playoff byes are schedule entries with no 'away' side
     m = next((x for x in d['schedule'] if x['matchupPeriodId'] == mp
               and team in (x['home']['teamId'], x.get('away', {}).get('teamId'))), None)
@@ -308,10 +311,15 @@ def analyze(team, target_date=None, overrides=None, sims=10000, seed=7, proj=Non
                                   same_day)
 
     # target day: my candidates' draws (p_play is the target day's P); availability is unknown when I set the lineup
-    C_ = [p for p in mine if has_game(p['pro'], target) and p['p_play'] > 0]
     locked = [p for p in mine if target in games.get(p['pro'], {}) and not has_game(p['pro'], target)]
     free = free_slots(team, target)          # the target day's lineup fills only the slots locked starters don't hold
-    if not C_: raise LineupError(f'none of your players has a game left to start on {target_date}')
+    left = [p for p in mine if has_game(p['pro'], target) and p['p_play'] > 0]
+    if not left: raise LineupError(f'none of your players has a game left to start on {target_date}')
+    C_, no_slot = [], []                     # no_slot: he could play, but the slots he fits are held by locked starters
+    for p in left: (C_ if legal([p], free) else no_slot).append(p)
+    if not C_:
+        raise LineupError(f"your lineup for {target_date} is set: its players' games have started, and nobody left on "
+                          f"your bench ({', '.join(p['name'] for p in no_slot)}) fits an open slot")
     plays = rng.random((S, len(C_))) < np.array([p['p_play'] for p in C_])
     tdraw = draw(rng, np.broadcast_to(np.stack([p['line'] for p in C_]), (S, len(C_), len(LINE)))) * plays[..., None]
     base = base_me + rest_me
@@ -359,7 +367,7 @@ def analyze(team, target_date=None, overrides=None, sims=10000, seed=7, proj=Non
 
     return dict(team=team, opp_id=opp_id, names=names, mp=mp, lo=lo, hi=hi, target=target, target_date=target_date,
                 today=today, same_day=same_day, live=live, sp_dates=sp_dates, games=games, has_game=has_game,
-                locked=locked, free=free,
+                locked=locked, free=free, no_slot=no_slot,
                 official=official, now=now, sim_days=sim_days,
                 base_me=base_me, base_opp=base_opp, mine=mine, theirs=theirs, cands=C_, rest_me=rest_me,
                 tot_opp=tot_opp, tdraw=tdraw, plays=plays, evals=evals, best=best, compared=compared,
@@ -411,6 +419,7 @@ def report(R):
     out_ = [p['name'] for p in R['mine'] if R['has_game'](p['pro'], R['target']) and p['p_play'] == 0]
     if out_: print('not counted for this day (OUT / IR / suspended):', ', '.join(out_))
     if R['locked']: print('locked (game already started):', ', '.join(p['name'] for p in R['locked']))
+    if R['no_slot']: print('has a game, but fits no open slot:', ', '.join(p['name'] for p in R['no_slot']))
     print('no game:', ', '.join(p['name'] for p in R['mine'] if R['target'] not in R['games'].get(p['pro'], {})) or '-')
 
     print('\n=== Lineups compared (difference vs recommended: paired over the same sims, ± 1 standard error)')

@@ -1150,7 +1150,7 @@ def save(out: dict, save_dir) -> str:
     if "minutes_diag" in out:
         out["minutes_diag"].to_csv(d / "minutes_diagnostics.csv", index=False)
     if "decision" in out:
-        (d / "decision.txt").write_text(f"{out['decision']}\n")
+        (d / "decision.txt").write_text(f"{out['decision']}\n", encoding="utf-8")
     for k in ("makes_diag", "make_prior"):
         if k in out:
             out[k].to_csv(d / f"{k}.csv", index=False)

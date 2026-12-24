@@ -55,5 +55,5 @@ def test_training_seasons_are_refused():
 
 def test_the_tracked_ages_file_is_only_read():
     """te.load_player_seasons re-downloads and overwrites it when asked for seasons it lacks."""
-    src = (ROOT / "analysis" / "roster_backtest.py").read_text()
+    src = (ROOT / "analysis" / "roster_backtest.py").read_text(encoding="utf-8")
     assert "te.load_player_seasons(" not in src and "to_csv(te." not in src

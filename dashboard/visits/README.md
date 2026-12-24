@@ -22,7 +22,7 @@ this on each device, to keep their own visits out of the numbers. Welcome then s
 
 ## Setup (once, before the page goes live)
 
-From `dashboard/visits/`:
+From `dashboard/visits/` (on Windows, in Git Bash):
 
 ```bash
 npx wrangler login

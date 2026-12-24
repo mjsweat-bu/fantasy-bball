@@ -203,7 +203,7 @@ def test_upsert_sql_updates_every_non_key_column_once():
 
 
 def test_ddl_has_every_column():
-    ddl = (inj.config.SQL_BUILD_DIR / "01_raw.sql").read_text()
+    ddl = (inj.config.SQL_BUILD_DIR / "01_raw.sql").read_text(encoding="utf-8")
     block = ddl.split("CREATE TABLE IF NOT EXISTS raw.espn_injury_daily", 1)[1].split("\n);", 1)[0]
     declared = [line.split()[0] for line in block.strip("( \n").splitlines()
                 if line.strip() and not line.strip().startswith(("PRIMARY", "--"))]

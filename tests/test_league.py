@@ -37,5 +37,5 @@ def test_daily_lineup_player_uses_shared_play_prob():
 
 
 def test_cats_match_the_front_end():
-    ts = (ROOT / "dashboard" / "web" / "src" / "types.ts").read_text()
+    ts = (ROOT / "dashboard" / "web" / "src" / "types.ts").read_text(encoding="utf-8")
     assert 'export const CATS: Cat[] = ["' + '", "'.join(league.CATS) + '"];' in ts

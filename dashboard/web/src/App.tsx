@@ -591,6 +591,11 @@ export default function App() {
       )}
 
       {view === "start" && <main className="grid">
+        {schedule && days.length === 0 && (
+          <section className="card span-2">
+            No game days to plan: the fantasy season is over, or ESPN hasn't set the next playoff round yet.
+          </section>
+        )}
         {loading && (
           <section className="card span-2 loading" aria-live="polite">
             <div className="spinner" aria-hidden />

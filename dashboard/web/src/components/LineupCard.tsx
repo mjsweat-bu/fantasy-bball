@@ -218,6 +218,9 @@ export function LineupCard({ data }: { data: LineupResponse }) {
       {data.not_counted.length > 0 && (
         <p className="muted small">Not counted (OUT / IR): {data.not_counted.join(", ")}</p>
       )}
+      {(data.no_slot?.length ?? 0) > 0 && (
+        <p className="muted small">Has a game, but fits no open slot: {data.no_slot!.join(", ")}</p>
+      )}
       {data.no_game.length > 0 && <p className="muted small">No game: {data.no_game.join(", ")}</p>}
       {data.unknown_avail.length > 0 && (
         <p className="small warn-text">Not on either roster (what-if ignored): {data.unknown_avail.join(", ")}</p>

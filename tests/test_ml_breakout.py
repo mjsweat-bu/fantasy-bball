@@ -90,7 +90,7 @@ def test_chance_rises_with_recent_minutes():
 
 
 def test_ddl_matches_the_columns_written():
-    ddl = bo.DDL.read_text()
+    ddl = bo.DDL.read_text(encoding="utf-8")
     body = ddl[ddl.index("ml.breakout_alerts (") + 20:ddl.index("PRIMARY KEY")]
     assert [ln.split()[0] for ln in body.splitlines() if ln.strip() and not ln.strip().startswith("--")] == bo.COLUMNS
 
@@ -176,7 +176,7 @@ def test_in_season_matches_the_training_days():
 
 
 def test_dashboard_sql_has_params():
-    sql = (ROOT / "sql" / "analysis" / "dashboard_breakouts.sql").read_text()
+    sql = (ROOT / "sql" / "analysis" / "dashboard_breakouts.sql").read_text(encoding="utf-8")
     assert "params AS (\n    SELECT 2027 AS season\n)" in sql and "LIMIT 10" in sql and bo.TOP == 10
 
 

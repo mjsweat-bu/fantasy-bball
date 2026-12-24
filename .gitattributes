@@ -1,0 +1,4 @@
+# The same line endings (LF) on Windows and Mac, so a file never shows up as changed just because of the computer it's on
+* text=auto eol=lf
+# written by pandas on Windows, kept as it is
+data/nba_player_seasons.csv -text

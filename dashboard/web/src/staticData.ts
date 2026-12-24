@@ -128,6 +128,8 @@ export async function staticGet<T>(url: string): Promise<T> {
   } catch {
     throw new StaticError(401, "password required");     // data re-encrypted with a new password
   }
-  if (data && typeof data === "object" && "__error" in data) throw new StaticError(409, String((data as { __error: string }).__error));
+  if (data && typeof data === "object" && "__error" in data) {      // __failed: it crashed; without it, there was nothing to decide
+    throw new StaticError("__failed" in data ? 500 : 409, String((data as { __error: string }).__error));
+  }
   return data as T;
 }

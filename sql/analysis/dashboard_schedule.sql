@@ -1,6 +1,8 @@
 -- A fantasy team's roster x the next NBA game days: who plays when (dashboard schedule grid).
 -- One row per rostered player per game day; opponent is null when his NBA team is off.
 -- Rosters are as of the last refresh (core.rosters.as_of).
+-- Only days with a fantasy week: ESPN says which week a playoff day belongs to once that round is set, and never
+-- after the fantasy season (from mid-February on, the next two weeks include such days).
 WITH params AS (
     SELECT 2027 AS season, 4 AS team_id, 14 AS days_ahead
 ),
@@ -12,6 +14,7 @@ days AS (
     FROM core.team_schedule ts, params, today
     WHERE ts.season = params.season
       AND ts.game_date BETWEEN today.d AND today.d + params.days_ahead
+      AND ts.matchup_period IS NOT NULL
     GROUP BY ts.game_date, ts.scoring_period, ts.matchup_period
 ),
 roster AS (
