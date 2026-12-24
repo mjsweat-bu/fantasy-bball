@@ -102,6 +102,7 @@ function fileFor(url: string): string {
     case "/api/breakouts": return "breakouts.json";         // likewise
     case "/api/schedule": return `schedule_${team}.json`;
     case "/api/form": return `form_${team}.json`;
+    case "/api/roster": return `roster_${team}.json`;
     case "/api/lineup":
       if (q.getAll("avail").length) throw new StaticError(400, "What-if re-runs need the live app; this site shows the latest pre-computed run.");
       return `lineup_${team}_${q.get("date")}.json`;

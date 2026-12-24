@@ -482,3 +482,54 @@ export interface SimilarHealth {
   next: string | null;
   note: string | null;
 }
+
+/** /api/roster: is each player worth his spot, and who would be better in it (analysis/roster_report.py). Per team. */
+export type RosterTag = "Swap" | "Stream" | "Watch" | "Keep" | "Injured";
+/** z9: sum of the nine per-game z-scores on this season's scale; z: by category, CATS order. */
+export interface RosterWindow { z9: number; z: number[]; gp: number | null; since?: number }
+
+export interface RosterPlayer {
+  id: number;                          // ESPN player id, key into `people`
+  slot: string;
+  tag: RosterTag;
+  why: "ir" | "long_term" | "slump_long_term" | "swap" | "stream" | "replaceable" | "slump" | "best_option" | "no_matchup";
+  windows: Record<"last10" | "season" | "last_season" | "career" | "proj", RosterWindow | null>;
+  trend: number | null;                // last 10 minus season (15+ games)
+  l10_from: string | null;             // date of the oldest of the last 10
+  minutes: number | null;
+  l10_minutes: number | null;
+  long_term_rank: number | null;       // 5-year value above replacement
+  games: number;                       // in these matchups
+  starts: number;                      // of them in the best lineup
+  options: { id: number; gain: number; cats: Record<Cat, number> }[];   // gain: expected category wins per matchup
+  best: { id: number; gain: number } | null;                             // his replacement in the moves, else the best one left after them
+  similar_free: { id: number; match: number; gain: number | null }[];
+  similar_owned: { id: number; match: number }[];
+}
+
+export interface RosterPerson {
+  nba_player_id: number | null;
+  player_name: string;
+  nba_team: string | null;
+  positions: string | null;
+  fantasy_team_id: number | null;
+  injury_status: string | null;
+  roster_status: string | null;        // FREEAGENT, WAIVERS, ONTEAM
+  value: number | null;                // projected z9
+}
+
+export interface RosterResponse {
+  season: number;
+  team: number;
+  model: string | null;
+  note: string | null;                 // why there is no report (projections missing or stale)
+  as_of: string | null;
+  settings: { swap: number; watch: number; stream: number; slump: number; stream_pick: number; long_term_rank: number };
+  tested: { note: string } | null;     // what the replay of past seasons found
+  matchups: { period: number; opp_team: number; first_day: string; last_day: string }[];
+  odds: { cats: number; cats_after: number; now: Record<Cat, number>; after: Record<Cat, number> } | null;
+  players: RosterPlayer[];
+  moves: { drop: number | null; add: number; gain: number; date: string }[];   // in order, one a day; drop null = an open spot
+  stream: { drop: number | null; gain: number; adds: number; picks: { date: string; id: number }[] } | null;
+  people: Record<string, RosterPerson>;
+}

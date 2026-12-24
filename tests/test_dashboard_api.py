@@ -325,6 +325,46 @@ def test_breakouts_endpoint_adds_the_fit_of_the_listed_players(monkeypatch):
     app._cache.clear()
 
 
+def test_roster_endpoint_shares_the_league_part_and_says_why_there_is_no_report(monkeypatch):
+    import roster_report
+    monkeypatch.setattr(app, "league_teams", lambda: [{"team_id": 4}, {"team_id": 7}])
+    monkeypatch.setattr(app, "trade_model", lambda: "M")
+    monkeypatch.setattr(app, "projections", lambda kind: ("P", {"version": "3", "fallback": None}))
+    loads = []
+    monkeypatch.setattr(roster_report, "load", lambda season, today, proj, m: loads.append((proj, m)) or ("S", "W", 18, date(2026, 12, 23)))
+    monkeypatch.setattr(roster_report, "report", lambda S, m, weeks, team, spots, now: {"team": team, "players": [S, weeks, spots]})
+    app._cache.clear(); app._memo.clear()
+    for t in (4, 7, 4):
+        out = app.get_roster(team=t)
+        assert out["team"] == t and out["players"] == ["S", "W", 18] and out["model"] == "3" and out["as_of"] == "2026-12-23"
+    assert loads == [("P", "M")]
+    monkeypatch.setattr(app, "projections", lambda kind: (None, {"version": None, "fallback": "table is stale"}))
+    out = app.get_roster(team=4)
+    assert out["note"] == "table is stale" and out["players"] == [] and out["moves"] == []
+    with pytest.raises(app.HTTPException):
+        app.get_roster(team=99)
+    app._cache.clear(); app._memo.clear()
+
+
+def test_static_export_writes_roster_error_instead_of_failing():
+    spec2 = importlib.util.spec_from_file_location("export_static5", ROOT / "dashboard" / "export_static.py")
+    ex = importlib.util.module_from_spec(spec2)
+    spec2.loader.exec_module(ex)
+
+    class FakeApp:
+        HTTPException = app.HTTPException
+
+        def __init__(self, error):
+            self.error = error
+
+        def get_roster(self, team):
+            raise self.error
+
+    assert ex.roster_or_error(FakeApp(RuntimeError("database asleep")), 4) == {
+        "__error": "couldn't build the roster report (RuntimeError: database asleep)"}
+    assert ex.roster_or_error(FakeApp(app.HTTPException(409, "ages cache")), 4) == {"__error": "ages cache"}
+
+
 def test_model_health_is_the_last_tab():
     src = (ROOT / "dashboard" / "web" / "src" / "App.tsx").read_text()
     tabs = re.findall(r'\["(\w+)", "[^"]+"\]', src[src.index("const TABS"):src.index("];", src.index("const TABS"))])

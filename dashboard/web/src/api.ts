@@ -73,6 +73,7 @@ export const waiversUrl = (team: number, week: number, avail: Record<string, num
   `/api/waivers?${withAvail(new URLSearchParams({ team: String(team), week: String(week) }), avail)}`;
 
 export const scheduleUrl = (team: number) => `/api/schedule?team=${team}`;
+export const rosterUrl = (team: number) => `/api/roster?team=${team}`;
 export const formUrl = (team: number) => `/api/form?team=${team}`;
 export const playerMapUrl = (team: number) => `/api/player-map?team=${team}`;
 export const tradeValuesUrl = (team: number) => `/api/trade-values?team=${team}`;
@@ -80,11 +81,11 @@ export const leagueUrl = (team: number) => `/api/league?team=${team}`;
 export const breakoutsUrl = (team: number) => `/api/breakouts?team=${team}`;
 export const modelHealthUrl = (team: number) => `/api/model-health?team=${team}`;
 
-/** The page shown (?view=welcome / map / trade / league / breakouts / model), kept in the URL next to ?team= so it can be bookmarked. */
-export type View = "welcome" | "start" | "map" | "trade" | "league" | "breakouts" | "model";
+/** The page shown (?view=welcome / roster / map / trade / league / breakouts / model), kept in the URL next to ?team= so it can be bookmarked. */
+export type View = "welcome" | "start" | "roster" | "map" | "trade" | "league" | "breakouts" | "model";
 export const viewFromUrl = (): View => {
   const v = new URLSearchParams(window.location.search).get("view");
-  return v === "welcome" || v === "map" || v === "trade" || v === "league" || v === "breakouts" || v === "model" ? v : "start";
+  return v === "welcome" || v === "roster" || v === "map" || v === "trade" || v === "league" || v === "breakouts" || v === "model" ? v : "start";
 };
 
 export function setViewInUrl(view: View) {

@@ -19,7 +19,8 @@ Public repo that doubles as a portfolio: keep secrets, connection strings and pr
 ## Where things live
 - `analysis/`: models behind the CLI and the dashboard: `lineup.py` (day simulation), `daily_lineup.py`
   (week plan + waivers), `trade_eval.py` (z-scores, aging, dynasty, league sim), `trade_values.py`
-  (Trade page payload), `similar_players.py` (its lookalikes), `league_state.py` (League page payload).
+  (Trade page payload), `similar_players.py` (its lookalikes), `league_state.py` (League page payload),
+  `roster_report.py` (Roster tab: tags and moves; `roster_backtest.py` replays it on past seasons).
 - `dashboard/`: endpoint map in the docstring at the top of `api/app.py`; panels and hosting in
   `dashboard/README.md`; one component per panel in `web/src/components/`.
   Tabs are `TABS` in `App.tsx`: Model health always stays last, and every model on the site gets a check there.

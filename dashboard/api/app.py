@@ -22,6 +22,10 @@ Endpoints (JSON; all GET but the two POSTs at the end). Every GET but /api/teams
                                                            projection by category, ESPN rater (league-wide, like player-map),
                                                            plus `similar`: analysis/similar_players.py, players with the
                                                            same category shape in the served projections
+    /api/roster                                            analysis/roster_report.py report(): each player's value by window
+                                                           (last 10, season, last season, career, projected), a tag (Keep,
+                                                           Watch, Swap, Stream, Injured), what replacing him does to the
+                                                           next matchups, lookalikes, and the moves to make (per team)
     /api/league                                            analysis/league_state.py build(): the League page, standings,
                                                            luck, all-time records by manager, head-to-head, records book,
                                                            activity, bench losses (sql/analysis/league_*.sql; league-wide)
@@ -561,6 +565,34 @@ def get_league(team: int = TEAM_ID):
     import league_state                                   # analysis/league_state.py
     check_team(team)
     return cached(("league",), lambda: clean(league_state.build(SEASON)))
+
+
+# ---------------------------------------------------------------- roster report
+@app.get("/api/roster")
+def get_roster(team: int = TEAM_ID):
+    """The Roster tab: analysis/roster_report.py for one team, as of the last database refresh (never ESPN). Without
+    served projections there is nothing to judge a move on: no players and the reason in `note`."""
+    import roster_report
+    import trade_values
+    from zoneinfo import ZoneInfo
+    check_team(team)
+    proj, src = projections("model")
+    head = {"season": SEASON, "model": src["version"], "note": src["fallback"], "settings": roster_report.settings(),
+            "tested": roster_report.TESTED}
+    if proj is None:
+        return {**head, "team": team, "as_of": None, "matchups": [], "odds": None, "players": [], "moves": [], "stream": None,
+                "people": {}}
+
+    def run():
+        now = datetime.now(ZoneInfo("America/New_York"))
+        today = now.date()
+        m = trade_model()                               # the league-wide part is shared by the 12 teams
+        S, weeks, spots, as_of = memo(("roster-shared", today), lambda: roster_report.load(SEASON, today, proj, m))
+        return clean({**head, "as_of": as_of, **roster_report.report(S, m, weeks, team, spots, now)})
+    try:
+        return cached(("roster", team), run)
+    except trade_values.StaleCache as e:                # never fall through to stats.nba.com
+        raise HTTPException(409, str(e))
 
 
 # ---------------------------------------------------------------- model health

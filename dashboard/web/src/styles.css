@@ -501,3 +501,18 @@ tr.is-me > .lg-sticky { background: linear-gradient(var(--you-wash), var(--you-w
   .wel-checks th, .wel-checks td { padding: 2px 0; }
   .wel-checks td::before { content: attr(data-label) ": "; color: var(--muted); }
 }
+
+/* Roster tab */
+.pill-info { background: var(--accent-wash); color: var(--series-1); }
+.ros-moves { margin: 4px 0 12px; padding-left: 22px; }
+.ros-moves li { margin: 6px 0; }
+.ros-open { display: flex; gap: 8px; align-items: center; min-width: 210px; border: 0; background: transparent; padding: 0; text-align: left; cursor: pointer; }
+.ros-open:hover > span:last-child > span:first-child { text-decoration: underline; }
+.ros-caret { color: var(--muted); width: 10px; }
+.ros-sub { display: block; }
+/* the table scrolls sideways on a phone; the open player's panel stays put and fits the screen */
+.ros-detail { position: sticky; left: 0; max-width: calc(100vw - 72px); padding: 4px 6px 10px; white-space: normal; }
+.ros-detail h4 { margin: 8px 0 6px; font-size: 12px; }
+.ros-cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(300px, 100%), 1fr)); gap: 8px 24px; }
+.ros-alt { display: flex; flex-wrap: wrap; gap: 4px 10px; justify-content: space-between; align-items: center; padding: 6px 0; border-top: 1px solid var(--grid); }
+.ros-alt > .small { white-space: normal; }
