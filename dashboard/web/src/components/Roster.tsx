@@ -1,0 +1,250 @@
+// The Roster tab: every player's value over five windows, a tag, and what replacing him would do to the next matchups.
+// All of it is worked out in analysis/roster_report.py; this only shows it.
+import { Fragment, useState } from "react";
+import type { Cat, RosterPlayer, RosterResponse, RosterTag, RosterWindow } from "../types";
+import { CATS } from "../types";
+import { dayLabel, monthDay, pct, signed } from "../format";
+import { Headshot } from "./Headshot";
+import { StatusPill } from "./StatusPill";
+
+const TAG_PILL: Record<RosterTag, string> = {
+  Swap: "pill-critical", Stream: "pill-warning", Watch: "pill-info", Keep: "pill-good", Injured: "pill-quiet",
+};
+const WINDOWS: [keyof RosterPlayer["windows"], string, string][] = [
+  ["last10", "Last 10", "His last 10 games played"],
+  ["season", "Season", "This season"],
+  ["last_season", "Last season", "Last season"],
+  ["career", "Career", "Every season since 2018-19, this one included, weighted by games"],
+  ["proj", "Projected", "The projection model's average over his games in the next three weeks"],
+];
+const SHOWN_EFFECT = 0.02;       // category changes under 2 points of win chance aren't listed
+
+interface Props {
+  data: RosterResponse;
+  names: Map<number, string>;
+  onTrade: (partner: number, give: number, get: number) => void;
+}
+
+/** The four categories a move changes most, as changes in the chance to win them. */
+function Effects({ cats }: { cats: Record<Cat, number> }) {
+  const xs = CATS.map((c) => [c, cats[c]] as const).filter(([, v]) => Math.abs(v) >= SHOWN_EFFECT).sort((a, b) => Math.abs(b[1]) - Math.abs(a[1])).slice(0, 4);
+  if (!xs.length) return <span className="muted">no category moves by 2 points</span>;
+  return (
+    <>
+      {xs.map(([c, v], i) => (
+        <span key={c} className="nowrap">{i > 0 && " · "}<span className={v > 0 ? "delta-up" : "delta-down"}>{c} {signed(100 * v, 0)}%</span></span>
+      ))}
+    </>
+  );
+}
+
+export function Roster({ data, names, onTrade }: Props) {
+  const [open, setOpen] = useState<number | null>(null);
+  const who = (id: number | null) => (id == null ? undefined : data.people[id]);
+  const name = (id: number | null) => who(id)?.player_name ?? "the open roster spot";
+  const S = data.settings;
+  if (!data.players.length) {
+    return (
+      <section className="card span-2">
+        <h2>Roster report</h2>
+        <p>Needs the model's projections, which aren't available right now{data.note ? `: ${data.note}` : ""}.</p>
+      </section>
+    );
+  }
+
+  const cell = (p: RosterPlayer, k: keyof RosterPlayer["windows"]) => {
+    const w: RosterWindow | null = p.windows[k];
+    if (!w) return <td key={k} className="num muted">–</td>;
+    const arrow = k === "last10" && p.trend != null && Math.abs(p.trend) >= S.slump ? (p.trend > 0 ? " ▲" : " ▼") : "";
+    const title = CATS.map((c, i) => `${c} ${signed(w.z[i])}`).join(", ")
+      + (w.gp != null ? ` (${w.gp} games${k === "last10" && p.l10_from ? ` since ${monthDay(p.l10_from)}` : ""}${w.since ? `, since ${w.since - 1}-${String(w.since).slice(2)}` : ""})` : "");
+    return (
+      <td key={k} className="num" title={title}>
+        {k === "proj" ? <strong>{signed(w.z9)}</strong> : signed(w.z9)}
+        {arrow && <span className={p.trend! > 0 ? "delta-up" : "delta-down"} aria-label={p.trend! > 0 ? "trending up" : "trending down"}>{arrow}</span>}
+      </td>
+    );
+  };
+
+  const move = data.moves.find.bind(data.moves);
+  const reason = (p: RosterPlayer) => {
+    const m = move((x) => x.drop === p.id);
+    const trend = p.trend == null ? "" : `his last 10 are ${Math.abs(p.trend).toFixed(1)} ${p.trend < 0 ? "below" : "above"} his season`;
+    switch (p.why) {
+      case "swap": return <>{name(m?.add ?? null)} in his place adds about {signed(m?.gain, 2)} categories a matchup, counting the moves listed before it.</>;
+      case "stream": return <>No single free agent clearly beats him, but rotating free agents through his spot adds about {signed(data.stream?.gain, 2)} categories a matchup.</>;
+      case "replaceable": return <>Even after the moves above, a free agent would do a little better in his spot. Not enough to act on yet.</>;
+      case "slump": return <>A slump: {trend}. The projections already allow for that, and no free agent clearly improves on him.</>;
+      case "slump_long_term": return <>A slump: {trend}. His value beyond this season (#{p.long_term_rank}) says hold.</>;
+      case "long_term": return <>His value over the next five seasons ranks #{p.long_term_rank}, so he's never offered as a drop.</>;
+      case "ir": return <>On IR, so he doesn't use a roster spot.</>;
+      case "no_matchup": return <>No matchup to compare him on right now.</>;
+      default: return <>With the moves above made, no free agent clearly improves on him.</>;
+    }
+  };
+
+  const person = (id: number, sub?: string) => {
+    const x = who(id)!;
+    return (
+      <div className="sim-who">
+        <Headshot key={id} nbaId={x.nba_player_id} espnId={id} name={x.player_name} small />
+        <div>
+          <div>{x.player_name} <StatusPill s={x.injury_status} />{x.roster_status === "WAIVERS" && <> <span className="pill pill-quiet">On waivers</span></>}</div>
+          <div className="muted small">{sub ?? `${x.nba_team ?? "–"} · ${x.positions?.replace(/,/g, "/") || "–"}`}</div>
+        </div>
+      </div>
+    );
+  };
+
+  const detail = (p: RosterPlayer) => (
+    <div className="ros-detail">
+      <p>{reason(p)}</p>
+      <div className="ros-cols">
+        <div>
+          <h4>Best free agents for his spot <span className="muted">(as your roster is now)</span></h4>
+          {!p.options.length && <p className="muted small">Not checked: he doesn't use a roster spot.</p>}
+          {p.options.map((x) => (
+            <div key={x.id} className="ros-alt">
+              {person(x.id)}
+              <div className="small"><strong className={x.gain > 0 ? "delta-up" : "delta-down"}>{signed(x.gain, 2)}</strong> categories a matchup<br /><Effects cats={x.cats} /></div>
+            </div>
+          ))}
+        </div>
+        <div>
+          <h4>Similar free agents</h4>
+          {!p.similar_free.length && <p className="muted small">Nobody close enough in style.</p>}
+          {p.similar_free.map((x) => (
+            <div key={x.id} className="ros-alt">
+              {person(x.id)}
+              <div className="small">{x.match.toFixed(2)} match{x.gain != null && <><br /><span className={x.gain > 0 ? "delta-up" : "delta-down"}>{signed(x.gain, 2)}</span> categories a matchup</>}</div>
+            </div>
+          ))}
+        </div>
+        <div>
+          <h4>Similar players to trade for</h4>
+          {!p.similar_owned.length && <p className="muted small">Nobody close enough in style.</p>}
+          {p.similar_owned.map((x) => {
+            const o = who(x.id)!;
+            return (
+              <div key={x.id} className="ros-alt">
+                {person(x.id, `${names.get(o.fantasy_team_id!) ?? "Another team"} · projected ${signed(o.value)}`)}
+                <div className="small">{x.match.toFixed(2)} match<br />
+                  <button type="button" className="btn small-btn" onClick={() => onTrade(o.fantasy_team_id!, p.id, x.id)}>Try this trade</button></div>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+    </div>
+  );
+
+  const last = data.matchups[data.matchups.length - 1];
+  const T = data.tested;
+  return (
+    <>
+      <section className="card span-2" aria-labelledby="ros-moves">
+        <div className="card-head">
+          <h2 id="ros-moves">Moves to make</h2>
+          {last && <span className="muted">judged on your next {data.matchups.length === 1 ? "matchup" : `${data.matchups.length} matchups`}, through {dayLabel(last.last_day)}</span>}
+        </div>
+        {!data.matchups.length && <p>No matchup to plan for right now (a bye, or the season is over for this team).</p>}
+        {data.matchups.length > 0 && !data.moves.length && !data.stream && <p>None. No free agent improves your roster enough to be worth a move.</p>}
+        {(data.moves.length > 0 || data.stream) && (
+          <ol className="ros-moves">
+            {data.moves.map((m) => (
+              <li key={m.add}>
+                <span className="muted">{dayLabel(m.date)}: </span>{m.drop == null ? "Fill the open roster spot with " : <>Drop <strong>{name(m.drop)}</strong>, add </>}<strong>{name(m.add)}</strong>
+                {" "}<span className="delta-up">{signed(m.gain, 2)}</span> <span className="muted">categories a matchup</span>
+              </li>
+            ))}
+            {data.stream && (
+              <li>
+                {data.stream.picks[0] && <span className="muted">From {dayLabel(data.stream.picks[0].date)}: </span>}Stream <strong>{name(data.stream.drop)}</strong>{data.stream.drop != null && "'s spot"} <span className="delta-up">{signed(data.stream.gain, 2)}</span>{" "}
+                <span className="muted">categories a matchup, for about {data.stream.adds} adds. First picks: </span>
+                {data.stream.picks.filter((x, i, a) => i === 0 || a[i - 1].id !== x.id).slice(0, 3).map((x, i) => <span key={x.date}>{i > 0 && ", "}{name(x.id)} ({monthDay(x.date)})</span>)}
+              </li>
+            )}
+          </ol>
+        )}
+        {data.odds && (
+          <div className="table-scroll">
+            <table className="table compact">
+              <caption className="muted small">Your average chance to win each category</caption>
+              <thead><tr><th scope="col" />{CATS.map((c) => <th key={c} scope="col" className="num">{c}</th>)}<th scope="col" className="num">Categories won</th></tr></thead>
+              <tbody>
+                <tr><th scope="row">As is</th>{CATS.map((c) => <td key={c} className="num">{pct(data.odds!.now[c])}</td>)}<td className="num"><strong>{data.odds.cats.toFixed(1)}</strong> of 9</td></tr>
+                {data.moves.length > 0 && (
+                  <tr>
+                    <th scope="row">After swaps</th>
+                    {CATS.map((c) => {
+                      const d = data.odds!.after[c] - data.odds!.now[c];
+                      return <td key={c} className={`num ${Math.abs(d) < SHOWN_EFFECT ? "" : d > 0 ? "delta-up" : "delta-down"}`}>{pct(data.odds!.after[c])}</td>;
+                    })}
+                    <td className="num"><strong>{data.odds.cats_after.toFixed(1)}</strong> of 9</td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+        )}
+        {T && <p className="muted small">{T.note}</p>}
+      </section>
+
+      <section className="card span-2" aria-labelledby="ros-h">
+        <div className="card-head">
+          <h2 id="ros-h">Your roster</h2>
+          <span className="muted">select a player for the reason, pickups and lookalikes</span>
+        </div>
+        <div className="table-scroll">
+          <table className="table compact ros-table">
+            <thead>
+              <tr>
+                <th scope="col">Player</th><th scope="col">Tag</th>
+                {WINDOWS.map(([k, label, t]) => <th key={k} scope="col" className="num" title={t}>{label}</th>)}
+                <th scope="col" className="num" title="Days he'd be in your best lineup, of his games in these matchups">Starts</th>
+                <th scope="col" title="His replacement in the moves above, or the best free agent left once they are made">Best replacement</th>
+              </tr>
+            </thead>
+            <tbody>
+              {data.players.map((p) => {
+                const on = open === p.id, x = who(p.id)!, best = p.best;
+                return (
+                  <Fragment key={p.id}>
+                    <tr className={on ? "sim-subject" : ""}>
+                      <th scope="row">
+                        <button type="button" className="ros-open" aria-expanded={on} aria-controls={`ros-${p.id}`} onClick={() => setOpen(on ? null : p.id)}>
+                          <span className="ros-caret" aria-hidden>{on ? "▾" : "▸"}</span>
+                          <Headshot nbaId={x.nba_player_id} espnId={p.id} name={x.player_name} small />
+                          <span>
+                            <span>{x.player_name} <StatusPill s={x.injury_status} /></span>
+                            <span className="muted small ros-sub">{x.nba_team ?? "–"} · {x.positions?.replace(/,/g, "/") || "–"} · {p.slot}</span>
+                          </span>
+                        </button>
+                      </th>
+                      <td><span className={`pill ${TAG_PILL[p.tag]}`}>{p.tag}</span></td>
+                      {WINDOWS.map(([k]) => cell(p, k))}
+                      <td className="num nowrap">{p.tag === "Injured" ? "–" : `${p.starts} of ${p.games}`}</td>
+                      <td className="small nowrap">{best ? <>{name(best.id)} <span className={best.gain > 0 ? "delta-up" : "delta-down"}>{signed(best.gain, 2)}</span></> : "–"}</td>
+                    </tr>
+                    {on && <tr id={`ros-${p.id}`}><td colSpan={9}>{detail(p)}</td></tr>}
+                  </Fragment>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+        <p className="muted small">
+          <strong>Scores</strong> add up nine category z-scores per game he plays: 0 is the average of the 156 best players, about −3 is
+          freely available. Hover one for the categories. ▲▼: last 10 at least {S.slump} above or below his season. Moves come
+          from the projections, which already allow for a hot or cold streak.
+        </p>
+        <p className="muted small">
+          <strong>Swap</strong>: part of the moves above. <strong>Stream</strong>: use his spot for a new free agent most days.{" "}
+          <strong>Watch</strong>: slumping, or a free agent is slightly better. <strong>Keep</strong>: no better option, or he ranks in the top {S.long_term_rank}{" "}
+          in value over five seasons. Everything is as of the last data refresh{data.as_of ? ` (${monthDay(data.as_of.slice(0, 10))})` : ""}, so check ESPN for late injuries and
+          whether a free agent is still there. The league allows one add a day, so moves are dated. Players on waivers aren't suggested.
+        </p>
+      </section>
+    </>
+  );
+}

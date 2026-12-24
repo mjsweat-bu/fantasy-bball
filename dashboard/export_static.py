@@ -4,7 +4,7 @@ game days, waivers, schedule, game logs and the team-fit pool, as plain JSON fil
     .venv/bin/python dashboard/export_static.py --out /tmp/fbb-plain [--days 8] [--sims 4000] [--workers 4]
 
 The files are the same JSON the API returns, named after the request:
-    teams.json, zscores.json, player_map.json, trade_values.json, league.json, model_health.json, breakouts.json (league-wide), schedule_<team>.json, form_<team>.json,
+    teams.json, zscores.json, player_map.json, trade_values.json, league.json, model_health.json, breakouts.json (league-wide), schedule_<team>.json, form_<team>.json, roster_<team>.json,
     lineup_<team>_<YYYY-MM-DD>.json, waivers_<team>_<week>.json, meta.json
 A day with nothing to decide (no games left, all tipped off) is written as {"__error": "..."}.
 meta.json's "refresh" is the site workflow's refresh-job result (env REFRESH_RESULT: success, failure,
@@ -128,6 +128,16 @@ def breakouts_or_error(app, team):
         return {"__error": f"couldn't load the breakout alerts ({type(e).__name__}: {e})"}
 
 
+def roster_or_error(app, team):
+    """One team's Roster tab, or {"__error": ...} (shown on the page) so the rest of the export goes on."""
+    try:
+        return app.get_roster(team=team)
+    except app.HTTPException as e:
+        return {"__error": str(e.detail)}
+    except Exception as e:
+        return {"__error": f"couldn't build the roster report ({type(e).__name__}: {e})"}
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--out", type=Path, required=True, help="folder for the plain JSON (not published)")
@@ -158,6 +168,7 @@ def main(argv=None):
         schedule = schedule or rows
         write(f"schedule_{t}.json", rows)
         write(f"form_{t}.json", app.get_form(team=t))
+        write(f"roster_{t}.json", roster_or_error(app, t))
     print(f"database files done ({time.time() - t0:.0f}s)", flush=True)
 
     # game days from today (US Eastern), and the matchup weeks they fall in

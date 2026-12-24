@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  ApiError, breakoutsUrl, formUrl, getJSON, leagueUrl, lineupUrl, modelHealthUrl, playerMapUrl, postApi, scheduleUrl, setTeamInUrl, setTradeInUrl, setViewInUrl, teamFromUrl,
+  ApiError, breakoutsUrl, formUrl, getJSON, leagueUrl, lineupUrl, modelHealthUrl, playerMapUrl, postApi, rosterUrl, scheduleUrl, setTeamInUrl, setTradeInUrl, setViewInUrl, teamFromUrl,
   tradeFromUrl, tradeValuesUrl, viewFromUrl, waiversUrl, type TradeState, type View,
 } from "./api";
 import { Login } from "./components/Login";
@@ -11,7 +11,7 @@ import { STATIC } from "./staticData";
 interface StaticMeta { generated_at: string; sims: number; days: string[]; weeks: number[]; refresh?: string | null }
 const fmtUpdated = (iso: string) =>
   new Date(iso).toLocaleString(undefined, { weekday: "short", month: "numeric", day: "numeric", hour: "numeric", minute: "2-digit" });
-import type { BreakoutResponse, Day, FormRow, LeagueResponse, LineupResponse, ModelHealthResponse, PlayerMapResponse, ScheduleRow, TeamsResponse, TradeValuesResponse, WaiverResponse } from "./types";
+import type { BreakoutResponse, Day, FormRow, LeagueResponse, LineupResponse, ModelHealthResponse, PlayerMapResponse, RosterResponse, ScheduleRow, TeamsResponse, TradeValuesResponse, WaiverResponse } from "./types";
 import { dayLabel, monthDay, weekday } from "./format";
 import { LineupCard } from "./components/LineupCard";
 import { CategoryOdds } from "./components/CategoryOdds";
@@ -28,6 +28,7 @@ import { League } from "./components/League";
 import { ModelHealth } from "./components/ModelHealth";
 import { BreakoutTrack, HealthSummary, SimilarTrack } from "./components/NewModelHealth";
 import { Breakouts } from "./components/Breakouts";
+import { Roster } from "./components/Roster";
 import { Welcome } from "./components/Welcome";
 import { modelStatus } from "./modelStatus";
 import { MY_BUILD, replacement, type ZScores } from "./zfit";
@@ -77,7 +78,7 @@ function daysFrom(rows: ScheduleRow[]): Day[] {
 
 // The pages, in tab order. Model health always stays last: add new tabs before it.
 const TABS: [View, string][] = [
-  ["welcome", "Welcome"], ["start", "Start/sit"], ["map", "Player map"], ["trade", "Trade"], ["league", "League"], ["breakouts", "Breakouts"],
+  ["welcome", "Welcome"], ["start", "Start/sit"], ["roster", "Roster"], ["map", "Player map"], ["trade", "Trade"], ["league", "League"], ["breakouts", "Breakouts"],
   ["model", "Model health"],
 ];
 
@@ -126,6 +127,12 @@ export default function App() {
   // breakout alerts: league-wide; the list on its own tab, its track record on Model health
   const [breakouts, setBreakouts] = useState<BreakoutResponse | null>(null);
   const [breakoutError, setBreakoutError] = useState<string | null>(null);
+
+  // roster report: one payload per team, kept by team so switching back doesn't reload
+  const [rosters, setRosters] = useState<Record<number, RosterResponse>>({});
+  const [rosterError, setRosterError] = useState<{ team: number; text: string } | null>(null);
+  const roster = team != null ? rosters[team] : undefined;
+  const rosterFailed = rosterError && rosterError.team === team ? rosterError.text : null;
 
   // team fit: the z-score model (loaded once) and the categories this team builds for
   const [zscores, setZscores] = useState<ZScores | null>(null);
@@ -283,6 +290,14 @@ export default function App() {
     getJSON<BreakoutResponse>(breakoutsUrl(team)).then(setBreakouts).catch((e) => setBreakoutError(errText(e)));
   }, [view, team, breakouts, breakoutError]);
 
+  useEffect(() => {
+    if (view !== "roster" || team == null || roster || rosterFailed) return;
+    let live = true;            // a slow answer for the team before a switch still lands under its own key
+    getJSON<RosterResponse>(rosterUrl(team)).then((r) => setRosters((all) => ({ ...all, [team]: r })))
+      .catch((e) => live && setRosterError({ team, text: errText(e) }));
+    return () => { live = false; };
+  }, [view, team, roster, rosterFailed]);
+
   // keyed by the what-ifs too: pickups found before a new what-if was applied don't show as current
   const wKey = `${team}:${week}:${JSON.stringify(applied)}`;
   const loadWaivers = () => {
@@ -301,6 +316,8 @@ export default function App() {
     setWaivers({});
     setBreakouts(null);
     setBreakoutError(null);
+    setRosters({});
+    setRosterError(null);
     loadBase();
     setMapData(null);
     setMapError(null);
@@ -354,6 +371,8 @@ export default function App() {
           <p className="muted">
             {view === "welcome" ? (
               "What this site does, the models behind it, and how we know they work"
+            ) : view === "roster" ? (
+              "Who to keep, watch, swap or stream, judged on your next three matchups"
             ) : view === "map" ? (
               "Every player this season: 9-cat value against value in your build"
             ) : view === "trade" ? (
@@ -469,6 +488,27 @@ export default function App() {
             </section>
           )}
           {leagueData && team != null && <League data={leagueData} team={team} />}
+        </main>
+      )}
+
+      {view === "roster" && (
+        <main className="grid">
+          {rosterFailed && (
+            <section className="card span-2 error">
+              Couldn't load the roster report: {rosterFailed} <button type="button" onClick={() => setRosterError(null)}>Try again</button>
+            </section>
+          )}
+          {!rosterFailed && !roster && (
+            <section className="card span-2 loading" aria-live="polite">
+              <div className="spinner" aria-hidden />
+              <strong>Judging the roster…</strong>
+              {!STATIC && <span className="muted small">(about 20 seconds the first time)</span>}
+            </section>
+          )}
+          {roster && team != null && (
+            <Roster key={team} data={roster} names={new Map(teams?.teams.map((t) => [t.team_id, t.team_name]))}
+              onTrade={(partner, give, get) => { setTrade({ partner, give: [give], get: [get], drop: [] }); setView("trade"); }} />
+          )}
         </main>
       )}
 
