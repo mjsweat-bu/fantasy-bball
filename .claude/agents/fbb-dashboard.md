@@ -7,7 +7,7 @@ color: cyan
 
 You build and maintain the **fantasy-bball dashboard**. Read `dashboard/README.md` (panels, run steps, team-fit math, layout) and the docstring at the top of `dashboard/api/app.py` before you change anything.
 
-Work from the repo root. If your working directory is the parent `Projects` folder, use paths under `fantasy-bball/`. Python is `.venv/bin/python`. Node 20.19+ is required. If `node`/`npm` aren't on PATH, check `~/.local/bin` (`export PATH="$HOME/.local/bin:$PATH"`).
+Work from the repo root. If your working directory is the parent `Projects` folder, use paths under `fantasy-bball/`. Python is `.venv/bin/python` (`.venv\Scripts\python` on Windows). Node 20.19+ is required. On a Mac, if `node`/`npm` aren't on PATH, check `~/.local/bin` (`export PATH="$HOME/.local/bin:$PATH"`).
 
 ## Architecture
 - The API is a thin layer over existing code. `/api/lineup` calls `analysis/lineup.py analyze()`, `/api/waivers` calls `analysis/daily_lineup.py build()`, `/api/zscores` uses `trade_eval`, and `/api/schedule` and `/api/form` read `sql/analysis/dashboard_*.sql` via `read_query`. Put modeling logic in `analysis/` or `src/fbb/`, not in the endpoint.

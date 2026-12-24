@@ -1,5 +1,6 @@
 # Tests on every PR and push to main: the Python tests (offline) and a type-check + build of the
 # dashboard page, live and static versions. The static site itself is published by dashboard-site.yml.
+# On Linux, where the refresh and the site build run, and on Windows, where the project is also worked on.
 name: tests
 
 on:
@@ -17,7 +18,12 @@ concurrency:
 
 jobs:
   test:
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false                 # a failure on one says nothing about the other
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
     # Actions pinned to commit SHAs (tag in the comment), as in dashboard-site.yml.
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09  # v5.1.0
@@ -26,6 +32,8 @@ jobs:
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1  # v6.3.0
         with:
           python-version: "3.12"
+          cache: pip
+          cache-dependency-path: "**/requirements*.txt"
       - name: Install (slim analysis set + refresh set + dashboard server)
         # The refresh set adds scikit-learn, mlflow and nba_api, without which the model, scoring and loader
         # tests skip themselves (about 100 of them): the code every scheduled refresh runs. All three files

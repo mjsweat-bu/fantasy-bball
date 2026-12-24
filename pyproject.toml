@@ -14,4 +14,5 @@ where = ["src"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+pythonpath = ["src"]          # this checkout's code: in a git worktree, `fbb` is installed from the main folder
 addopts = "--durations=10"     # list the slowest tests on every run, so a new slow one shows up

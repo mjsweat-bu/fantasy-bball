@@ -12,7 +12,7 @@ MANIFEST = {"v": 1, "kdf": {"name": "PBKDF2"}, "check": {"iv": "a", "ct": "b"}, 
 
 def run(site):
     """(exit code, output) of the workflow's check run in `site`."""
-    wf = (ROOT / ".github" / "workflows" / "dashboard-site.yml").read_text()
+    wf = (ROOT / ".github" / "workflows" / "dashboard-site.yml").read_text(encoding="utf-8")
     block = re.search(r"python - <<'EOF'\n(.*?)\n\s*EOF", wf, re.S).group(1)
     indent = len(block) - len(block.lstrip(" "))
     code = "\n".join(line[indent:] for line in block.splitlines())     # YAML strips the block's indent
@@ -24,5 +24,5 @@ def data_dir(site):
     """An empty published-data folder holding only a well-formed manifest."""
     d = Path(site) / "dashboard" / "web" / "dist" / "data"
     d.mkdir(parents=True, exist_ok=True)
-    (d / "manifest.json").write_text(json.dumps(MANIFEST))
+    (d / "manifest.json").write_text(json.dumps(MANIFEST), encoding="utf-8")
     return d

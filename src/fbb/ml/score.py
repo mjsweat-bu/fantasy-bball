@@ -199,7 +199,7 @@ def write(rows: pd.DataFrame, conn, asof, today=None) -> int:
               for r in rows[COLUMNS].itertuples(index=False, name=None)]
     with conn:
         with conn.cursor() as cur:
-            cur.execute(DDL.read_text())
+            cur.execute(DDL.read_text(encoding="utf-8"))
             cur.execute(f"SELECT max(asof_date) FROM {TABLE}")
             check_asof(asof, today, (cur.fetchone() or [None])[0])      # raises: the transaction rolls back
             cur.execute(f"DELETE FROM {TABLE} WHERE game_date >= %s", (pd.Timestamp(asof).date(),))

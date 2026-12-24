@@ -196,7 +196,7 @@ def check(experiment: str = "smoke-test") -> dict:
 
     with tempfile.TemporaryDirectory() as tmp:
         got = Path(mlflow.artifacts.download_artifacts(run_id=run_id, artifact_path="check/marker.txt",
-                                                       dst_path=tmp)).read_text()
+                                                       dst_path=tmp)).read_text(encoding="utf-8")
     if got != marker:
         raise RuntimeError("artifact read back does not match what was written")
     loaded = mlflow.sklearn.load_model(info.model_uri)

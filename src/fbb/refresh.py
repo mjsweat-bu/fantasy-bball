@@ -44,7 +44,7 @@ def build():
             try:
                 with conn:                      # one transaction per script (commit / rollback)
                     with conn.cursor() as cur:
-                        cur.execute(path.read_text())
+                        cur.execute(path.read_text(encoding="utf-8"))
             except Exception as e:
                 print(f"--- FAIL  {path.name}")
                 print(str(e).strip())

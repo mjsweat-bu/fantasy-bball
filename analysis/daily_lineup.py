@@ -609,6 +609,11 @@ def waiver_moves(week, mine, free_agents, opp_lineups, base, scale, keep=(), top
 
 # --- report ----------------------------------------------------------------------
 
+def clock(t):
+    """7:30PM. (Windows has no format code for an hour without its zero.)"""
+    return f"{t:%I:%M%p}".lstrip("0")
+
+
 def fmt_stat(c, v):
     return f"{v:.3f}".lstrip("0") if c in RATIO else f"{v:.0f}"
 
@@ -620,7 +625,7 @@ def game_label(p, sp, abbrevs):
     home = g["homeProTeamId"] == p.pro_team
     other = abbrevs.get(g["awayProTeamId"] if home else g["homeProTeamId"], "?")
     tip = datetime.fromtimestamp(g["date"] / 1000, tz=timezone.utc).astimezone(ET)
-    when = "TBD" if g.get("startTimeTBD") else tip.strftime("%-I:%M%p").lower().replace(":00", "")
+    when = "TBD" if g.get("startTimeTBD") else clock(tip).lower().replace(":00", "")
     return f"{'vs' if home else '@'} {other} {when} ET"
 
 
@@ -638,7 +643,7 @@ def render(week, mine, opp_lineups, base, pickups, abbrevs, today_date, acq_note
         lines.append(f"# Preview: week {week.matchup_period}, {my} vs {op} "
                      f"({week.label(week.days[0])} - {week.label(week.days[-1])})")
     else:
-        lines.append(f"# {today_date:%a %b %-d}: week {week.matchup_period}, {my} vs {op}")
+        lines.append(f"# {today_date:%a %b} {today_date.day}: week {week.matchup_period}, {my} vs {op}")
     lines.append("")
     lines.append(f"**P(win week): {pct(base.win)}**"
                  + (f" (tie {pct(base.tie)})" if base.tie >= 0.03 else "")
@@ -779,7 +784,7 @@ def render(week, mine, opp_lineups, base, pickups, abbrevs, today_date, acq_note
     if week.preview:
         lines.append("_Preview from today's rosters and injury tags; both teams start at zero. "
                      "Waiver moves are planned for days of that week._")
-    lines.append(f"_Live from ESPN {datetime.now(ET):%-I:%M%p ET}. Injury tags change during the day: "
+    lines.append(f"_Live from ESPN {clock(datetime.now(ET))} ET. Injury tags change during the day: "
                  "recheck DTD/Q players before tip-off._")
     return "\n".join(lines)
 
@@ -989,7 +994,7 @@ def main(argv=None):
           + (f"; {', '.join(s['moves'])}" if s["moves"] else "; lineup moves: none")
           + (f"; {s['pickup']}" if s["pickup"] else ""))
     if a.out:
-        a.out.write_text(md + "\n")
+        a.out.write_text(md + "\n", encoding="utf-8")
     return 0
 
 

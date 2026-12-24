@@ -73,7 +73,7 @@ def read_sql_file(path, **params):
     """The text of a .sql file. Keyword arguments replace the values in its
     `params` CTE (the first `params AS ( SELECT ... )` block), so the file
     still runs on its own in a SQL editor with its default values."""
-    sql = Path(path).read_text()
+    sql = Path(path).read_text(encoding="utf-8")
     if params:
         cols = ", ".join(f"{sql_literal(v)} AS {k}" for k, v in params.items())
         sql, n = re.subn(r"params AS \(\s*SELECT .*?\n\)", f"params AS (\n    SELECT {cols}\n)",

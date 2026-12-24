@@ -98,8 +98,8 @@ def test_git_state_counts_untracked_code_but_not_notebooks(tmp_path):
         pytest.skip("git not installed")
     subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
     (tmp_path / "notebooks").mkdir()
-    (tmp_path / "notebooks" / "scratch.ipynb").write_text("{}")
+    (tmp_path / "notebooks" / "scratch.ipynb").write_text("{}", encoding="utf-8")
     assert tracking.git_state(tmp_path)["git_dirty"] == "false"
     (tmp_path / "src").mkdir()
-    (tmp_path / "src" / "new_model.py").write_text("x = 1\n")
+    (tmp_path / "src" / "new_model.py").write_text("x = 1\n", encoding="utf-8")
     assert tracking.git_state(tmp_path)["git_dirty"] == "true"

@@ -6,8 +6,8 @@ import pytest
 
 from fbb import config, validate
 
-SCHEDULE = (config.SQL_BUILD_DIR / "10_core_team_schedule.sql").read_text()
-ODDS = (config.SQL_BUILD_DIR / "12_core_game_odds.sql").read_text()
+SCHEDULE = (config.SQL_BUILD_DIR / "10_core_team_schedule.sql").read_text(encoding="utf-8")
+ODDS = (config.SQL_BUILD_DIR / "12_core_game_odds.sql").read_text(encoding="utf-8")
 
 STALE_BOX = "latest season: the last NBA game day that's over has box scores for at least half its games"
 STALE_DAYS = "latest season: loaded through the last fantasy day with NBA games that's over"

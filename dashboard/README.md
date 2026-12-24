@@ -29,6 +29,8 @@ Everything is read-only: it never changes your ESPN lineup or the database.
 ## Run it
 
 Needs the project's Python setup (`.env`, `.api.env`, `pip install -r requirements.txt`) and Node 20.19+.
+On Windows, run the commands on this page in Git Bash (it comes with Git) with `.venv/Scripts/python` in place of
+`.venv/bin/python`.
 
 ```bash
 # once, and after changing the front end
@@ -62,7 +64,7 @@ Open <http://127.0.0.1:8000>. The API serves the built page too, so that's the o
 ## Hosting (free): static site on GitHub Pages
 
 The public site is a pre-computed copy of the dashboard, not the live app. Three times a day (about
-8:30 AM, 3 PM and 6:15 PM Eastern), on demand, and after every merge that touches the dashboard or the
+8:30 AM, 3 PM and 6:15 PM Eastern, October to April), on demand, and after every merge that touches the dashboard or the
 models, `.github/workflows/dashboard-site.yml`:
 
 0. on scheduled and manual runs, refreshes Neon first (job `refresh`, `requirements-refresh.txt`): ESPN
@@ -79,7 +81,9 @@ models, `.github/workflows/dashboard-site.yml`:
    must be `{"iv", "ct"}` ciphertext, the manifest only its KDF settings, password check and update time.
    The refresh job's result goes into the (encrypted) `meta.json`, and the page says "data refresh failed"
    next to the update time when it failed (a push-triggered rebuild skips the refresh, so it can't tell);
-4. publishes to GitHub Pages: `https://<github-user>.github.io/fantasy-bball/`.
+4. publishes to GitHub Pages: `https://<github-user>.github.io/fantasy-bball/`. If one panel's data crashed, that panel shows an
+   error, the rest is published, and the run then ends red (job `problems`), so GitHub emails the owner. A day with nothing
+   to decide (every game under way, a playoff bye) is not a crash.
 
 The files are public but unreadable without the password; the browser decrypts them after login and
 remembers the key. Use a long password (a few random words): anyone can download the files and guess
@@ -119,7 +123,7 @@ Try it locally (needs the API's `.env` / `.api.env`):
 .venv/bin/python dashboard/export_static.py --out /tmp/fbb-plain --days 2 --sims 1000
 cd dashboard/web && npm run build:static
 DASHBOARD_PASSWORD=some-long-test-password node scripts/encrypt-data.mjs /tmp/fbb-plain dist/data
-python3 -m http.server 8090 --directory dist      # open http://127.0.0.1:8090
+../../.venv/bin/python -m http.server 8090 --directory dist      # open http://127.0.0.1:8090
 ```
 
 ## Team fit, in detail

@@ -7,7 +7,10 @@ Public repo that doubles as a portfolio: keep secrets, connection strings and pr
 - Every change goes on a branch and through a PR; never commit to `main` (it's protected).
   The owner merges. At the start of a session: `git checkout main && git pull`.
 - Python runs from the venv: `.venv\Scripts\python ...` on Windows, `.venv/bin/python ...` elsewhere.
-  A bare `python` gives "No module named fbb".
+  A bare `python` gives "No module named fbb". In a git worktree the venv's `fbb` is the main folder's: set
+  `PYTHONPATH=src` to run the worktree's own code (pytest does it by itself).
+- Everything has to run on Windows too (CI tests Linux and Windows): pass `encoding="utf-8"` when you read or write
+  text, don't use `%-d` or `%-I` in dates, build paths with `pathlib`. `tests/test_windows.py` checks the first two.
 - Cloud sessions install the slim set: `python3 -m venv .venv && .venv/bin/pip install -r requirements-analysis.txt`
   (the environment's setup script does this). Pins must match `requirements.txt`; when you bump a
   version in one, bump it in the other (`tests/test_requirements.py` fails otherwise).

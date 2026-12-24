@@ -311,11 +311,11 @@ def test_finalist_git_state_in_a_real_checkout(tmp_path):
         subprocess.run(["git", *a], cwd=tmp_path, check=True, capture_output=True)
     git("init", "-q")
     (tmp_path / "src").mkdir()
-    (tmp_path / "src" / "a.py").write_text("x = 1\n")
+    (tmp_path / "src" / "a.py").write_text("x = 1\n", encoding="utf-8")
     git("add", "."), git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "init")
     (tmp_path / "notebooks").mkdir()
-    (tmp_path / "notebooks" / "shot_chart.ipynb").write_text("{}")
+    (tmp_path / "notebooks" / "shot_chart.ipynb").write_text("{}", encoding="utf-8")
     s = P.finalist_git_state(tmp_path)
     assert s["git_dirty"] == "false" and len(s["git_sha"]) == 40
-    (tmp_path / "src" / "b.py").write_text("y = 2\n")
+    (tmp_path / "src" / "b.py").write_text("y = 2\n", encoding="utf-8")
     assert P.finalist_git_state(tmp_path)["dirty_paths"] == ["src/b.py"]

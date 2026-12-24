@@ -43,7 +43,7 @@ def filter_header(obj):
 
 def ensure_schema(conn):
     with conn.cursor() as cur:
-        cur.execute((config.SQL_BUILD_DIR / "01_raw.sql").read_text())
+        cur.execute((config.SQL_BUILD_DIR / "01_raw.sql").read_text(encoding="utf-8"))
     conn.commit()
 
 

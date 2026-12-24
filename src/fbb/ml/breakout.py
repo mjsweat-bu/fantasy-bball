@@ -175,7 +175,7 @@ def write(rows: pd.DataFrame, conn, asof) -> int:
               for r in rows[COLUMNS].itertuples(index=False, name=None)]
     with conn:
         with conn.cursor() as cur:
-            cur.execute(DDL.read_text())
+            cur.execute(DDL.read_text(encoding="utf-8"))
             cur.execute(f"DELETE FROM {TABLE} WHERE asof_date = %s", (pd.Timestamp(asof).date(),))
             execute_values(cur, f"INSERT INTO {TABLE} ({', '.join(COLUMNS)}) VALUES %s", values, page_size=1000)
     return len(values)

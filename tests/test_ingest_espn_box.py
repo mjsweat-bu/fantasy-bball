@@ -14,7 +14,7 @@ FIXTURE = Path(__file__).parent / "fixtures" / "espn_summary_401910151.json"
 
 @pytest.fixture
 def summary():
-    return json.loads(FIXTURE.read_text())
+    return json.loads(FIXTURE.read_text(encoding="utf-8"))
 
 
 def test_slim_keeps_header_and_box_score_only(summary):
@@ -127,7 +127,7 @@ def test_refresh_fails_on_nba_errors_without_fallback_or_that_are_bugs(monkeypat
 
 def test_player_games_fallback_rule():
     """core.player_games takes a whole game from ESPN only while stats.nba.com lacks it, mapped players only."""
-    sql = (Path(__file__).resolve().parents[1] / "sql" / "build" / "09_core_player_games.sql").read_text()
+    sql = (Path(__file__).resolve().parents[1] / "sql" / "build" / "09_core_player_games.sql").read_text(encoding="utf-8")
     flat = " ".join(sql.split())
     # in_nba_logs is per game: the home team on that date in raw.nba_game_logs, same season
     assert ("LEFT JOIN logged l ON l.season = h.season AND l.game_date = h.game_date "
