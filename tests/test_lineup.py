@@ -1,5 +1,7 @@
-"""analysis/lineup.py: player lines from the served model projections, the blend fallback (offline)."""
+"""analysis/lineup.py: player lines from the served model projections, the blend fallback, lineups on a day in
+progress (offline)."""
 import datetime as dt
+import random
 import sys
 from pathlib import Path
 
@@ -129,12 +131,12 @@ class FakeESPN:
         return {"schedule": self.schedule, "teams": self.teams}
 
 
-def run_analyze(monkeypatch, espn, team=4):
+def run_analyze(monkeypatch, espn, team=4, sims=300):
     monkeypatch.setattr(lu, "datetime", FixedNow)
     monkeypatch.setattr(lu.config, "current_season", lambda: SEASON)
     monkeypatch.setattr(lu, "client", lambda season: espn)
     monkeypatch.setattr(lu, "matchup_period_for_day", lambda req, sp: 1)
-    return lu.analyze(team, NOW.date(), sims=300)
+    return lu.analyze(team, NOW.date(), sims=sims)
 
 
 def locked_rosters():
@@ -189,3 +191,48 @@ def test_a_locked_starter_without_a_stat_line_still_holds_his_slot(monkeypatch):
     assert "Call Up" not in [p["name"] for p in R["mine"]]
     assert sorted(R["free"]) == ["C", "PF", "UT"]
     assert len(R["best"]["set"]) <= 3
+
+
+def test_a_bench_player_who_fits_no_open_slot_is_left_out(monkeypatch):
+    """Late in the day a player can still have a game while every slot he fits is held by a starter whose game has begun."""
+    C, PG = (4, 11), (0, 11)
+    mine = [fake_player(1, 1, 4, 20, C), fake_player(2, 1, 11, 18), fake_player(3, 1, 11, 16),     # C, UT, UT have tipped
+            fake_player(10, 2, lu.BENCH_SLOT, 22, C), fake_player(11, 2, lu.BENCH_SLOT, 14, PG)]
+    theirs = locked_rosters()[1]
+    R = run_analyze(monkeypatch, FakeESPN(mine, theirs))
+    assert R["no_slot"] == [p for p in R["mine"] if p["name"] == "P10"]
+    assert [R["cands"][j]["name"] for j in R["best"]["set"]] == ["P11"] and R["best"]["slots"] == ["PG"]
+    with pytest.raises(lu.LineupError, match=r"is set: .*P10.* fits an open slot"):               # nobody left to decide on
+        run_analyze(monkeypatch, FakeESPN(mine[:4], theirs))
+
+
+def test_random_game_nights_give_a_lineup_or_a_reason(monkeypatch, capsys):
+    """Any mix of positions, injuries, slots and tipped games gives a lineup, or a LineupError that says why not."""
+    positions = [(0,), (1,), (2,), (3,), (4,), (0, 1), (1, 2), (2, 3), (3, 4), (4,)]
+
+    def side(r, base, pro_teams):
+        slots, out = [0, 1, 2, 3, 4, 11, 11], []
+        for i in range(r.randint(3, 11)):
+            elig = r.choice(positions)
+            slot = next((s for s in slots if s in elig or s == 11), None) if r.random() < 0.75 else None
+            if slot is not None:
+                slots.remove(slot)
+            e = fake_player(base + i, r.choice(pro_teams), r.choice([12, 12, 13]) if slot is None else slot, r.uniform(2, 28), (*elig, 11))
+            e["playerPoolEntry"]["player"]["injuryStatus"] = r.choice(["ACTIVE", "ACTIVE", "ACTIVE", "OUT", "DAY_TO_DAY", None])
+            out.append(e)
+        return out
+
+    lineups = 0
+    for seed in range(40):
+        r = random.Random(seed)
+        mine, theirs = side(r, 1, r.choice([[1, 3, 1, 3, 1, 3, 2], [1, 3, 2, 4]])), side(r, 40, [1, 2, 3, 4, 5])
+        try:
+            R = run_analyze(monkeypatch, FakeESPN(mine, theirs), sims=40)
+        except lu.LineupError as e:
+            assert str(e)
+            continue
+        lineups += 1
+        lu.report(R)
+        assert set(R["best"]["slots"]) <= set(R["free"]) and len(R["best"]["set"]) <= len(R["free"])
+        assert not {p["name"] for p in R["no_slot"]} & {p["name"] for p in R["cands"]}
+    assert 10 < lineups < 40                                    # both outcomes are covered

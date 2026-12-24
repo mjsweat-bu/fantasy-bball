@@ -65,6 +65,7 @@ export interface LineupResponse {
   not_counted: string[];
   locked: string[];
   locked_starters?: { slot: string; name: string }[];   // game tipped while in an active slot: holds it (absent in older files)
+  no_slot?: string[];                                   // a game to come, but every slot he fits is locked (absent in older files)
   no_game: string[];
   compared: ComparedLineup[];
   categories: { cat: Cat; me: number; opp: number; p_win: number }[];

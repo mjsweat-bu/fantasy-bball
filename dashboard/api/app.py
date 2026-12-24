@@ -293,6 +293,7 @@ def lineup_payload(R):
                   "bench": [p["name"] for p in players if not p["start"] and p["now"] not in ("BE", "IR")] + wasted},
         "players": players,
         "not_counted": out, "locked": [p["name"] for p in R["locked"]], "locked_starters": locked_starters,
+        "no_slot": [p["name"] for p in R.get("no_slot", [])],      # a game to come, but every slot he fits is locked
         "no_game": no_game,
         "compared": compared,
         "categories": [{"cat": SIM_TO_CAT[c], "me": cats9(best["my_mean"])[SIM_TO_CAT[c]],
