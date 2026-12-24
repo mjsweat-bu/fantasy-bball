@@ -6,7 +6,8 @@ game days, waivers, schedule, game logs and the team-fit pool, as plain JSON fil
 The files are the same JSON the API returns, named after the request:
     teams.json, zscores.json, player_map.json, trade_values.json, league.json, model_health.json, breakouts.json (league-wide), schedule_<team>.json, form_<team>.json, roster_<team>.json,
     lineup_<team>_<YYYY-MM-DD>.json, waivers_<team>_<week>.json, meta.json
-A day with nothing to decide (no games left, all tipped off) is written as {"__error": "..."}.
+A day with nothing to decide (no games left, all tipped off) is written as {"__error": "..."}. Data that crashed also
+gets "__failed": true, a warning in the log and, once the rest of the site is published, a red workflow run.
 meta.json's "refresh" is the site workflow's refresh-job result (env REFRESH_RESULT: success, failure,
 cancelled or skipped; null when run by hand), so the page can say when the data behind it didn't update.
 
@@ -21,10 +22,14 @@ import json
 import os
 import sys
 import time
+import traceback
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from datetime import datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
+
+import requests
+from espn_api.requests.espn_requests import ESPNUnknownError
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE / "api"))
@@ -33,7 +38,9 @@ ET = ZoneInfo("America/New_York")
 
 
 class CachedRequests:
-    """Wraps espn_api's EspnFantasyRequests: identical requests are answered from memory."""
+    """Wraps espn_api's EspnFantasyRequests: identical requests are answered from memory, and one that fails on the way
+    (dropped connection, ESPN 5xx) is asked again, which espn_api doesn't do. The waits are fbb.espn_live's."""
+    WAITS = (2, 4, 8)       # seconds
 
     def __init__(self, req):
         self._req, self._memo = req, {}
@@ -41,8 +48,16 @@ class CachedRequests:
     def _call(self, name, kwargs):
         key = name + json.dumps(kwargs, sort_keys=True, default=str)
         if key not in self._memo:
-            self._memo[key] = getattr(self._req, name)(**kwargs)
+            self._memo[key] = self._ask(getattr(self._req, name), kwargs)
         return self._memo[key]
+
+    def _ask(self, call, kwargs):
+        for wait in self.WAITS:
+            try:
+                return call(**kwargs)
+            except (requests.RequestException, ESPNUnknownError):
+                time.sleep(wait)
+        return call(**kwargs)
 
     def league_get(self, **kwargs):
         return self._call("league_get", kwargs)
@@ -69,6 +84,17 @@ def _worker_setup():
     return app
 
 
+def failed(what, e):
+    """{"__error": ...} for the page in place of data that crashed ("__failed" tells it from a day with nothing to decide),
+    and a warning on the workflow run. The run's log is public: it gets the kind of error and our line that raised it,
+    never the message, which can name a host."""
+    frames = traceback.extract_tb(e.__traceback__)
+    ours = [f for f in frames if Path(f.filename).is_relative_to(HERE.parent) and "site-packages" not in f.filename]
+    at = (ours or frames)[-1]
+    print(f"::warning::couldn't {what}: {type(e).__name__} at {Path(at.filename).name}:{at.lineno}", flush=True)
+    return {"__error": f"couldn't {what} ({type(e).__name__}: {e})", "__failed": True}
+
+
 def run_day(date, teams, sims):
     """Start/sit for every team on one day: {team: payload or {"__error": ...}}."""
     app = _worker_setup()
@@ -79,7 +105,7 @@ def run_day(date, teams, sims):
         except app.lineup.LineupError as e:
             out[t] = {"__error": str(e)}
         except Exception as e:                       # one team failing shouldn't sink the run
-            out[t] = {"__error": f"couldn't compute this day ({type(e).__name__}: {e})"}
+            out[t] = failed("compute this day", e)
     return date, out
 
 
@@ -90,7 +116,7 @@ def run_waivers(team, week):
         w.pop("markdown", None)                      # the page doesn't use it
         return team, week, w
     except Exception as e:
-        return team, week, {"__error": f"couldn't search free agents ({type(e).__name__}: {e})"}
+        return team, week, failed("search free agents", e)
 
 
 def trade_values_or_error(app, team):
@@ -101,7 +127,7 @@ def trade_values_or_error(app, team):
     except app.HTTPException as e:
         return {"__error": str(e.detail)}
     except Exception as e:
-        return {"__error": f"couldn't compute the trade values ({type(e).__name__}: {e})"}
+        return failed("compute the trade values", e)
 
 
 def league_or_error(app, team):
@@ -109,7 +135,7 @@ def league_or_error(app, team):
     try:
         return app.get_league(team=team)
     except Exception as e:
-        return {"__error": f"couldn't build the league page ({type(e).__name__}: {e})"}
+        return failed("build the league page", e)
 
 
 def model_health_or_error(app, team):
@@ -117,7 +143,7 @@ def model_health_or_error(app, team):
     try:
         return app.get_model_health(team=team)
     except Exception as e:
-        return {"__error": f"couldn't build the model health page ({type(e).__name__}: {e})"}
+        return failed("build the model health page", e)
 
 
 def breakouts_or_error(app, team):
@@ -125,7 +151,7 @@ def breakouts_or_error(app, team):
     try:
         return app.get_breakouts(team=team)
     except Exception as e:
-        return {"__error": f"couldn't load the breakout alerts ({type(e).__name__}: {e})"}
+        return failed("load the breakout alerts", e)
 
 
 def roster_or_error(app, team):
@@ -135,7 +161,14 @@ def roster_or_error(app, team):
     except app.HTTPException as e:
         return {"__error": str(e.detail)}
     except Exception as e:
-        return {"__error": f"couldn't build the roster report ({type(e).__name__}: {e})"}
+        return failed("build the roster report", e)
+
+
+def plan_days(schedule, n):
+    """([(date, fantasy week)] of the next n game days, [weeks]). A day without a week can't be simulated: ESPN gives a
+    playoff round's days a week only once the round is set."""
+    days = sorted({(r["game_date"], int(r["matchup_period"])) for r in schedule if r["matchup_period"] is not None})[:n]
+    return days, sorted({mp for _, mp in days})
 
 
 def main(argv=None):
@@ -150,8 +183,12 @@ def main(argv=None):
     a.out.mkdir(parents=True, exist_ok=True)
     app = _worker_setup()
 
+    crashed = []
+
     def write(name, data):
-        (a.out / name).write_text(json.dumps(app.clean(data), separators=(",", ":"), ensure_ascii=False))
+        if isinstance(data, dict) and data.get("__failed"):
+            crashed.append(name)
+        (a.out / name).write_text(json.dumps(app.clean(data), separators=(",", ":"), ensure_ascii=False), encoding="utf-8")
 
     teams_resp = app.get_teams()
     teams = a.teams or [t["team_id"] for t in teams_resp["teams"]]
@@ -172,8 +209,7 @@ def main(argv=None):
     print(f"database files done ({time.time() - t0:.0f}s)", flush=True)
 
     # game days from today (US Eastern), and the matchup weeks they fall in
-    days = sorted({(r["game_date"], r["matchup_period"]) for r in schedule})[: a.days]
-    weeks = sorted({mp for _, mp in days})
+    days, weeks = plan_days(schedule, a.days)
     print(f"simulating {len(days)} days x {len(teams)} teams at {a.sims} sims on {a.workers} workers", flush=True)
 
     with ProcessPoolExecutor(max_workers=a.workers) as pool:
@@ -185,15 +221,21 @@ def main(argv=None):
                 date, per_team = r
                 for t, payload in per_team.items():
                     write(f"lineup_{t}_{date}.json", payload)
-                bad = sum("__error" in p for p in per_team.values())
-                print(f"  {date}: {len(per_team) - bad} lineups" + (f", {bad} nothing to decide" if bad else ""), flush=True)
+                broke = sum("__failed" in p for p in per_team.values())
+                quiet = sum("__error" in p for p in per_team.values()) - broke
+                print(f"  {date}: {len(per_team) - quiet - broke} lineups" + (f", {quiet} nothing to decide" if quiet else "")
+                      + (f", {broke} FAILED" if broke else ""), flush=True)
             else:
                 t, w, payload = r
                 write(f"waivers_{t}_{w}.json", payload)
 
     write("meta.json", {"generated_at": datetime.now(ET), "sims": a.sims, "days": [d for d, _ in days],
                         "weeks": weeks, "teams": teams, "refresh": os.environ.get("REFRESH_RESULT") or None})
-    print(f"done: {len(list(a.out.glob('*.json')))} files in {time.time() - t0:.0f}s", flush=True)
+    print(f"done: {len(list(a.out.glob('*.json')))} files in {time.time() - t0:.0f}s"
+          + (f"; FAILED, shown as an error on the page: {', '.join(sorted(crashed))}" if crashed else ""), flush=True)
+    if os.environ.get("GITHUB_OUTPUT"):                  # the workflow turns red after publishing, so GitHub emails the owner
+        with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as f:
+            f.write(f"failed={len(crashed)}\n")
 
 
 if __name__ == "__main__":

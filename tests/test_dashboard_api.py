@@ -68,8 +68,37 @@ def test_static_export_caches_identical_espn_requests():
     assert c.season == 2027                                                 # other attributes pass through
 
 
+def test_static_export_asks_espn_again_when_a_request_fails(monkeypatch):
+    """One dropped connection used to cost a team its lineup for the day."""
+    import requests
+    spec2 = importlib.util.spec_from_file_location("export_static8", ROOT / "dashboard" / "export_static.py")
+    ex = importlib.util.module_from_spec(spec2)
+    spec2.loader.exec_module(ex)
+    waits = []
+    monkeypatch.setattr(ex.time, "sleep", waits.append)
+
+    def client(*answers):
+        left = list(answers)
+
+        class Fake:
+            def league_get(self, params=None):
+                a = left.pop(0)
+                if isinstance(a, Exception):
+                    raise a
+                return a
+        return ex.CachedRequests(Fake())
+
+    dropped, busy = requests.ConnectionError("reset"), ex.ESPNUnknownError("ESPN returned an HTTP 503")
+    assert client(dropped, busy, {"ok": 1}).league_get(params={}) == {"ok": 1} and waits == [2, 4]
+    with pytest.raises(requests.ConnectionError):                           # ESPN is down: give up after the fourth try
+        client(*[dropped] * 4).league_get(params={})
+    waits.clear()
+    with pytest.raises(KeyError):                                           # a bug isn't tried again
+        client(KeyError("schedule"), {"ok": 1}).league_get(params={})
+    assert not waits
+
 def test_player_map_sql_has_params_and_windows():
-    sql = (ROOT / "sql" / "analysis" / "dashboard_player_map.sql").read_text()
+    sql = (ROOT / "sql" / "analysis" / "dashboard_player_map.sql").read_text(encoding="utf-8")
     assert "params AS (\n    SELECT 2027 AS season\n)" in sql            # read_query can swap the season in
     assert "season_type = 'Regular Season'" in sql
     for win in ("career", "season", "last15", "last5", "last3"):
@@ -101,7 +130,7 @@ def test_player_map_payload_nests_windows_per_player():
 
 
 def test_trade_players_sql_has_params():
-    sql = (ROOT / "sql" / "analysis" / "dashboard_trade_players.sql").read_text()
+    sql = (ROOT / "sql" / "analysis" / "dashboard_trade_players.sql").read_text(encoding="utf-8")
     assert "params AS (\n    SELECT 2027 AS season\n)" in sql
     assert "'ratings' -> '0' ->> 'totalRating'" in sql and "season_type = 'Regular Season'" in sql
 
@@ -201,7 +230,72 @@ def test_static_export_writes_league_error_instead_of_failing():
         def get_league(self, team):
             raise RuntimeError("database asleep")
 
-    assert ex.league_or_error(FakeApp(), 4) == {"__error": "couldn't build the league page (RuntimeError: database asleep)"}
+    assert ex.league_or_error(FakeApp(), 4) == {
+        "__error": "couldn't build the league page (RuntimeError: database asleep)", "__failed": True}
+
+
+def test_static_export_tells_a_crash_from_a_day_with_nothing_to_decide(monkeypatch, capsys):
+    """A crash ends the site run red (the workflow's job "problems"). The run's log is public: no message in it."""
+    spec2 = importlib.util.spec_from_file_location("export_static6", ROOT / "dashboard" / "export_static.py")
+    ex = importlib.util.module_from_spec(spec2)
+    spec2.loader.exec_module(ex)
+    errors = {4: app.lineup.LineupError("no NBA games"), 7: ValueError("no answer from db-host.example")}
+
+    class FakeApp:
+        lineup = app.lineup
+
+        def lineup_result(self, team, date, avail, sims):
+            raise errors[team]
+    monkeypatch.setattr(ex, "_worker_setup", FakeApp)
+    _, out = ex.run_day("2026-12-23", [4, 7], 100)
+    assert out[4] == {"__error": "no NBA games"}
+    assert out[7] == {"__error": "couldn't compute this day (ValueError: no answer from db-host.example)", "__failed": True}
+    log = capsys.readouterr().out
+    assert log.startswith("::warning::couldn't compute this day: ValueError at test_dashboard_api.py:")
+    assert log.count("\n") == 1 and "db-host" not in log
+
+
+def test_static_export_counts_crashed_files_for_the_workflow(tmp_path, monkeypatch, capsys):
+    """`failed=N` turns the site run red after publishing. A page with a reason to be empty doesn't count."""
+    spec2 = importlib.util.spec_from_file_location("export_static9", ROOT / "dashboard" / "export_static.py")
+    ex = importlib.util.module_from_spec(spec2)
+    spec2.loader.exec_module(ex)
+
+    class FakeApp:                              # no game days, so no worker starts
+        HTTPException, clean = app.HTTPException, staticmethod(app.clean)
+        broken = quiet = ()
+
+        def __getattr__(self, name):
+            def get(**kwargs):
+                if name in self.broken:
+                    raise RuntimeError("no answer from db-host.example")
+                if name in self.quiet:
+                    raise app.HTTPException(409, "ages cache")
+                return {"get_teams": {"default": 4, "teams": [{"team_id": 4}, {"team_id": 7}]}, "get_schedule": []}.get(name, {})
+            return get
+
+    fake, output = FakeApp(), tmp_path / "output"
+    monkeypatch.setattr(ex, "_worker_setup", lambda: fake)
+    monkeypatch.setenv("GITHUB_OUTPUT", str(output))
+    for fake.broken, fake.quiet in (((), ("get_roster",)), (("get_league", "get_roster"), ())):
+        ex.main(["--out", str(tmp_path / "plain")])
+    assert output.read_text(encoding="utf-8") == "failed=0\nfailed=3\n"
+    log = capsys.readouterr().out
+    assert log.endswith("FAILED, shown as an error on the page: league.json, roster_4.json, roster_7.json\n") and "db-host" not in log
+
+
+def test_days_without_a_fantasy_week_are_not_simulated():
+    """From February on, the next two weeks reach playoff days ESPN hasn't given a week yet. They made the weeks floats
+    (waivers_4_17.0.json, which the page never asks for) and then stopped the whole export."""
+    spec2 = importlib.util.spec_from_file_location("export_static7", ROOT / "dashboard" / "export_static.py")
+    ex = importlib.util.module_from_spec(spec2)
+    spec2.loader.exec_module(ex)
+    rows = [{"game_date": f"2027-02-{d}", "matchup_period": w} for d, w in ((13, 17.0), (14, 17.0), (14, 17.0), (15, None), (16, None))]
+    days, weeks = ex.plan_days(rows, 8)
+    assert days == [("2027-02-13", 17), ("2027-02-14", 17)] and [type(w) for w in weeks] == [int]
+    assert ex.plan_days(rows[3:], 8) == ex.plan_days([], 8) == ([], [])          # the export goes on without lineups
+    sql = (ROOT / "sql" / "analysis" / "dashboard_schedule.sql").read_text(encoding="utf-8")
+    assert "matchup_period IS NOT NULL" in sql
 
 
 def test_site_leak_check_passes_ciphertext_and_catches_plain_files(tmp_path):
@@ -212,19 +306,19 @@ def test_site_leak_check_passes_ciphertext_and_catches_plain_files(tmp_path):
     import site_leak
     import test_league_state as t
     data = site_leak.data_dir(tmp_path)
-    (data / "lineup_4_2026-12-22.json").write_text(json.dumps({"iv": "AAAA", "ct": "BBBB"}))
+    (data / "lineup_4_2026-12-22.json").write_text(json.dumps({"iv": "AAAA", "ct": "BBBB"}), encoding="utf-8")
     assert site_leak.run(tmp_path) == (0, "")
 
     league = json.dumps(app.clean(t.ls.payload(t.seasons(), t.teams(), t.matchups(), t.cats(), t.bench(), 2026)))
-    (data / "league.json").write_text(league)
-    (data / "lineup_4_2026-12-23.json").write_text(json.dumps({"date": "2026-12-23", "players": [{"name": "X"}]}))
+    (data / "league.json").write_text(league, encoding="utf-8")
+    (data / "lineup_4_2026-12-23.json").write_text(json.dumps({"date": "2026-12-23", "players": [{"name": "X"}]}), encoding="utf-8")
     code, out = site_leak.run(tmp_path)
     assert code == 1 and "league.json" in out and "lineup_4_2026-12-23.json" in out
     assert "lineup_4_2026-12-22.json" not in out
 
     for f in ("league.json", "lineup_4_2026-12-23.json"):
         (data / f).unlink()
-    (data / "manifest.json").write_text(json.dumps({**site_leak.MANIFEST, "teams": ["Owner A"]}))
+    (data / "manifest.json").write_text(json.dumps({**site_leak.MANIFEST, "teams": ["Owner A"]}), encoding="utf-8")
     code, out = site_leak.run(tmp_path)
     assert code == 1 and "manifest.json" in out
 
@@ -361,12 +455,12 @@ def test_static_export_writes_roster_error_instead_of_failing():
             raise self.error
 
     assert ex.roster_or_error(FakeApp(RuntimeError("database asleep")), 4) == {
-        "__error": "couldn't build the roster report (RuntimeError: database asleep)"}
+        "__error": "couldn't build the roster report (RuntimeError: database asleep)", "__failed": True}
     assert ex.roster_or_error(FakeApp(app.HTTPException(409, "ages cache")), 4) == {"__error": "ages cache"}
 
 
 def test_model_health_is_the_last_tab():
-    src = (ROOT / "dashboard" / "web" / "src" / "App.tsx").read_text()
+    src = (ROOT / "dashboard" / "web" / "src" / "App.tsx").read_text(encoding="utf-8")
     tabs = re.findall(r'\["(\w+)", "[^"]+"\]', src[src.index("const TABS"):src.index("];", src.index("const TABS"))])
     assert "breakouts" in tabs and tabs[-1] == "model"
 
@@ -385,7 +479,7 @@ def test_static_export_writes_model_health_error_instead_of_failing():
             return {"windows": []}
 
     assert ex.model_health_or_error(FakeApp(), 4) == {
-        "__error": "couldn't build the model health page (RuntimeError: database asleep)"}
+        "__error": "couldn't build the model health page (RuntimeError: database asleep)", "__failed": True}
     assert ex.model_health_or_error(OkApp(), 4) == {"windows": []}
 
 
@@ -398,10 +492,13 @@ def _spa_client(tmp_path):
 
     dist = tmp_path / "dashboard" / "web" / "dist"
     (dist / "assets").mkdir(parents=True)
-    (dist / "index.html").write_text("<html>index</html>")
-    (dist / "logo.svg").write_text("<svg/>")
-    (tmp_path / ".env").write_text("SECRET=leaked")
-    (dist / "link.txt").symlink_to(tmp_path / ".env")
+    (dist / "index.html").write_text("<html>index</html>", encoding="utf-8")
+    (dist / "logo.svg").write_text("<svg/>", encoding="utf-8")
+    (tmp_path / ".env").write_text("SECRET=leaked", encoding="utf-8")
+    try:
+        (dist / "link.txt").symlink_to(tmp_path / ".env")
+    except OSError:                         # Windows allows links only in developer mode: there, /link.txt is no file
+        pass
     test_app = FastAPI()
     test_app.add_middleware(TrustedHostMiddleware, allowed_hosts=app.ALLOWED_HOSTS)
     app.mount_spa(test_app, dist)

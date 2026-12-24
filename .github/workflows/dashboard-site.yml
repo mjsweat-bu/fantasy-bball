@@ -14,10 +14,11 @@ name: dashboard-site
 
 on:
   schedule:
-    # ~8:30 AM, 3:00 PM and 6:15 PM US Eastern in winter (an hour earlier in ET during daylight time)
-    - cron: "30 13 * * *"
-    - cron: "0 20 * * *"
-    - cron: "15 23 * * *"
+    # ~8:30 AM, 3:00 PM and 6:15 PM US Eastern in winter (an hour later on the clock in daylight time), October to
+    # April. In summer there is nothing new, and from August fbb.config takes the next season, which has no data yet.
+    - cron: "30 13 * 10-12,1-4 *"
+    - cron: "0 20 * 10-12,1-4 *"
+    - cron: "15 23 * 10-12,1-4 *"
   workflow_dispatch:
   push:
     branches: [main]
@@ -49,6 +50,11 @@ jobs:
           MLFLOW_TRACKING_URI: ${{ secrets.MLFLOW_TRACKING_URI }}
           NEON_S3_SECRET_ACCESS_KEY: ${{ secrets.NEON_S3_SECRET_ACCESS_KEY }}
         run: |
+          # This log is public, and a failed connection prints the database's address: show *** instead
+          for url in "$DATABASE_URL_OWNER" "$MLFLOW_TRACKING_URI"; do
+            host="${url##*@}"; host="${host%%.*}"; host="${host%-pooler}"
+            [ -z "$host" ] || echo "::add-mask::$host"
+          done
           if [ -z "$DATABASE_URL_OWNER" ]; then
             echo "::warning::No DATABASE_URL_OWNER secret: skipping the Neon refresh"
             echo "run=false" >> "$GITHUB_OUTPUT"
@@ -132,6 +138,8 @@ jobs:
     permissions:
       contents: read
       pages: read          # configure-pages reads the site's settings
+    outputs:
+      failed: ${{ steps.export.outputs.failed }}      # data files that crashed (the page shows an error for each)
     # Secrets go only to the steps that read them (not job-wide), so the actions and npm packages
     # in the other steps never see them. Actions are pinned to commit SHAs (tag in the comment).
     steps:
@@ -143,6 +151,11 @@ jobs:
           ESPN_S2: ${{ secrets.ESPN_S2 }}
           ESPN_SWID: ${{ secrets.ESPN_SWID }}
         run: |
+          # This log is public, and a failed connection prints the database's address: show *** instead
+          for url in "$DATABASE_URL"; do
+            host="${url##*@}"; host="${host%%.*}"; host="${host%-pooler}"
+            [ -z "$host" ] || echo "::add-mask::$host"
+          done
           missing=""
           for v in DASHBOARD_PASSWORD DATABASE_URL ESPN_LEAGUE_ID ESPN_S2 ESPN_SWID; do
             [ -n "${!v}" ] || missing="$missing $v"
@@ -157,6 +170,7 @@ jobs:
       - name: Install
         run: pip install -r dashboard/requirements.txt
       - name: Pre-compute (plain JSON stays in the runner's temp folder, never published)
+        id: export
         env:
           REFRESH_RESULT: ${{ needs.refresh.result }}   # into meta.json: the page warns when the refresh failed
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
@@ -214,3 +228,16 @@ jobs:
     steps:
       - id: deployment
         uses: actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e  # v4.0.5
+
+  # The site is published by now. If part of it crashed, end the run red: that is what GitHub emails the owner about.
+  problems:
+    needs: [build, deploy]
+    if: ${{ !cancelled() && needs.build.outputs.failed != '' && needs.build.outputs.failed != '0' }}
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - env:
+          FAILED: ${{ needs.build.outputs.failed }}
+        run: |
+          echo "::error::$FAILED data file(s) crashed and show an error on the site. The end of build > Pre-compute lists them."
+          exit 1

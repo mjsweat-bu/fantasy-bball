@@ -625,7 +625,7 @@ def get_breakouts(team: int = TEAM_ID):
         try:                                      # a projection problem must not hide the list
             fit = similar_players.fit_vectors(projections("model")[0], ids) if ids else None
         except Exception as e:                    # noqa: BLE001
-            print(f"breakouts: no fit ({type(e).__name__}: {e})")
+            print(f"breakouts: no fit ({type(e).__name__})")          # not the message: the site build's log is public
             fit = None
         return clean({**out, "fit": fit})
     return cached(("breakouts",), run)
