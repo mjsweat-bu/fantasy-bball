@@ -76,9 +76,11 @@ function VisitNote() {
     <section className="card span-2" aria-labelledby="wel-visits">
       <div className="card-head"><h2 id="wel-visits">This site counts visits</h2></div>
       <p>
-        To see which pages are useful, the site records which tabs are opened each day, under a random ID saved in your browser.
-        It doesn't record your name, your team or what you do on a page. Only the site's owner looks at the counts.
+        To see which pages are useful, the site records which tabs are opened each day, and whether one was read for 10 seconds or more,
+        under a random ID saved in your browser. It doesn't record your name, your team or what you tap. Only the site's owner looks at the counts.
       </p>
+      <p>Sometimes the site compares two versions of a page to see which works better, so it may look a little different from one day to the next.
+        It then also records which version you saw.</p>
       {visits.isOff() && <p className="muted small">This browser isn't being counted.</p>}
     </section>
   );

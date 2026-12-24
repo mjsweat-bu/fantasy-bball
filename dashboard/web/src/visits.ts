@@ -6,14 +6,29 @@
 const ID_KEY = "fbb.visitor";
 const OFF_KEY = "fbb.nocount";
 
+/** Eastern-time days, first and last, on which Start/sit is shown in two versions: A as usual, B with the Roster banner. */
+export const TEST = { start: "2027-01-05", end: "2027-02-14" };
+export type Version = "none" | "A" | "B";
+
+/** A fair coin for one browser on one day. Worked out from the id and the date, so it holds all day without being stored.
+ *  The final mixing matters: without it, a new date could flip every browser the same way. */
+export function coin(id: string, day: string): "A" | "B" {
+  let h = 0x811c9dc5;
+  for (const c of `${day}:${id}`) h = Math.imul(h ^ c.charCodeAt(0), 0x01000193);
+  h = Math.imul(h ^ (h >>> 16), 0x85ebca6b);
+  h = Math.imul(h ^ (h >>> 13), 0xc2b2ae35);
+  return (h ^ (h >>> 16)) >>> 31 ? "B" : "A";
+}
+
 interface Deps {
   url: string;
   storage: () => Pick<Storage, "getItem" | "setItem" | "removeItem">;
   send: (to: string, body: string) => Promise<boolean>;      // true if it was recorded
   now: () => Date;
+  force?: string;            // previews only: always show this version
 }
 
-export function createCounter({ url, storage, send, now }: Deps) {
+export function createCounter({ url, storage, send, now, force }: Deps) {
   const sent = new Set<string>();
   const enabled = url !== "";
   const isOff = () => {
@@ -30,7 +45,21 @@ export function createCounter({ url, storage, send, now }: Deps) {
     storage().setItem(ID_KEY, id);
     return id;
   };
+  const today = () => now().toLocaleDateString("en-CA", { timeZone: "America/New_York" });
+  /** The version this browser gets today. A browser that isn't counted sees the usual page. */
+  const version = (): Version => {
+    if (!enabled || isOff()) return "none";
+    if (force === "A" || force === "B") return force;
+    const day = today();
+    if (day < TEST.start || day > TEST.end) return "none";
+    try {
+      return coin(visitorId(), day);
+    } catch {
+      return "none";
+    }
+  };
   return {
+    version,
     enabled,
     isOff,
     /** Leaving a browser out also forgets its id. */
@@ -48,11 +77,11 @@ export function createCounter({ url, storage, send, now }: Deps) {
     /** Record that a tab was opened: once per tab and Eastern-time day. Never throws, so the page can't break on it. */
     async log(tab: string): Promise<void> {
       if (!enabled || isOff()) return;
-      const key = `${now().toLocaleDateString("en-CA", { timeZone: "America/New_York" })}:${tab}`;
+      const key = `${today()}:${tab}`;
       if (sent.has(key)) return;
       sent.add(key);
       try {
-        if (await send(`${url}/visit`, JSON.stringify({ id: visitorId(), tab, version: "none" }))) return;
+        if (await send(`${url}/visit`, JSON.stringify({ id: visitorId(), tab, version: version() }))) return;
       } catch {
         /* offline or blocked */
       }
@@ -67,6 +96,7 @@ export const visits = createCounter({
   // A string body is sent as text/plain, which needs no CORS preflight; keepalive lets it finish if the page closes.
   send: async (to, body) => (await fetch(to, { method: "POST", body, keepalive: true, credentials: "omit" })).ok,
   now: () => new Date(),
+  force: import.meta.env?.VITE_FORCE_VERSION,
 });
 
 /** Apply ?count=off / ?count=on and return the address without it, so a link shared from here can't switch someone else off. */

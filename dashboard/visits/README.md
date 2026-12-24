@@ -6,11 +6,15 @@ learn whether the site gets enough visits to run an A/B test on it.
 **How it works:** when a tab is opened, `web/src/visits.ts` sends a random browser id and the tab's name to a small Cloudflare
 Worker (`worker.mjs`), which adds a row to a D1 (SQLite) table (`schema.sql`). Both run on Cloudflare's free plan.
 
-**What is stored:** one row per browser, tab and Eastern-time day, plus the page version shown (`none` until a test runs). No name,
+**What is stored:** one row per browser, tab and Eastern-time day, plus the page version shown: `A` or `B` during a test, otherwise
+`none`. A `rosterstay` row means Roster was in sight for 10 seconds. No name,
 IP address or fantasy team. The Welcome tab says so. The live app on localhost counts nothing.
 
 **Leaving a browser out:** open the site once with `?count=off` at the end of the address (`?count=on` undoes it). The owner does
 this on each device, to keep their own visits out of the numbers. Welcome then says "This browser isn't being counted."
+
+**Two versions of a page:** between the dates in `TEST` (`web/src/visits.ts`), each browser is given version A or B of Start/sit at
+random each day. B adds a banner at the top that links to Roster. Outside those dates everyone gets the usual page.
 
 **How far to trust the counts:**
 - They count browsers, not people: a phone and a laptop are two.
@@ -47,4 +51,5 @@ Needs Node 22.18 or newer (the page itself builds on older ones).
 node --test visits.test.mjs
 node local.mjs                                                     # a stand-in for the Worker that prints each new row
 cd ../web && VITE_VISITS_URL=http://127.0.0.1:8787 npm run dev     # with the API running, see ../README.md
+                                                                   # VITE_FORCE_VERSION=B shows version B on any date
 ```

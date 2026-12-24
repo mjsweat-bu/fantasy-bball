@@ -5,7 +5,7 @@ import {
 } from "./api";
 import { Login } from "./components/Login";
 import { STATIC } from "./staticData";
-import { visits } from "./visits";
+import { visits, type Version } from "./visits";
 
 // refresh: the site workflow's refresh-job result (absent in sites built before it was recorded). A rebuild
 // triggered by a push skips the refresh ("skipped"), so it can't tell whether the last scheduled one failed.
@@ -175,16 +175,29 @@ export default function App() {
   }, []);
 
   // count the visit (static site only): the open tab, once the password screen is passed. Phones keep a page open
-  // for days, so coming back to it counts too.
+  // for days, so coming back to it counts too. "rosterstay": Roster stayed open and in sight for 10 seconds.
+  // version: which Start/sit this browser gets today (visits.ts), set together with the log so the two always agree.
   const loggedIn = teams != null;
+  const [version, setVersion] = useState<Version>("none");
   useEffect(() => {
     if (!loggedIn) return;
+    let stay: ReturnType<typeof setTimeout> | undefined;
     const log = () => {
-      if (document.visibilityState === "visible") void visits.log(view);
+      clearTimeout(stay);
+      if (document.visibilityState !== "visible") return;
+      setVersion(visits.version());
+      void visits.log(view);
+      if (view === "roster") stay = setTimeout(() => void visits.log("rosterstay"), 10_000);
     };
     log();
     document.addEventListener("visibilitychange", log);
-    return () => document.removeEventListener("visibilitychange", log);
+    // a page left open past midnight moves to the new day's version (without logging: an idle screen isn't a visit)
+    const midnight = setInterval(() => setVersion(visits.version()), 30_000);
+    return () => {
+      clearTimeout(stay);
+      clearInterval(midnight);
+      document.removeEventListener("visibilitychange", log);
+    };
   }, [view, loggedIn]);
 
   const pickTeam = (t: number) => {
@@ -567,6 +580,16 @@ export default function App() {
           <BreakoutTrack data={breakouts} error={breakoutError} />
           {healthData && <SimilarTrack data={healthData.similar} />}
         </main>
+      )}
+
+      {view === "start" && version === "B" && (
+        <button type="button" className="teaser" onClick={() => { setView("roster"); window.scrollTo(0, 0); }}>
+          <span className="teaser-text">
+            <strong>Roster check</strong>
+            <span>Who to keep, watch, swap or stream over your next three matchups</span>
+          </span>
+          <span className="teaser-go">See my report →</span>
+        </button>
       )}
 
       {view === "start" && days.length > 0 && (

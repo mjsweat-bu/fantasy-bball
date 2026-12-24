@@ -1,10 +1,11 @@
 // node --test dashboard/visits/visits.test.mjs   (offline: SQLite in memory stands in for Cloudflare D1)
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { beforeEach, test } from "node:test";
 import { localDb } from "./local.mjs";
 import { easternDay, handle, MAX_ROWS_PER_DAY } from "./worker.mjs";
-import { applyCountLink, createCounter } from "../web/src/visits.ts";
+import { applyCountLink, coin, createCounter, TEST } from "../web/src/visits.ts";
 
 const SITE = "https://site.example";
 const ID = "3f0c2b1a-9d4e-4c7a-8b21-5e6f7a8b9c0d";
@@ -59,16 +60,16 @@ test("worker: a full day takes no more rows; the next day does", async () => {
   assert.equal(rows().length, MAX_ROWS_PER_DAY + 1);
 });
 
-test("report: visit days and the Breakouts share, by Monday-to-Sunday week", async () => {
+test("report: visit days and the Roster share, by Monday-to-Sunday week", async () => {
   await post(visit());                                                       // Mon: opens two tabs, still one visit day
-  await post(visit({ tab: "breakouts" }));
+  await post(visit({ tab: "roster" }));
   await post(visit({ id: ID2 }));
   await post(visit(), { now: new Date("2027-01-03T17:00:00Z") });            // Sunday: same week
   await post(visit(), { now: new Date("2027-01-04T17:00:00Z") });            // Monday: the next one
   const report = db.sqlite.prepare(readFileSync(new URL("./report.sql", import.meta.url), "utf8")).all().map((r) => ({ ...r }));
   assert.deepEqual(report, [
-    { week_of: "2026-12-28", browsers: 2, visit_days: 3, breakouts_days: 1, breakouts_pct: 33.3 },
-    { week_of: "2027-01-04", browsers: 1, visit_days: 1, breakouts_days: 0, breakouts_pct: 0 },
+    { week_of: "2026-12-28", browsers: 2, visit_days: 3, roster_days: 1, roster_pct: 33.3 },
+    { week_of: "2027-01-04", browsers: 1, visit_days: 1, roster_days: 0, roster_pct: 0 },
   ]);
 });
 
@@ -147,6 +148,40 @@ test("page: ?count=off and ?count=on switch counting, and leave the address so i
   assert.equal(p.counter.isOff(), true);
   assert.equal(applyCountLink("https://s.example/f/?count=on", p.counter), "https://s.example/f/");
   assert.equal(p.counter.isOff(), false);
+});
+
+const at = (day) => new Date(`${day}T17:00:00Z`);
+
+test("versions: the usual page outside the test dates, one steady version a day inside them", async () => {
+  const p = page();
+  for (const [day, during] of [["2027-01-04", false], [TEST.start, true], [TEST.end, true], ["2027-02-15", false]]) {
+    p.now = at(day);
+    assert.equal(p.counter.version() !== "none", during, day);
+    assert.equal(p.counter.version(), p.counter.version());
+  }
+  p.now = at("2027-01-10");
+  await p.counter.log("start");
+  const { to, ...body } = p.sent[0];
+  assert.equal(body.version, p.counter.version());         // what is logged is what is shown
+  assert.equal((await post(body)).status, 204);
+  p.counter.setOff(true);
+  assert.equal(p.counter.version(), "none");               // a browser that isn't counted sees the usual page
+  assert.equal(p.saved.has("fbb.visitor"), false);
+  const blocked = page({ blocked: true });
+  blocked.now = p.now;
+  assert.equal(blocked.counter.version(), "none");
+});
+
+test("versions: a fair coin, independent between browsers and between days", () => {
+  const uuid = (i) => createHash("sha256").update(String(i)).digest("hex").replace(/^(.{8})(.{4}).(.{3}).(.{3})(.{12}).*/, "$1-$2-4$3-8$4-$5");
+  const days = Array.from({ length: 42 }, (_, i) => new Date(Date.UTC(2027, 0, 4 + i)).toISOString().slice(0, 10));
+  const grid = Array.from({ length: 500 }, (_, i) => days.map((d) => (coin(uuid(i), d) === "B" ? 1 : 0)));
+  const share = (f) => { let n = 0, k = 0; grid.forEach((row, i) => row.forEach((v, j) => { const x = f(v, i, j); if (x != null) { n++; k += x; } })); return k / n; };
+  const near = (x, what) => assert.ok(Math.abs(x - 0.5) < 0.02, `${what}: ${x}`);        // 21,000 flips: 0.02 is almost 6 standard errors
+  near(share((v) => v), "share of B");
+  near(share((v, i, j) => (j ? Number(v === grid[i][j - 1]) : null)), "same version as the day before");
+  near(share((v, i, j) => (i ? Number(v === grid[i - 1][j]) : null)), "same version as another browser that day");
+  days.forEach((d, j) => assert.ok(Math.abs(grid.reduce((s, r) => s + r[j], 0) / 500 - 0.5) < 0.12, d));      // no day tilts one way
 });
 
 test("page: counts nothing when storage is blocked (every visit would look like a new person) or no address is set", async () => {
