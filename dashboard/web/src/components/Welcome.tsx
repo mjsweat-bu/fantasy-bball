@@ -2,6 +2,7 @@
 // Written for people who don't know statistics: no metric names here, those live on Model health.
 import type { View } from "../api";
 import { PILL, type ModelKey, type ModelState } from "../modelStatus";
+import { visits } from "../visits";
 
 interface ModelCard {
   key: ModelKey;
@@ -68,6 +69,20 @@ const MEANING: [keyof typeof PILL, string][] = [
   ["check", "Falling short. Lean on it less until it's been reviewed."],
   ["none", "No results to check right now."],
 ];
+
+/** What the visit counter records. */
+function VisitNote() {
+  return (
+    <section className="card span-2" aria-labelledby="wel-visits">
+      <div className="card-head"><h2 id="wel-visits">This site counts visits</h2></div>
+      <p>
+        To see which pages are useful, the site records which tabs are opened each day, under a random ID saved in your browser.
+        It doesn't record your name, your team or what you do on a page. Only the site's owner looks at the counts.
+      </p>
+      {visits.isOff() && <p className="muted small">This browser isn't being counted.</p>}
+    </section>
+  );
+}
 
 /** states: null while the live checks load; failed: they couldn't be loaded. */
 export function Welcome({ states, failed, onGo }: {
@@ -140,6 +155,7 @@ export function Welcome({ states, failed, onGo }: {
           <li><strong>Not everything is graded.</strong> Trade values and the “likely to accept?” read are estimates we don't check week by week.</li>
         </ul>
       </section>
+      {visits.enabled && <VisitNote />}
     </>
   );
 }

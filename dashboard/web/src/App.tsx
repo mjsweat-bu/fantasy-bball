@@ -5,6 +5,7 @@ import {
 } from "./api";
 import { Login } from "./components/Login";
 import { STATIC } from "./staticData";
+import { visits } from "./visits";
 
 // refresh: the site workflow's refresh-job result (absent in sites built before it was recorded). A rebuild
 // triggered by a push skips the refresh ("skipped"), so it can't tell whether the last scheduled one failed.
@@ -172,6 +173,19 @@ export default function App() {
       })
       .catch((e) => (e instanceof ApiError && e.status === 401 ? setNeedLogin(true) : setBootError(errText(e))));
   }, []);
+
+  // count the visit (static site only): the open tab, once the password screen is passed. Phones keep a page open
+  // for days, so coming back to it counts too.
+  const loggedIn = teams != null;
+  useEffect(() => {
+    if (!loggedIn) return;
+    const log = () => {
+      if (document.visibilityState === "visible") void visits.log(view);
+    };
+    log();
+    document.addEventListener("visibilitychange", log);
+    return () => document.removeEventListener("visibilitychange", log);
+  }, [view, loggedIn]);
 
   const pickTeam = (t: number) => {
     if (t === team) return;
