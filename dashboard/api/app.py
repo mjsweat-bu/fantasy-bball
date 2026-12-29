@@ -24,7 +24,7 @@ Endpoints (JSON; all GET but the two POSTs at the end). Every GET but /api/teams
                                                            same category shape in the served projections
     /api/roster                                            analysis/roster_report.py report(): each player's value by window
                                                            (last 10, season, last season, career, projected), a tag (Keep,
-                                                           Watch, Swap, Stream, Injured), what replacing him does to the
+                                                           Hold, Watch, Swap, Stream, Injured), what replacing him does to the
                                                            next matchups, lookalikes, and the moves to make (per team)
     /api/league                                            analysis/league_state.py build(): the League page, standings,
                                                            luck, all-time records by manager, head-to-head, records book,

@@ -504,6 +504,7 @@ tr.is-me > .lg-sticky { background: linear-gradient(var(--you-wash), var(--you-w
 
 /* Roster tab */
 .pill-info { background: var(--accent-wash); color: var(--series-1); }
+.ros-dynasty { margin: 4px 0 12px; padding: 8px 12px; border-left: 3px solid var(--series-1); background: var(--accent-wash); }
 .ros-moves { margin: 4px 0 12px; padding-left: 22px; }
 .ros-moves li { margin: 6px 0; }
 .ros-open { display: flex; gap: 8px; align-items: center; min-width: 210px; border: 0; background: transparent; padding: 0; text-align: left; cursor: pointer; }

@@ -386,7 +386,7 @@ export default function App() {
             {view === "welcome" ? (
               "What this site does, the models behind it, and how we know they work"
             ) : view === "roster" ? (
-              "Who to keep, watch, swap or stream, judged on your next three matchups"
+              "Who to keep, trade or replace: your next three matchups, weighed against long-term value"
             ) : view === "map" ? (
               "Every player this season: 9-cat value against value in your build"
             ) : view === "trade" ? (

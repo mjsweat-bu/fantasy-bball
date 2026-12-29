@@ -50,6 +50,9 @@ Public repo that doubles as a portfolio: keep secrets, connection strings and pr
 ## League rules (2027 season)
 - "BALL DONT LIE HOE": 12 teams, H2H most categories, 17 regular-season weeks, 6-team playoffs,
   $100 FAAB. The owner's team is `team_id = 4` (the dashboard shows teams by owner).
+- **It's a dynasty league: rosters carry over, so a drop is permanent.** Never suggest dropping a player with long-term
+  value for a small short-term gain; suggest a trade instead. Anything that recommends drops has to weigh value beyond
+  this season (`roster_report.py`: `long_term()`, `price()`).
 - 9 categories: PTS REB AST 3PM STL BLK FG% FT% TO (TO: lower is better).
 - Daily lineup: PG SG SF PF C UT UT; 9 bench (BE), 2 IR.
 - In code: `src/fbb/league.py` holds `TEAM_ID`, `SLOTS`, the display `CATS` and `PLAY_PROB` (chance a

@@ -485,7 +485,7 @@ export interface SimilarHealth {
 }
 
 /** /api/roster: is each player worth his spot, and who would be better in it (analysis/roster_report.py). Per team. */
-export type RosterTag = "Swap" | "Stream" | "Watch" | "Keep" | "Injured";
+export type RosterTag = "Swap" | "Stream" | "Hold" | "Watch" | "Keep" | "Injured";
 /** z9: sum of the nine per-game z-scores on this season's scale; z: by category, CATS order. */
 export interface RosterWindow { z9: number; z: number[]; gp: number | null; since?: number }
 
@@ -493,13 +493,15 @@ export interface RosterPlayer {
   id: number;                          // ESPN player id, key into `people`
   slot: string;
   tag: RosterTag;
-  why: "ir" | "long_term" | "slump_long_term" | "swap" | "stream" | "replaceable" | "slump" | "best_option" | "no_matchup";
+  why: "ir" | "long_term" | "slump_long_term" | "swap" | "stream" | "dynasty" | "replaceable" | "slump" | "best_option" | "no_matchup";
   windows: Record<"last10" | "season" | "last_season" | "career" | "proj", RosterWindow | null>;
   trend: number | null;                // last 10 minus season (15+ games)
   l10_from: string | null;             // date of the oldest of the last 10
   minutes: number | null;
   l10_minutes: number | null;
-  long_term_rank: number | null;       // 5-year value above replacement
+  long_term_rank: number | null;       // by 5-year value above replacement; null = none
+  future: number;                      // value above replacement after this season (a rostered prospect has a minimum)
+  prospect: boolean;                   // 22 or younger, or too few games to judge
   games: number;                       // in these matchups
   starts: number;                      // of them in the best lineup
   options: { id: number; gain: number; cats: Record<Cat, number> }[];   // gain: expected category wins per matchup
@@ -525,12 +527,12 @@ export interface RosterResponse {
   model: string | null;
   note: string | null;                 // why there is no report (projections missing or stale)
   as_of: string | null;
-  settings: { swap: number; watch: number; stream: number; slump: number; stream_pick: number; long_term_rank: number };
+  settings: { swap: number; watch: number; stream: number; slump: number; stream_pick: number; long_term_rank: number; dynasty_price: number; prospect_age: number };
   tested: { note: string } | null;     // what the replay of past seasons found
   matchups: { period: number; opp_team: number; first_day: string; last_day: string }[];
   odds: { cats: number; cats_after: number; now: Record<Cat, number>; after: Record<Cat, number> } | null;
   players: RosterPlayer[];
-  moves: { drop: number | null; add: number; gain: number; date: string }[];   // in order, one a day; drop null = an open spot
-  stream: { drop: number | null; gain: number; adds: number; picks: { date: string; id: number }[] } | null;
+  moves: { drop: number | null; add: number; gain: number; date: string; future: number }[];   // in order, one a day; drop null = an open spot; future: value after this season gained or lost
+  stream: { drop: number | null; gain: number; net: number; future: number; adds: number; picks: { date: string; id: number }[] } | null;
   people: Record<string, RosterPerson>;
 }

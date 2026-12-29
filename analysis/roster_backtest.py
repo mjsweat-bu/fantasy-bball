@@ -9,7 +9,9 @@ frozen for those 3 weeks apart from the moves, which are all decided on day one 
 Known on the day: rosters and IR slots that day, box scores before it, the published schedule, and fbb-projection v3's
 projections rebuilt from them (fbb.ml.backtest.asof_build). v3 was fit on 2022-2024, so 2025 and 2026 are out of its
 sample. Free agents: on no roster that day and played in the last 7 days (there are no old injury tags). Long-term
-players (roster_report.long_term_ranks, from season lines up to that day) are never dropped, as on the page.
+players are never dropped and other drops pay for the future value they give up (roster_report.long_term and price, from
+season lines up to that day), as on the page. That costs category wins this season, which this replay counts, and saves
+later ones, which it doesn't.
 
 Scored on what happened: each day the best legal lineup among the players who really played, the same rule with and
 without the move, against the opponent's real starters' totals. gain = category wins per week with the move minus
@@ -121,9 +123,10 @@ def run(season):
         A = te.merge_current_season(ages[ages.season <= season], season_lines(pg, season, D), season)
         m = te.Model(A, season, te.CATS)
         m.line = fast(m)
-        ranks = rr.long_term_ranks(m, [L.nba_id[i] for i in owned if i in L.nba_id] + [
+        ranks, fut, young = rr.long_term(m, [L.nba_id[i] for i in owned if i in L.nba_id] + [
             L.nba_id[i] for i in sorted((i for i in free if i in val), key=lambda i: -val[i])[:rr.LONG_TERM_FA]])
         long_term = {espn[n] for n, r in ranks.items() if r <= rr.LONG_TERM_RANK}
+        future = rr.future_values(owned, free, L.nba_id, fut, young)
         by = {"proj": val, **{k: {espn[n]: v for n, v in value_of(season_lines(pg, season, D, n10), m.PP[season]).items()
                                   if n in espn} for k, n10 in (("last10", 10), ("season", None))}}
         for team in sorted(today.team_id.unique()):
@@ -145,7 +148,7 @@ def run(season):
             row = dict(season=season, week=mp, team=int(team), weeks=len(wk), hold=base, pred_hold=o.score(roster))
             if drops and adds:
                 first = rr.swaps(o, roster, drops, adds, o.days[0])
-                prev, mv = base, rr.plan(o, roster, drops, adds, o.days, min_gain=-9, first=first)
+                prev, mv = base, rr.plan(o, roster, drops, adds, o.days, min_gain=-9, first=first, future=future)
                 for k, (dr, ad, gain, _) in enumerate(mv, 1):
                     got = replay(o, actual, rr.moved(roster, mv[:k]), opp)
                     row.update({f"report{k}_pred": gain, f"report{k}": got - prev, f"report{k}_drop": dr, f"report{k}_add": ad})
@@ -158,10 +161,10 @@ def run(season):
                 if st:
                     row.update(stream_adds=st["adds"], stream_pred=st["gain"],
                                stream=replay(o, actual, rr.streamed(roster, st["drop"], st["picks"]), opp) - base)
-                moves, st = rr.advise(o, roster, drops, fas, o.days, first=first)
+                moves, st = rr.advise(o, roster, drops, fas, o.days, first=first, future=future)
                 after = rr.moved(roster, moves)
                 row.update(moves=len(moves), swaps_pred=o.score(after) - o.score(roster), swaps=replay(o, actual, after, opp) - base,
-                           streams=st is not None, page_adds=len(moves) + (st["adds"] if st else 0))
+                           streams=st is not None, stream_drop=st["drop"] if st else None, page_adds=len(moves) + (st["adds"] if st else 0))
                 if st:
                     after = rr.streamed(after, st["drop"], st["picks"])
                 row.update(page_pred=o.score(after) - o.score(roster), page=replay(o, actual, after, opp) - base)

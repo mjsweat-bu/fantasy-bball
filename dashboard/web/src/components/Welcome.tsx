@@ -21,7 +21,7 @@ const MODELS: ModelCard[] = [
     name: "Player projections",
     question: "What will each player do in his next games?",
     does: "Estimates whether a player will play, for how many minutes, and his points, rebounds and other stats.",
-    uses: "Start/sit plays out your week thousands of times with these numbers and suggests the lineup that wins most often. Its pickup ideas use them too. Roster uses them to tag each of your players keep, watch, swap or stream.",
+    uses: "Start/sit plays out your week thousands of times with these numbers and suggests the lineup that wins most often. Its pickup ideas use them too. Roster uses them to tag each of your players keep, hold, watch, swap or stream, and won't cut a long-term asset for a small gain.",
     proof: ["5% less error", "than the averages-based formula it replaced, tested on a full season it had never seen."],
     limit: "It can't foresee a surprise injury or a coach's decision.",
     go: [["start", "Open Start/sit"], ["roster", "Open Roster"]],

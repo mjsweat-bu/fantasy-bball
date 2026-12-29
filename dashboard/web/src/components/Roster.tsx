@@ -8,7 +8,7 @@ import { Headshot } from "./Headshot";
 import { StatusPill } from "./StatusPill";
 
 const TAG_PILL: Record<RosterTag, string> = {
-  Swap: "pill-critical", Stream: "pill-warning", Watch: "pill-info", Keep: "pill-good", Injured: "pill-quiet",
+  Swap: "pill-critical", Stream: "pill-warning", Hold: "pill-good", Watch: "pill-info", Keep: "pill-good", Injured: "pill-quiet",
 };
 const WINDOWS: [keyof RosterPlayer["windows"], string, string][] = [
   ["last10", "Last 10", "His last 10 games played"],
@@ -24,6 +24,9 @@ interface Props {
   names: Map<number, string>;
   onTrade: (partner: number, give: number, get: number) => void;
 }
+
+/** Players the page says not to drop for a free agent: his replacements are shown for comparison, not as advice. */
+const protectedFromDrop = (p: RosterPlayer) => p.why === "long_term" || p.why === "slump_long_term" || p.why === "dynasty";
 
 /** The four categories a move changes most, as changes in the chance to win them. */
 function Effects({ cats }: { cats: Record<Cat, number> }) {
@@ -72,11 +75,15 @@ export function Roster({ data, names, onTrade }: Props) {
     const trend = p.trend == null ? "" : `his last 10 are ${Math.abs(p.trend).toFixed(1)} ${p.trend < 0 ? "below" : "above"} his season`;
     switch (p.why) {
       case "swap": return <>{name(m?.add ?? null)} in his place adds about {signed(m?.gain, 2)} categories a matchup, counting the moves listed before it.</>;
-      case "stream": return <>No single free agent clearly beats him, but rotating free agents through his spot adds about {signed(data.stream?.gain, 2)} categories a matchup.</>;
+      case "stream": return <>No single swap for him is worth making, but rotating free agents through his spot adds about {signed(data.stream?.gain, 2)} categories a matchup.</>;
       case "replaceable": return <>Even after the moves above, a free agent would do a little better in his spot. Not enough to act on yet.</>;
       case "slump": return <>A slump: {trend}. The projections already allow for that, and no free agent clearly improves on him.</>;
-      case "slump_long_term": return <>A slump: {trend}. His value beyond this season (#{p.long_term_rank}) says hold.</>;
-      case "long_term": return <>His value over the next five seasons ranks #{p.long_term_rank}, so he's never offered as a drop.</>;
+      case "dynasty": return (
+        <>{name(p.best?.id ?? null)} would add about {signed(p.best?.gain, 2)} categories a matchup right now, but that doesn't pay for the future value you'd
+          give up{p.prospect && ": he's a prospect, and his numbers so far don't show what he could become"}. Hold him, or trade him if you want the spot.</>
+      );
+      case "slump_long_term": return <>A slump: {trend}. He's a dynasty asset (#{p.long_term_rank} over five seasons), so hold, or trade him for value. Don't drop him.</>;
+      case "long_term": return <>A dynasty asset: #{p.long_term_rank} in value over five seasons. Never a drop, whatever this month looks like. If you want the spot, trade him.</>;
       case "ir": return <>On IR, so he doesn't use a roster spot.</>;
       case "no_matchup": return <>No matchup to compare him on right now.</>;
       default: return <>With the moves above made, no free agent clearly improves on him.</>;
@@ -102,6 +109,7 @@ export function Roster({ data, names, onTrade }: Props) {
       <div className="ros-cols">
         <div>
           <h4>Best free agents for his spot <span className="muted">(as your roster is now)</span></h4>
+          {protectedFromDrop(p) && p.options.length > 0 && <p className="muted small">For comparison only: he's worth more than a drop.</p>}
           {!p.options.length && <p className="muted small">Not checked: he doesn't use a roster spot.</p>}
           {p.options.map((x) => (
             <div key={x.id} className="ros-alt">
@@ -147,20 +155,26 @@ export function Roster({ data, names, onTrade }: Props) {
           <h2 id="ros-moves">Moves to make</h2>
           {last && <span className="muted">judged on your next {data.matchups.length === 1 ? "matchup" : `${data.matchups.length} matchups`}, through {dayLabel(last.last_day)}</span>}
         </div>
+        <p className="ros-dynasty">
+          <strong>This is a dynasty league: a drop is for good.</strong> The top {S.long_term_rank} players by five-year value are never drops here, and
+          for anyone else a pickup has to be worth the future value you give up. Trade good players, don't cut them.
+        </p>
         {!data.matchups.length && <p>No matchup to plan for right now (a bye, or the season is over for this team).</p>}
-        {data.matchups.length > 0 && !data.moves.length && !data.stream && <p>None. No free agent improves your roster enough to be worth a move.</p>}
+        {data.matchups.length > 0 && !data.moves.length && !data.stream && <p>None. No free agent improves your roster enough to be worth what you'd give up.</p>}
         {(data.moves.length > 0 || data.stream) && (
           <ol className="ros-moves">
             {data.moves.map((m) => (
               <li key={m.add}>
                 <span className="muted">{dayLabel(m.date)}: </span>{m.drop == null ? "Fill the open roster spot with " : <>Drop <strong>{name(m.drop)}</strong>, add </>}<strong>{name(m.add)}</strong>
-                {" "}<span className="delta-up">{signed(m.gain, 2)}</span> <span className="muted">categories a matchup</span>
+                {" "}<span className="delta-up">{signed(m.gain, 2)}</span> <span className="muted">categories a matchup{m.drop != null && (
+                  m.future <= -0.05 ? `, giving up ${Math.abs(m.future).toFixed(1)} of future value`
+                  : m.future >= 0.05 ? `, and ${signed(m.future)} future value` : ", for about the same future value")}</span>
               </li>
             ))}
             {data.stream && (
               <li>
                 {data.stream.picks[0] && <span className="muted">From {dayLabel(data.stream.picks[0].date)}: </span>}Stream <strong>{name(data.stream.drop)}</strong>{data.stream.drop != null && "'s spot"} <span className="delta-up">{signed(data.stream.gain, 2)}</span>{" "}
-                <span className="muted">categories a matchup, for about {data.stream.adds} adds. First picks: </span>
+                <span className="muted">categories a matchup, for about {data.stream.adds} adds{data.stream.future <= -0.05 && `, giving up ${Math.abs(data.stream.future).toFixed(1)} of future value`}. First picks: </span>
                 {data.stream.picks.filter((x, i, a) => i === 0 || a[i - 1].id !== x.id).slice(0, 3).map((x, i) => <span key={x.date}>{i > 0 && ", "}{name(x.id)} ({monthDay(x.date)})</span>)}
               </li>
             )}
@@ -200,6 +214,7 @@ export function Roster({ data, names, onTrade }: Props) {
             <thead>
               <tr>
                 <th scope="col">Player</th><th scope="col">Tag</th>
+                <th scope="col" className="num" title={`Rank by value over five seasons, this one included, among rostered players and the best free agents. The top ${S.long_term_rank} are never drops`}>Dynasty</th>
                 {WINDOWS.map(([k, label, t]) => <th key={k} scope="col" className="num" title={t}>{label}</th>)}
                 <th scope="col" className="num" title="Days he'd be in your best lineup, of his games in these matchups">Starts</th>
                 <th scope="col" title="His replacement in the moves above, or the best free agent left once they are made">Best replacement</th>
@@ -222,11 +237,15 @@ export function Roster({ data, names, onTrade }: Props) {
                         </button>
                       </th>
                       <td><span className={`pill ${TAG_PILL[p.tag]}`}>{p.tag}</span></td>
+                      <td className="num nowrap" title={`Future value ${p.future.toFixed(1)}: value above a free agent over the four seasons after this one${p.prospect ? ", with a minimum for prospects" : ""}`}>
+                        {p.long_term_rank == null ? <span className="muted">–</span> : p.long_term_rank <= S.long_term_rank ? <strong>#{p.long_term_rank}</strong> : `#${p.long_term_rank}`}
+                        {p.prospect && <span className="muted small ros-sub">prospect</span>}
+                      </td>
                       {WINDOWS.map(([k]) => cell(p, k))}
                       <td className="num nowrap">{p.tag === "Injured" ? "–" : `${p.starts} of ${p.games}`}</td>
-                      <td className="small nowrap">{best ? <>{name(best.id)} <span className={best.gain > 0 ? "delta-up" : "delta-down"}>{signed(best.gain, 2)}</span></> : "–"}</td>
+                      <td className="small nowrap">{best ? <>{name(best.id)} <span className={protectedFromDrop(p) ? "muted" : best.gain > 0 ? "delta-up" : "delta-down"}>{signed(best.gain, 2)}</span></> : "–"}</td>
                     </tr>
-                    {on && <tr id={`ros-${p.id}`}><td colSpan={9}>{detail(p)}</td></tr>}
+                    {on && <tr id={`ros-${p.id}`}><td colSpan={10}>{detail(p)}</td></tr>}
                   </Fragment>
                 );
               })}
@@ -239,9 +258,15 @@ export function Roster({ data, names, onTrade }: Props) {
           from the projections, which already allow for a hot or cold streak.
         </p>
         <p className="muted small">
+          <strong>Dynasty</strong>: rank by value above a free agent over five seasons, aged forward. A move must gain {S.swap.toFixed(2)} categories a matchup, plus{" "}
+          {S.dynasty_price.toFixed(2)} for each point of value after this season it gives up. The average aging curve misses upside, so players{" "}
+          {S.prospect_age} or younger, or with too few games to judge, count as prospects with a minimum value.
+        </p>
+        <p className="muted small">
           <strong>Swap</strong>: part of the moves above. <strong>Stream</strong>: use his spot for a new free agent most days.{" "}
-          <strong>Watch</strong>: slumping, or a free agent is slightly better. <strong>Keep</strong>: no better option, or he ranks in the top {S.long_term_rank}{" "}
-          in value over five seasons. Everything is as of the last data refresh{data.as_of ? ` (${monthDay(data.as_of.slice(0, 10))})` : ""}, so check ESPN for late injuries and
+          <strong>Hold</strong>: a free agent helps now, but he's worth more than that later, so trade him rather than drop him.{" "}
+          <strong>Watch</strong>: slumping, or a free agent is slightly better. <strong>Keep</strong>: no better option, or he's a top {S.long_term_rank}{" "}
+          dynasty asset. Everything is as of the last data refresh{data.as_of ? ` (${monthDay(data.as_of.slice(0, 10))})` : ""}, so check ESPN for late injuries and
           whether a free agent is still there. The league allows one add a day, so moves are dated. Players on waivers aren't suggested.
         </p>
       </section>

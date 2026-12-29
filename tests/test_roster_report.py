@@ -146,12 +146,13 @@ def test_stream_takes_the_nth_best_and_keeps_him_on_empty_days():
 
 
 def test_tags():
-    t = lambda **k: rr.tag(**{**dict(slot="BE", long_term=False, in_plan=False, stream=None, best_gain=0.0, trend=0.0), **k})[0]
+    t = lambda **k: rr.tag(**{**dict(slot="BE", long_term=False, in_plan=False, stream=False, best_gain=0.0, trend=0.0), **k})[0]
     assert t(slot="IR", in_plan=True) == "Injured"
     assert t(long_term=True, best_gain=1.0) == "Keep"
     assert t(long_term=True, trend=-rr.SLUMP) == "Watch"
-    assert t(in_plan=True, stream=1.0) == "Swap"
-    assert t(stream=rr.STREAM_GAIN) == "Stream"
+    assert t(in_plan=True, stream=True) == "Swap"
+    assert t(stream=True) == "Stream"
+    assert t(held=True, best_gain=1.0) == "Hold" and t(held=True, long_term=True) == "Keep"
     assert t(best_gain=rr.WATCH_GAIN) == "Watch"
     assert t(trend=-rr.SLUMP) == "Watch"
     assert t(trend=None) == t() == t(best_gain=None) == "Keep"
@@ -219,7 +220,7 @@ def test_report_puts_it_together():
                     **{"l10_" + k: float(BASE[c]) for c, k in rr.FORM_COLS.items()}) for i in ids}
     games = {(i, d0 + timedelta(d)): g for (i, d), g in o.games.items() if i != 3}
     S = dict(recs=recs, games=games, lines={i: line() for i in ids}, val=o.val, free=[50, 51], last=d0 + timedelta(6), elig=o.elig, today=d0, first_tip=None,
-             ranks={1: 5}, similar={"2": {"like": [[50, .9], [101, .8]]}})
+             ranks={1: 5}, future={1: 9.0}, young=set(), similar={"2": {"like": [[50, .9], [101, .8]]}})
     wk = pd.DataFrame([dict(team_id=t, opp_team_id=13 - t, matchup_period=10, first_day=d0, last_day=d0 + timedelta(6), stats={}) for t in (4, 9)])
     r = rr.report(S, FakeModel(), wk, 4, spots=8)
     by = {p["id"]: p for p in r["players"]}
@@ -232,6 +233,12 @@ def test_report_puts_it_together():
     assert seen <= set(r["people"])                         # the page can name everyone it mentions
     assert r["moves"][0]["date"] == d0
     assert all(len(p["options"]) == 2 for p in r["players"] if p["id"] != 9)         # also for whoever has no game left
+    # the same roster when everyone he could drop is worth a lot later: nobody goes, and the page says why
+    held = rr.report(S | {"future": {i: 30.0 for i in range(1, 10)}, "young": {2}}, FakeModel(), wk, 4, spots=8)
+    assert held["moves"] == [] and held["stream"] is None
+    why = {p["id"]: p for p in held["players"]}
+    assert why[r["moves"][0]["drop"]]["tag"] == "Hold" and why[1]["tag"] == "Keep" and why[2]["prospect"]
+    assert r["moves"][0]["future"] == 0
     # 8 active players and one on IR: a ninth active spot is open, and nobody is dropped for the first add
     assert rr.report(S, FakeModel(), wk, 4, spots=9)["moves"][0]["drop"] is None
     # once the first game has tipped, an add counts from tomorrow
@@ -254,7 +261,41 @@ def test_sql_params_can_be_replaced():
     assert "2026-01-05" in s and "today::date" in s         # read_query passes dates as text
 
 
-def test_long_term_ranks_skip_players_without_value():
-    m = SimpleNamespace(talent=lambda p: (None, None) if p == 3 else (1, 25),
-                        dynasty=lambda p, *a: [{"VAR9": {1: 2.0, 2: 5.0, 4: 0.0}[p]}])
-    assert rr.long_term_ranks(m, [1, 2, 3, 4]) == {2: 1, 1: 2}
+def test_long_term_value_and_the_prospect_minimum():
+    ages = {1: 25, 2: 30, 4: 28, 5: 20, 6: 21}
+    five = {1: [1.0, 1.0], 2: [4.0, 1.0], 4: [0.0, 0.0], 5: [0.0, 0.5], 6: [1.0, 6.0]}
+    m = SimpleNamespace(A=pd.DataFrame([dict(PLAYER_ID=7, AGE=33, season=2027), dict(PLAYER_ID=8, AGE=22, season=2025)]), season=2027, talent=lambda p: (1, ages[p]) if p in ages else (None, None),
+                        dynasty=lambda p, *a: [{"VAR9": x} for x in five[p]])
+    ranks, future, young = rr.long_term(m, [1, 2, 3, 4, 5, 6, 7, 8])
+    assert ranks == {6: 1, 2: 2, 1: 3, 5: 4}                # no value: no rank
+    assert future[1] == future[2] == 1.0 and future[4] == 0  # this season doesn't count as future
+    assert young == {3, 5, 6}                               # nothing known about 3; 7 is 33, 8 was 22 two years ago
+    # on a roster a prospect has a minimum; as a free agent he doesn't, so he can't pay for dropping one
+    f = rr.future_values([15, 16, 11, 19], [25], {15: 5, 16: 6, 11: 1, 25: 5}, future, young)
+    assert f == {15: rr.PROSPECT_VALUE, 16: 6.0, 11: 1.0, 19: rr.PROSPECT_VALUE, 25: 0.5}
+    assert rr.price(f, 15, 25) > 0
+
+
+def test_a_drop_pays_for_the_future_value_it_gives_up():
+    f = {1: 4.0, 2: 1.0, 50: 3.0}
+    assert rr.price(f, 1, 50) == pytest.approx(rr.DYNASTY_PRICE) and rr.price(f, 1) == pytest.approx(4 * rr.DYNASTY_PRICE)
+    assert rr.price(f, 2, 50) == 0 and rr.price(f, -1, 50) == 0 and rr.price(None, 1) == 0      # gaining value is no discount
+    o, ids = outlook(extra={50: (3.0, line(REB=12, BLK=2), range(7)), 51: (2.9, line(REB=12, BLK=2), range(7))}), list(range(1, 10))
+    drop, add, gain, _ = rr.plan(o, ids, ids, [50, 51], o.days, max_moves=1)[0]
+    # an asset isn't dropped for that gain: somebody else goes, or nobody
+    assert rr.plan(o, ids, ids, [50, 51], o.days, max_moves=1, future={drop: 20.0})[0][0] != drop
+    assert rr.plan(o, ids, [drop], [50, 51], o.days, future={drop: 20.0}) == []
+    # unless the free agent is worth as much later on
+    assert rr.plan(o, ids, [drop], [50, 51], o.days, max_moves=1, future={drop: 20.0, 51: 20.0})[0][1] == 51
+
+
+def test_streaming_pays_for_the_whole_player():
+    fas = {50 + k: (4.0 - k / 4, line(REB=12, BLK=2, AST=8, STL=2), range(k % 2, 7, 2)) for k in range(10)}
+    o, ids = outlook(extra=fas), list(range(1, 10))
+    s = rr.best_stream(o, ids, ids, list(fas), o.days)
+    assert s["net"] == s["gain"]
+    t = rr.best_stream(o, ids, ids, list(fas), o.days, future={s["drop"]: 20.0, 50: 20.0})
+    assert t["drop"] != s["drop"]
+    alone = rr.best_stream(o, ids, [s["drop"]], list(fas), o.days, future={s["drop"]: 20.0})
+    assert alone["net"] == pytest.approx(s["gain"] - 20 * rr.DYNASTY_PRICE)
+    assert rr.advise(o, ids, [s["drop"]], list(fas), o.days, future={s["drop"]: 20.0}) == ([], None)
