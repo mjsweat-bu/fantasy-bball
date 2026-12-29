@@ -33,7 +33,7 @@ export function Breakouts({ data, cats, onCats }: Props) {
   if (sort === "long") rows.sort((a, b) => (rank(a.p.espn_player_id) === rank(b.p.espn_player_id) ? 0 : rank(a.p.espn_player_id) - rank(b.p.espn_player_id)));
   const longTerm = (x: LongTerm | undefined) => (!x ? "–" : (
     <>
-      {x.rank == null ? <span className="muted">none</span> : L && x.rank <= L.staple_rank ? <strong>#{x.rank}</strong> : `#${x.rank}`}
+      {x.rank == null ? <span className="muted">none</span> : `#${x.rank}`}
       {x.age != null && <div className="muted small">age {x.age}</div>}
     </>
   ));
@@ -119,7 +119,7 @@ export function Breakouts({ data, cats, onCats }: Props) {
             on past lists didn't break out more often.{data.tested.lasting && <> But they stayed useful longer. Two seasons later,{" "}
             {data.tested.lasting.map((g, i, a) => <span key={g.ages}>{i > 0 && (i === a.length - 1 ? " and " : ", ")}{pct(g.share)} of those {g.ages}</span>)} were among the
             156 best players.</>} So between similar chances, take the younger player, and check Roster for who you can spare: most of these
-            players won't break out, so none of them is worth a staple.
+            players won't break out, so none of them is worth a franchise player.
           </p>
           <p className="muted small">
             <strong>Fit</strong> is his projected per-game value in your build categories, above (+) or below (−) a replacement-level
@@ -144,7 +144,6 @@ export function Breakouts({ data, cats, onCats }: Props) {
                 <th scope="col">Player</th>
                 <th scope="col" className="num">Age</th>
                 <th scope="col" className="num" title="By value above a free agent over five seasons, among all players">Five-year rank</th>
-                <th scope="col" className="num" title="Value above a free agent over the four seasons after this one">Value after this season</th>
               </tr>
             </thead>
             <tbody>
@@ -160,16 +159,16 @@ export function Breakouts({ data, cats, onCats }: Props) {
                     </div>
                   </th>
                   <td className="num">{p.age ?? "–"}</td>
-                  <td className="num">{p.rank != null && p.rank <= L.staple_rank ? <strong>#{p.rank}</strong> : `#${p.rank}`}</td>
-                  <td className="num">{p.future.toFixed(1)}</td>
+                  <td className="num">#{p.rank}</td>
                 </tr>
               ))}
             </tbody>
           </table>
         </div>
         <p className="muted small">
-          For an open spot or a rebuild: they may not help you this month. A rank in bold is inside the top {L.staple_rank}, where Roster stops suggesting
-          a player as a drop. The value ages today's production along an average curve, so a hot start or a small sample can put a player too high.
+          For an open spot or a rebuild: they may not help you this month, but they could be trade pieces later. On four past seasons, 34% of
+          the players this list would have shown were among the 156 best the season after, against 12% of the other free agents (53 and 691
+          players). The value ages today's production along an average curve, so a hot start or a small sample can put a player too high.
         </p>
       </section>
     )}

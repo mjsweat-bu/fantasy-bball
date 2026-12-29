@@ -142,12 +142,12 @@ def test_best_drop_tries_my_five_lowest_and_keeps_the_most_category_wins():
     assert pick(mine, part, {"M00"}) == "M01"            # M01-M05 tie: the lowest value goes
 
 
-def test_a_trades_drop_counts_later_value_and_spares_staples():
+def test_a_trades_drop_counts_later_value_and_spares_franchise_players():
     later = {"M00": float("inf"), "M01": 50.0, "T00": float("inf")}
     _, _, dropped, _ = trade(["M05"], ["T10", "T11", "T12"], later=later)
     assert dropped[4] == ["M02", "M03"]                                         # was M00, M01
     _, _, dropped, _ = trade(["M03", "M04"], ["T05"], later=later)
-    assert dropped[7] == ["T01"]                                                # the partner's staples too
+    assert dropped[7] == ["T01"]                                                # the partner's franchise players too
     L = RosterLeague()
     L.sim_team = lambda team, players, n: (np.array([frozenset(players)] * n, dtype=object), {})
     L.season_results, tried = (lambda T, n: T), []

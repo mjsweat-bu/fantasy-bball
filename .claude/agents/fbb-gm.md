@@ -22,11 +22,12 @@ Work from the repo root. If your working directory is the parent `Projects` fold
 - Ask the user for the target categories before a trade eval if they haven't given them. Don't assume a punt.
 
 ## Judgment the models don't have
-- **Dynasty league.** Drops and streaming are fine for replaceable players, never for a staple (a proven NBA player like Jaylen Brown), even in a slump: suggest a trade. The tools already keep staples off the drop list and charge other drops for later value (`analysis/dynasty.py`), but they work from averages, so check the name too. If a recommendation gives up future value, say how much.
+- **Dynasty league.** Drops and streaming are fine for replaceable players, never for a franchise player (a proven NBA player like Jaylen Brown), even in a slump: suggest a trade. The tools already keep franchise players off the drop list and charge other drops for later value (`analysis/dynasty.py`), but they work from averages, so check the name too. Players with some later value are trade pieces: hold them. Rookies are drafted in the summer and picks are traded often, but no tool prices picks, so say so when a deal includes one. If a recommendation gives up future value, say how much.
 - **Noise.** A difference under about 2 points of P(win week) or P(playoffs) is a coin flip. With Fast sims, near-tied lineups can swap between runs, so use more sims for close calls.
 - **Model assumptions.** Opponents start their best 9-cat lineup and make no pickups, and categories are treated as independent. Trade acceptance by the other manager isn't modeled. Say whether a deal is plausible for them.
 - **Timing.** Weeks are ESPN `matchup_period`s, never derived from weekdays. After today's first tip-off, adds count from tomorrow, and lineups lock per game.
-- Check the IR slots (2) before suggesting a drop.
+- **Room.** The tools use an open roster spot, or an open IR slot (2) for a player who is out, before they suggest a drop. A healthy player left on IR blocks every add.
+- **Deadline.** Trades close 2027-02-15 at noon ET, the first day of the playoffs. After that, "trade him" becomes "hold him".
 
 ## Answer format
 Lead with the call ("Accept", "Decline", "Counter with X", "Start A over B", "Add X, drop Y on Thu"). Then give the key numbers before and after, the categories that drive it, and the caveats in one line. Offer to rerun with new news.

@@ -240,27 +240,71 @@ def test_add_day_is_today_when_the_free_agent_plays_now():
     assert all(x.drop.name != "Weak" for x in kept)
 
 
-def test_staples_and_future_value_are_not_dropped_for_one_week():
+def test_franchise_players_and_future_value_are_not_dropped_for_one_week(monkeypatch):
+    import dynasty
     week, mine, fas, opp_lineups, base, scale = timing_case(fa_days=[1, 2, 3])
     moves = lambda **k: dl.waiver_moves(week, mine, fas, opp_lineups, base, scale, keep={"Star"}, **k)[1]   # noqa: E731
     weak, fa = mine[1], fas[0]
     pick = next(x for x in moves() if x.drop is weak)
     assert pick.future == 0
-    # a staple by long-term value, or on a roster in nearly every ESPN league (live, so it works without the database)
+    # a franchise player by long-term value, or on a roster in nearly every ESPN league (live, so it works without the database)
     assert all(x.drop is not weak for x in moves(dynasty=dl.Values(rank={weak.id: 1})))
     weak.owned = 99.0
     assert all(x.drop is not weak for x in moves())
     weak.owned = 5.0
-    # anyone else can go if the week is worth the later value given up
-    small = 0.5 * pick.d_cats / dl.price({weak.id: 1.0}, weak.id)
-    kept = next(x for x in moves(dynasty=dl.Values(future={weak.id: small})) if x.drop is weak)
-    assert kept.future == pytest.approx(-small) and kept.d_cats == pytest.approx(pick.d_cats)
-    assert all(x.drop is not weak for x in moves(dynasty=dl.Values(future={weak.id: 4 * small})))
-    assert any(x.drop is weak for x in moves(dynasty=dl.Values(future={weak.id: 4 * small, fa.id: 4 * small})))
+    # a little later value can go if the week is worth it, more than that can't
+    kept = next(x for x in moves(dynasty=dl.Values(future={weak.id: 1.0})) if x.drop is weak)
+    assert kept.future == -1.0 and kept.d_cats == pytest.approx(pick.d_cats) and pick.d_cats > dl.price({weak.id: 1.0}, weak.id)
+    monkeypatch.setattr(dynasty, "DYNASTY_COST", 2 * dynasty.HORIZON * pick.d_cats)
+    assert all(x.drop is not weak for x in moves(dynasty=dl.Values(future={weak.id: 1.0})))
+    monkeypatch.undo()
+    # a trade piece doesn't go for one week, whoever is out there
+    assert all(x.drop is not weak for x in moves(dynasty=dl.Values(future={weak.id: dynasty.TRADE_PIECE, fa.id: 9.0})))
     # of two drops that help about as much this week, the one worth nothing later goes
     twin = dl.Player(**{**vars(weak), "id": 77, "name": "Twin", "season_value": weak.season_value + 0.1})
     mine.append(twin)
     assert moves()[0].drop is weak and moves(dynasty=dl.Values(future={weak.id: 0.05}))[0].drop is twin
+
+
+def test_nobody_is_dropped_when_there_is_room():
+    week, mine, fas, opp_lineups, base, scale = timing_case(fa_days=[1, 2, 3])
+    moves = lambda room, **k: dl.waiver_moves(week, mine, fas, opp_lineups, base, scale, room=room, **k)[1]   # noqa: E731
+    pick = moves((1, 0))[0]                                 # an open spot
+    assert pick.drop is None and not pick.to_ir and pick.drop_games_lost == 0 and pick.instead_of == "nobody (open spot)"
+    assert all(x.drop is None for x in moves((1, 1)))
+    assert moves((0, 1))[0].drop is not None                # an open IR slot, but nobody is out
+    star = mine[0]
+    star.status = "OUT"                                     # a franchise player can wait on IR
+    pick = moves((0, 1), dynasty=dl.Values(rank={star.id: 1}, future={star.id: 30.0}), keep={"Star", "Weak"})[0]
+    assert pick.drop is star and pick.to_ir and pick.future == 0 and pick.instead_of == "nobody (Star to IR)"
+    assert all(x.to_ir for x in moves((0, 1)))              # and Weak isn't dropped either
+    assert moves((0, 0), keep={"Star", "Weak"}) == []       # no room, nobody to drop
+
+
+def test_team_room_counts_every_entry():
+    settings = {"rosterSettings": {"lineupSlotCounts": {"0": 1, "11": 2, "12": 3, "13": 2, "5": 0}}}         # 6 spots and 2 IR slots
+    entry = lambda slot, tag: {"lineupSlotId": slot, "playerPoolEntry": {"player": {"injuryStatus": tag}}}   # noqa: E731
+    room = lambda active, out, healthy=0: dl.team_room(   # noqa: E731
+        [entry(dl.BENCH, "OUT")] * active + [entry(dl.IR, "OUT")] * out + [entry(dl.IR, None)] * healthy, settings)
+    assert room(6, 2) == (0, 0) and room(5, 1) == (1, 1)
+    assert room(5, 1, healthy=1) == (0, 1)                  # a healthy player on IR takes the open spot
+
+
+def test_pickups_as_data_when_somebody_can_go_to_ir_and_when_adds_are_blocked():
+    live = FakeLive()
+    live._league["settings"]["rosterSettings"] = {"lineupSlotCounts": {**SLOT_COUNTS, "12": 1}}             # 8 spots, 2 IR slots
+    entries = live._league["teams"][0]["roster"]["entries"]
+    entries[-1]["lineupSlotId"] = dl.BENCH                  # Mine Hurt is out, on the bench, and the roster is full
+    md, summary = dl.build(live, team_id=4, now=BEFORE_TIP)
+    pick = summary["pickups"][0]
+    assert (pick["drop"], pick["to_ir"], pick["drop_games_lost"]) == (None, "Mine Hurt", 0)
+    assert "nobody (Mine Hurt to IR)" in md and summary["pickup"].endswith("drop nobody (Mine Hurt to IR)")
+    # healthy again and still on IR: adds are blocked, and the eighth spot is his
+    entries[-1]["lineupSlotId"] = dl.IR
+    entries[-1]["playerPoolEntry"]["player"]["injuryStatus"] = "ACTIVE"
+    md, summary = dl.build(live, team_id=4, now=BEFORE_TIP)
+    assert "ESPN blocks every add until you move Mine Hurt" in summary["acq_note"] and "**Healthy on IR:** Mine Hurt" in md
+    assert all(p["drop"] and not p["to_ir"] for p in summary["pickups"])
 
 
 def test_week_flag_plans_even_without_games_today():

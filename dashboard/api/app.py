@@ -456,7 +456,7 @@ def trade_model():
 
 
 def dynasty_values():
-    """dynasty.Values: who is a staple and what a drop costs later (analysis/dynasty.py). Raises if they can't be had, for
+    """dynasty.Values: who is a franchise player and what a drop costs later (analysis/dynasty.py). Raises if they can't be had, for
     the pages that must not suggest a drop without them (Roster, Trade)."""
     import dynasty
     m = trade_model()                                    # outside memo(), which isn't re-entrant

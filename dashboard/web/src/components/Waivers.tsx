@@ -23,7 +23,7 @@ export function Waivers({ week, data, loading, error, onLoad, precomputed = fals
       </div>
       {!data && !loading && !error && (
         <p className="muted small">
-          Tries the most promising free agents in place of your most replaceable players (never a staple) on every day an add could happen,
+          Tries the most promising free agents in place of your most replaceable players (never a franchise player or trade piece) on every day an add could happen,
           and ranks the swaps by how much they raise P(win week).{" "}
           {precomputed ? "Searched at the last update; free agents may have been claimed since." : "Takes about 20 seconds."}
         </p>
@@ -49,12 +49,13 @@ export function Waivers({ week, data, loading, error, onLoad, precomputed = fals
               </thead>
               <tbody>
                 {data.pickups.map((x) => (
-                  <tr key={`${x.add}|${x.drop}`}>
+                  <tr key={x.add}>
                     <th scope="row">
                       {x.add} <span className="muted small">{x.add_team}{x.add_tag ? ` · ${x.add_tag}` : ""}</span>
                     </th>
                     <td>
-                      {x.drop}
+                      {x.drop ?? "Nobody"}
+                      {x.drop == null && <div className="muted small">{x.to_ir ? `${x.to_ir} is out: move him to your open IR slot` : "you have an open spot"}</div>}
                       {x.drop_games_lost > 0 && (
                         <div className="muted small">loses {x.drop_games_lost} game{x.drop_games_lost === 1 ? "" : "s"}</div>
                       )}
@@ -77,8 +78,8 @@ export function Waivers({ week, data, loading, error, onLoad, precomputed = fals
             </table>
           </div>
           <p className="muted small">
-            As the roster stands: {pct(data.roster_win)}. {data.acq_note} Staples are never offered as drops,
-            and dropping someone with value beyond this season has to win you more this week. Roster shows both for your whole team.
+            As the roster stands: {pct(data.roster_win)}. {data.acq_note} Franchise players and trade pieces are never offered as
+            drops for a one-week pickup. Roster shows who is which.
           </p>
         </>
       )}

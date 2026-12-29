@@ -130,6 +130,20 @@ def test_an_open_roster_spot_is_filled_before_anyone_is_dropped():
     assert rr.plan(o, ids, ids, [50], o.days)[0][:2] == (-1, 50)
 
 
+@pytest.mark.parametrize("seed", range(8))
+def test_free_room_is_used_before_anybody_is_dropped(seed):
+    # weak players of every kind: the lineups start whoever plays, so to the model a drop can look better than an empty spot
+    rng, ids, fas = np.random.default_rng(seed), list(range(1, 10)), [50, 51]
+    o = outlook(seed=seed, extra={50: (3.0, line(REB=9, BLK=1.5), range(7)), 51: (1.0, line(AST=7), range(0, 7, 2))})
+    for i, d in [k for k in o.games if k[0] in ids]:
+        o.games[i, d] = (1.0, line(PTS=rng.normal(14, 4), FGA=rng.normal(12, 3), TOV=rng.uniform(0, 4)))
+    plan = lambda ids, **k: [m[0] for m in rr.plan(o, ids, ids, fas, o.days, min_gain=-9, **k)]   # noqa: E731
+    assert plan(ids + [-1])[0] == -1 and rr.best_stream(o, ids + [-1], ids + [-1], fas, o.days)["drop"] == -1
+    out = ids[seed]                                         # he can go to IR: before a drop, after an open spot
+    assert plan(ids, to_ir={out})[0] == out and rr.best_stream(o, ids, ids, fas, o.days, to_ir={out})["drop"] == out
+    assert plan(ids + [-1], to_ir={out}) == [-1, out]
+
+
 def test_candidates_are_likely_to_play_and_best_first():
     o = outlook(extra={50: (1.0, line(), range(7)), 51: (1.0, line(), range(2)), 52: (9.0, line(), range(7))})
     o.games.update({(52, d): (0.2, line()) for d in range(7)})
@@ -147,13 +161,13 @@ def test_stream_takes_the_nth_best_and_keeps_him_on_empty_days():
 
 
 def test_tags():
-    t = lambda **k: rr.tag(**{**dict(slot="BE", staple=False, in_plan=False, stream=False, best_gain=0.0, trend=0.0), **k})[0]
+    t = lambda **k: rr.tag(**{**dict(slot="BE", franchise=False, in_plan=False, stream=False, best_gain=0.0, trend=0.0), **k})[0]
     assert t(slot="IR", in_plan=True) == "Injured"
-    assert t(staple=True, best_gain=1.0) == "Keep"
-    assert t(staple=True, trend=-rr.SLUMP) == "Watch"
+    assert t(franchise=True, best_gain=1.0) == "Keep"
+    assert t(franchise=True, trend=-rr.SLUMP) == "Watch"
     assert t(in_plan=True, stream=True) == "Swap"
     assert t(stream=True) == "Stream"
-    assert t(held=True, best_gain=1.0) == "Hold" and t(held=True, staple=True) == "Keep"
+    assert t(held=True, best_gain=1.0) == "Hold" and t(held=True, franchise=True) == "Keep"
     assert t(best_gain=rr.WATCH_GAIN) == "Watch"
     assert t(trend=-rr.SLUMP) == "Watch"
     assert t(trend=None) == t() == t(best_gain=None) == "Keep"
@@ -210,9 +224,10 @@ def test_windows_career_is_weighted_by_games_and_missing_ones_are_none():
     assert rr.windows(FakeModel(), {"nba_player_id": None}, line())["proj"]["z"][0] == 14
 
 
-def test_report_puts_it_together():
+def report_case(extra):
+    """(S, weeks) for report(): team 4 is players 1-9, with 9 on IR; players 1-8 and the opponent's 101-107 play; `extra` are free."""
     d0 = date(2026, 12, 23)
-    o = outlook(extra={50: (4.0, line(REB=14, BLK=3), range(7)), 51: (-6.0, line(PTS=2), range(7))})
+    o = outlook(extra=extra)
     ids = [i for i in o.val]
     recs = {i: dict(espn_player_id=i, nba_player_id=i, player_name=f"P{i}", nba_team="DET", positions="PG,C", roster_status="FREEAGENT",
                     fantasy_team_id=4 if i < 10 else 9 if i > 100 else None, lineup_slot="IR" if i == 9 else "BE" if i < 10 else None,
@@ -220,12 +235,17 @@ def test_report_puts_it_together():
                     **{k: v for c, k in rr.FORM_COLS.items() for v in [float(BASE[c])]},
                     **{"l10_" + k: float(BASE[c]) for c, k in rr.FORM_COLS.items()}) for i in ids}
     games = {(i, d0 + timedelta(d)): g for (i, d), g in o.games.items() if i != 3}
-    S = dict(recs=recs, games=games, lines={i: line() for i in ids}, val=o.val, free=[50, 51], last=d0 + timedelta(6), elig=o.elig, today=d0, first_tip=None,
+    S = dict(recs=recs, games=games, lines={i: line() for i in ids}, val=o.val, free=list(extra), last=d0 + timedelta(6), elig=o.elig, today=d0, first_tip=None,
              dynasty=dy.Values(rank={1: 5}, future={1: 9.0}), similar={"2": {"like": [[50, .9], [101, .8]]}})
-    wk = pd.DataFrame([dict(team_id=t, opp_team_id=13 - t, matchup_period=10, first_day=d0, last_day=d0 + timedelta(6), stats={}) for t in (4, 9)])
+    return S, pd.DataFrame([dict(team_id=t, opp_team_id=13 - t, matchup_period=10, first_day=d0, last_day=d0 + timedelta(6), stats={}) for t in (4, 9)])
+
+
+def test_report_puts_it_together():
+    S, wk = report_case({50: (4.0, line(REB=14, BLK=3), range(7)), 51: (-6.0, line(PTS=2), range(7))})
+    recs, d0 = S["recs"], S["today"]
     r = rr.report(S, FakeModel(), wk, 4, spots=8)
     by = {p["id"]: p for p in r["players"]}
-    assert set(by) == set(range(1, 10)) and by[9]["tag"] == "Injured" and by[1]["why"] == "staple" and by[1]["staple"]
+    assert set(by) == set(range(1, 10)) and by[9]["tag"] == "Injured" and by[1]["why"] == "franchise" and by[1]["franchise"]
     assert r["moves"][0]["add"] == 50 and by[r["moves"][0]["drop"]]["tag"] == "Swap" and r["moves"][0]["drop"] not in (1, 9)
     assert r["odds"]["cats_after"] > r["odds"]["cats"]
     assert by[2]["similar_free"][0]["id"] == 50 and by[2]["similar_free"][0]["gain"] is not None
@@ -240,8 +260,23 @@ def test_report_puts_it_together():
     why = {p["id"]: p for p in held["players"]}
     assert why[r["moves"][0]["drop"]]["tag"] == "Hold" and why[1]["tag"] == "Keep" and why[2]["prospect"]
     assert r["moves"][0]["future"] == 0
-    # 8 active players and one on IR: a ninth active spot is open, and nobody is dropped for the first add
+    # 8 active players, 9 active spots and P9 healthy on IR: the ninth spot is his, so an add still costs somebody
+    assert rr.report(S, FakeModel(), wk, 4, spots=9)["moves"][0]["drop"] is not None
+    recs[9]["injury_status"] = "OUT"                        # still hurt: the spot is open, and nobody is dropped for the first add
     assert rr.report(S, FakeModel(), wk, 4, spots=9)["moves"][0]["drop"] is None
+    recs[9]["injury_status"] = "ACTIVE"
+    # somebody is out and an IR slot is open: he goes there, nobody is dropped, and even a franchise player can
+    first = r["moves"][0]["drop"]
+    recs[1]["injury_status"] = recs[first]["injury_status"] = "OUT"
+    full = rr.report(S | {"ir_slots": 1}, FakeModel(), wk, 4, spots=8)              # P9 is on the only IR slot
+    assert not any(m["ir"] for m in full["moves"]) and "to_ir" not in {p["why"] for p in full["players"]}
+    free_ir = rr.report(S | {"ir_slots": 2, "dynasty": dy.Values(rank={1: 5}, future={1: 9.0, first: 60.0})}, FakeModel(), wk, 4, spots=8)
+    m = next(m for m in free_ir["moves"] if m["ir"])
+    p = {p["id"]: p for p in free_ir["players"]}[m["drop"]]
+    assert (p["tag"], p["why"]) == ("Injured", "to_ir") and m["future"] >= 0 and sum(x["ir"] for x in free_ir["moves"]) == 1
+    both = rr.report(S | {"ir_slots": 3}, FakeModel(), wk, 4, spots=8)
+    assert {p["id"] for p in both["players"] if p["why"] == "to_ir"} == {1, first}
+    recs[1]["injury_status"] = recs[first]["injury_status"] = "ACTIVE"
     # once the first game has tipped, an add counts from tomorrow
     late = rr.report(S | {"first_tip": 19}, FakeModel(), wk, 4, spots=8, now=20)
     assert late["moves"][0]["date"] == d0 + timedelta(1)
@@ -251,7 +286,19 @@ def test_report_puts_it_together():
     assert 50 not in {m["add"] for m in r["moves"]} and all(x["id"] != 50 for p in r["players"] for x in p["options"])
     # no matchup (a bye, or eliminated): nothing was compared, and the page says so
     r = rr.report(S, FakeModel(), wk[wk.team_id == 9], 4, spots=8)
-    assert r["odds"] is None and r["moves"] == [] and {p["why"] for p in r["players"]} == {"ir", "staple", "no_matchup"}
+    assert r["odds"] is None and r["moves"] == [] and {p["why"] for p in r["players"]} == {"ir_over", "franchise", "no_matchup"}
+    recs[9]["injury_status"] = "OUT"                        # P9 was healthy on his IR slot, which blocks adds
+    assert {p["why"] for p in rr.report(S, FakeModel(), wk[wk.team_id == 9], 4, spots=8)["players"] if p["id"] == 9} == {"ir"}
+
+
+def test_a_streamed_spot_can_be_that_of_a_player_who_goes_to_ir(monkeypatch):
+    S, wk = report_case({60 + d: (5.0, line(REB=14, BLK=3), [d]) for d in range(7)})        # a different free agent every day
+    S["recs"][2]["injury_status"] = S["recs"][9]["injury_status"] = "OUT"
+    monkeypatch.setattr(rr, "plan", lambda *a, **k: [])                                      # no lasting swap
+    s = rr.report(S | {"ir_slots": 2}, FakeModel(), wk, 4, spots=8)["stream"]
+    assert s["drop"] == 2 and s["ir"] and s["future"] == 0
+    s = rr.report(S | {"ir_slots": 2}, FakeModel(), wk, 4, spots=9)["stream"]                # an open spot goes first
+    assert s["drop"] is None and not s["ir"]
 
 
 def test_sql_params_can_be_replaced():
@@ -264,7 +311,7 @@ def test_sql_params_can_be_replaced():
 
 def test_a_drop_pays_for_the_future_value_it_gives_up():
     f = {1: 4.0, 2: 1.0, 50: 3.0}
-    assert rr.price(f, 1, 50) == pytest.approx(rr.DYNASTY_PRICE) and rr.price(f, 1) == pytest.approx(4 * rr.DYNASTY_PRICE)
+    assert rr.price(f, 1, 50) == pytest.approx(rr.rate()) and rr.price(f, 1) == pytest.approx(4 * rr.rate())
     assert rr.price(f, 2, 50) == 0 and rr.price(f, -1, 50) == 0 and rr.price(None, 1) == 0      # gaining value is no discount
     o, ids = outlook(extra={50: (3.0, line(REB=12, BLK=2), range(7)), 51: (2.9, line(REB=12, BLK=2), range(7))}), list(range(1, 10))
     drop, add, gain, _ = rr.plan(o, ids, ids, [50, 51], o.days, max_moves=1)[0]
@@ -273,6 +320,9 @@ def test_a_drop_pays_for_the_future_value_it_gives_up():
     assert rr.plan(o, ids, [drop], [50, 51], o.days, future={drop: 20.0}) == []
     # unless the free agent is worth as much later on
     assert rr.plan(o, ids, [drop], [50, 51], o.days, max_moves=1, future={drop: 20.0, 51: 20.0})[0][1] == 51
+    # late in the season the same drop costs more
+    little = {drop: (gain - rr.SWAP_GAIN) / rr.rate() - 0.01}
+    assert rr.plan(o, ids, [drop], [50, 51], o.days, max_moves=1, future=little) and rr.plan(o, ids, [drop], [50, 51], o.days, future=little, per_point=rr.rate(3)) == []
 
 
 def test_streaming_pays_for_the_whole_player():
@@ -280,8 +330,11 @@ def test_streaming_pays_for_the_whole_player():
     o, ids = outlook(extra=fas), list(range(1, 10))
     s = rr.best_stream(o, ids, ids, list(fas), o.days)
     assert s["net"] == s["gain"]
-    t = rr.best_stream(o, ids, ids, list(fas), o.days, future={s["drop"]: 20.0, 50: 20.0})
-    assert t["drop"] != s["drop"]
-    alone = rr.best_stream(o, ids, [s["drop"]], list(fas), o.days, future={s["drop"]: 20.0})
-    assert alone["net"] == pytest.approx(s["gain"] - 20 * rr.DYNASTY_PRICE)
-    assert rr.advise(o, ids, [s["drop"]], list(fas), o.days, future={s["drop"]: 20.0}) == ([], None)
+    # what he's worth later comes off, whatever the free agents are worth: streaming keeps nobody
+    alone = rr.best_stream(o, ids, [s["drop"]], list(fas), o.days, future={s["drop"]: 1.0, 50: 20.0})
+    assert alone["net"] == pytest.approx(s["gain"] - rr.rate())
+    # a trade piece is never streamed: somebody else's spot, or nobody's
+    piece = {s["drop"]: rr.TRADE_PIECE}
+    assert rr.best_stream(o, ids, ids, list(fas), o.days, future=piece)["drop"] != s["drop"]
+    assert rr.best_stream(o, ids, [s["drop"]], list(fas), o.days, future=piece) is None
+    assert rr.advise(o, ids, [s["drop"]], [], o.days, future=piece) == ([], None)

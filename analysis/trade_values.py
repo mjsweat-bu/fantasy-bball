@@ -76,19 +76,19 @@ def season_z(m):
     return {int(pid): zvec(r) for pid, (_, r) in zip(Z.PLAYER_ID, Z.iterrows())}
 
 
-def payload(m, players, season, ages_missing=0, games_through=None, roster_limit=None, dyn=None):
+def payload(m, players, season, ages_missing=0, games_through=None, roster_limit=None, dyn=None, deadline=None):
     """The /api/trade-values body. players: dashboard_trade_players.sql rows (DataFrame).
     pool: every player with 5+ games this season (per-category z, no names), so the page can find
     replacement level (players ranked 157-180) for any set of categories, exactly as trade_eval does.
-    dyn: dynasty.Values, for each player's `staple` and `future`: whom not to offer as a drop."""
+    dyn: dynasty.Values, for each player's `franchise` and `future`: whom not to offer as a drop. deadline: when trades close."""
     rows = players.astype(object).where(players.notna(), None).to_dict("records")
     as_of = next((r["roster_as_of"] for r in rows if r.get("roster_as_of") is not None), None)
     now = season_z(m)
-    later = lambda i: {} if dyn is None else {"staple": dyn.staple(i), "future": round(dyn.future.get(i, 0.0), 2)}   # noqa: E731
+    later = lambda i: {} if dyn is None else {"franchise": dyn.franchise(i), "future": round(dyn.future.get(i, 0.0), 2)}   # noqa: E731
     return {
         "season": season, "years": [season + k for k in range(YEARS)], "cats": list(UI.values()),
         "pool_size": te.POOL, "roster_as_of": as_of, "games_through": games_through,
-        "ages_missing": int(ages_missing), "roster_limit": roster_limit,
+        "ages_missing": int(ages_missing), "roster_limit": roster_limit, "trade_deadline": deadline,
         "pool": list(now.values()),
         "players": [player_entry(m, r, now) | later(int(r["espn_player_id"])) for r in rows],
     }
@@ -144,8 +144,9 @@ def build(season, m=None, dyn=None):
     missing = set(played.astype(int)) - set(m.A[m.A.season == season].PLAYER_ID.astype(int))  # no age: left out
     last = read_sql(f"SELECT max(game_date) AS d FROM core.player_games WHERE season = {int(season)} "
                     "AND season_type = 'Regular Season'").d.iloc[0]
-    league = read_sql(f"SELECT payload FROM raw.espn_league WHERE season = {int(season)} AND kind = 'league'").payload[0]
-    return payload(m, players, season, len(missing), games_through=last, roster_limit=roster_limit(league), dyn=dyn)
+    league = te.league_settings(season)
+    return payload(m, players, season, len(missing), games_through=last, roster_limit=roster_limit(league), dyn=dyn,
+                   deadline=te.trade_deadline(league))
 
 
 # roster spots after a trade: one rule for the CLI, this page and notebooks/trade_market.ipynb (trade_eval)

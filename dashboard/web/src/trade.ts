@@ -43,10 +43,10 @@ export const lineupValue = (p: TradePlayer, cats: Cat[]) => {
   return t + 0.3 * (fitVec(p.talent, CATS) - t);
 };
 
-/** Cheapest to drop first: lineup value plus value after this season; players with no projection next, staples last
+/** Cheapest to drop first: lineup value plus value after this season; players with no projection next, franchise players last
  *  (analysis/dynasty.py; the same order as trade_eval.by_drop_cost). */
 export const byDropCost = (ps: TradePlayer[], cats: Cat[]) => {
-  const cost = (p: TradePlayer) => (p.staple ? 2e9 : p.talent ? lineupValue(p, cats) + (p.future ?? 0) : 1e9);
+  const cost = (p: TradePlayer) => (p.franchise ? 2e9 : p.talent ? lineupValue(p, cats) + (p.future ?? 0) : 1e9);
   return [...ps].sort((a, b) => cost(a) - cost(b));
 };
 

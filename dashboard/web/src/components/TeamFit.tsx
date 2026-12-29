@@ -107,7 +107,7 @@ export function TeamFit({ rows, z, cats, onCats, repl, isMyTeam, onFocus }: Prop
         ranked 157-180, roughly the best free agents).{" "}
         {drops.length > 0 ? (
           <>Over the last {n} games, <strong className="warn-text">{drops.map((p) => p.name).join(", ")}</strong> {drops.length === 1 ? "has" : "have"} fit
-            below that. Fit looks only at these games, so see Roster before you drop anyone: a staple in a slump is still a staple.</>
+            below that. Fit looks only at these games, so see Roster before you drop anyone: a franchise player in a slump is still a franchise player.</>
         ) : (
           <>Nobody healthy is below it over the last {n} games.</>
         )}

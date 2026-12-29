@@ -42,13 +42,13 @@ On Windows: `.venv\Scripts\python analysis\daily_lineup.py ...`. The league id c
 
 ## 3. Sanity-check before answering
 
-- **Drops in a dynasty league.** The script never offers a staple (a top player by 5-year value, or
-  one on a roster in most ESPN leagues), and dropping anyone with value in later seasons has to win
-  enough this week (`analysis/dynasty.py`). Replaceable players are fine to drop or stream. Still
+- **Drops in a dynasty league.** The script never offers a franchise player (a top player by 5-year
+  value, or one on a roster in most ESPN leagues) or a trade piece (some value in later seasons;
+  `analysis/dynasty.py`). Replaceable players are fine to drop or stream. Still
   check the name: if you wouldn't expect a manager to cut him, say so or rerun with `--keep`. If the
   report says long-term values are unavailable, check every drop yourself.
-- **IR.** Two IR slots. If a bench player is OUT and an IR slot is free, moving him there opens a
-  roster spot without a drop. "Healthy on IR" in the report means a player should be activated.
+- **IR.** Two IR slots. If a player is OUT and an IR slot is free, the script moves him there instead of
+  dropping anyone ("nobody (X to IR)"). "Healthy on IR" means ESPN blocks every add until he's moved off it.
 - **Timing.** "When" is the best day to make the move; "(or by ...)" is the latest day that's just
   as good. Waiting keeps options open, but someone else may claim the player. After today's
   first tip, adds count from tomorrow. Players on waivers aren't planned (their claim clears at

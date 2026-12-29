@@ -155,7 +155,7 @@ def test_pages_that_suggest_drops_fail_without_long_term_values_and_the_others_g
     import roster_report
     monkeypatch.setattr(app, "check_team", lambda team, teams=None: team)
     monkeypatch.setattr(app, "projections", lambda kind: ("P", {"version": "3", "fallback": None}))
-    monkeypatch.setattr(roster_report, "load", lambda *a: pytest.fail("no advice without knowing the staples"))
+    monkeypatch.setattr(roster_report, "load", lambda *a: pytest.fail("no advice without knowing the franchise players"))
     broken = lambda *a: (_ for _ in ()).throw(ConnectionError("database asleep"))   # noqa: E731
     for model, load in ((broken, None), (lambda: "M", broken)):                     # either step can fail
         monkeypatch.setattr(app, "trade_model", model)

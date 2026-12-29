@@ -32,7 +32,7 @@ Method (see docs/trade_2026-11-16_boozer_brown.md for a worked example):
      Trade page and notebooks/trade_market.ipynb): a side left with fewer players than before adds
      the best free agents, a side over the limit drops players: the partner its lowest value; mine
      --drop first, then (here) the drop that keeps the most simulated category wins, where the page
-     and the notebook drop my lowest-value player. Here and on the page nobody drops a staple, and value
+     and the notebook drop my lowest-value player. Here and on the page nobody drops a franchise player, and value
      in later seasons counts (dynasty.py).
 """
 import argparse, math, sys, time
@@ -304,7 +304,7 @@ class League:
         sched = read_sql(f"SELECT payload FROM raw.espn_pro_schedule WHERE season={season}").payload[0]
         self.games = {t['abbrev']: {int(sp) for sp in t.get('proGamesByScoringPeriod', {})}
                       for t in sched['settings']['proTeams']}
-        lg = read_sql(f"SELECT payload FROM raw.espn_league WHERE season={season} AND kind='league'").payload[0]
+        lg = league_settings(season)
         self.limit = roster_limit(lg)
         ss = lg['settings']['scheduleSettings']
         self.cur_mp, self.n_reg = lg['status']['currentMatchupPeriod'], ss['matchupPeriodCount']
@@ -495,9 +495,22 @@ class League:
 
 
 # ---------------------------------------------------------------- roster spots after a trade (CLI, Trade page, notebook)
+def league_settings(season):
+    """ESPN's league payload with its `settings` and `status` only: the rest, every roster and matchup, is 3 MB a read, and
+    the hosted database's monthly transfer is limited."""
+    return read_sql("SELECT jsonb_build_object('settings', payload -> 'settings', 'status', payload -> 'status') AS payload "
+                    f"FROM raw.espn_league WHERE season = {int(season)} AND kind = 'league'").payload[0]
+
+
 def roster_limit(league):
     """Roster spots per team: every lineup slot in ESPN's settings (starters, bench, IR); 18 in this league."""
     return int(sum(league['settings']['rosterSettings']['lineupSlotCounts'].values()))
+
+
+def trade_deadline(league):
+    """When the league's trades close, as an ISO time in UTC (None if there's no deadline)."""
+    ms = (league['settings'].get('tradeSettings') or {}).get('deadlineDate')
+    return pd.Timestamp(ms, unit='ms', tz='UTC').isoformat() if ms else None
 
 
 def roster_moves(n_before, n_out, n_in, limit):
@@ -526,7 +539,7 @@ def roster_after(L, base, team, out_names, in_names, mode):
 
 def by_drop_cost(ros, keep, later=None):
     """The players not in keep, cheapest to drop first: lineup value, plus later[name] if given (value after this
-    season, inf for a staple: dynasty.Values.by_name)."""
+    season, inf for a franchise player: dynasty.Values.by_name)."""
     return sorted((p for p in ros.values() if p['name'] not in keep), key=lambda p: p['val'] + (later or {}).get(p['name'], 0.0))
 
 
@@ -585,7 +598,7 @@ def best_drop(L, T0, partner, n_q, later=None):
         Tq[partner] = partner_sims[k]
         best = None
         cands = by_drop_cost(mine, keep, later)
-        cands = [p for p in cands if (later or {}).get(p['name']) != float('inf')] or cands      # staples only if there's nobody else
+        cands = [p for p in cands if (later or {}).get(p['name']) != float('inf')] or cands      # franchise players only if there's nobody else
         for c in cands[:5]:
             Tq[L.my_team] = L.sim_team(L.my_team, {k: v for k, v in mine.items() if k != c['name']}, n_q)[0]
             score = L.my_summary(L.season_results(Tq, n_q))['exp_cats_won']

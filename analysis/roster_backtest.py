@@ -8,10 +8,10 @@ frozen for those 3 weeks apart from the moves, which are all decided on day one 
 
 Known on the day: rosters and IR slots that day, box scores before it, the published schedule, and fbb-projection v3's
 projections rebuilt from them (fbb.ml.backtest.asof_build). v3 was fit on 2022-2024, so 2025 and 2026 are out of its
-sample. Free agents: on no roster that day and played in the last 7 days (there are no old injury tags). Staples
-are never dropped and other drops pay for the future value they give up (dynasty.py, from season lines up to that day), as
-on the page. That costs category wins this season, which this replay counts, and saves later ones, which it doesn't. One
-difference: the page reads who is widely rostered today, the replay the season before's final percentages.
+sample. Free agents: on no roster that day and played in the last 7 days (there are no old injury tags). Franchise players
+are never dropped and other drops pay for the future value they give up (dynasty.py, from season lines up to that day, at
+that week's price), as on the page. Two differences: the page reads who is widely rostered today, the replay the season
+before's final percentages; and the page moves a player who is out to an open IR slot, where the replay can only drop him.
 
 Scored on what happened: each day the best legal lineup among the players who really played, the same rule with and
 without the move, against the opponent's real starters' totals. gain = category wins per week with the move minus
@@ -20,7 +20,9 @@ without. So it grades the choice of player, not a manager's lineups.
 Compared at the same moment, one move each: `report` (roster_report.plan), `proj` (lowest projected 9-cat value out,
 highest free agent in), `last10` and `season` (the same on those averages), and holding (0 by definition).
 `stream` rotates free agents through one spot from day one. `page` is the page's whole advice (roster_report.advise):
-its swaps, then one spot to stream on the days after them.
+its swaps, then one spot to stream on the days after them. `blind` is the same advice without the price for later value
+(franchise players are still kept), to show what that price costs now and what it saves: the last lines print what the
+players swapped in and out gave the season after (dynasty_backtest.real_value).
 
 Weak spots: a frozen roster is simpler than a real season; another manager might have taken the free agent, or he was on
 waivers (old waiver states aren't stored). Two inputs are from the season's end: positions a player was eligible for, and
@@ -38,6 +40,8 @@ import pandas as pd
 import dynasty
 import roster_report as rr
 import trade_eval as te
+from dynasty_backtest import real_value
+from fbb import config
 from fbb.db import read_sql
 from fbb.ml import backtest as B
 from fbb.ml import features as F
@@ -48,7 +52,7 @@ AHEAD = 3                # matchups a decision looks ahead
 FIRST_WEEK = 3           # no useful last-10 before that
 RECENT = 7               # a free agent must have played in the last week
 FLOOR = 10               # minutes per game before a last-10 / season average counts
-LONG_TERM_FA = 60        # free agents ranked with the rostered players (for speed: the rest are never near the top 120)
+LONG_TERM_FA = 60        # free agents given a long-term value, best projections first (for speed: the page's adds come from the best 25)
 RULES = ("report", "proj", "last10", "season")
 SEED = 20261223
 
@@ -102,12 +106,15 @@ def run(season):
     cur = cur.assign(espn=cur.nba_player_id.map(espn)).dropna(subset=["espn"])
     actual = {(int(i), int(d)): x for i, d, x in zip(cur.espn, L.sp(cur.game_date),
                                                      cur[[B.COLS[c] for c in te.LINE]].to_numpy(float))}
-    # today's ownership isn't stored for past seasons, so the season before's final numbers mark the staples: known on the day
+    # today's ownership isn't stored for past seasons, so the season before's final numbers mark the franchise players: known on the day
     known = {int(i): float(x) for i, x in read_sql("SELECT player_id, pct_owned FROM core.player_seasons "
              f"WHERE season = {int(season) - 1} AND pct_owned IS NOT NULL").itertuples(index=False)}
     ms = B.finished(L, L.matchups)
     per = L.days.groupby("matchup_period").scoring_period.agg(["min", "max"])
     done = sorted(set(ms.matchup_period))
+    total = int(L.matchups.matchup_period.max())
+    given = real_value(pd.read_csv(te.AGES_CSV), config.current_season())[0].get(season + 1, {})       # the season after
+    later = lambda i: given.get(L.nba_id.get(i), 0.0)   # noqa: E731
     rows, players = [], []
     for mp in [p for p in done if p >= FIRST_WEEK and all(p + k in done for k in range(AHEAD))]:
         d0 = int(per.loc[mp, "min"])
@@ -132,8 +139,9 @@ def run(season):
         ranks, fut, young, _ = dynasty.long_term(m, [L.nba_id[i] for i in owned if i in L.nba_id] + [
             L.nba_id[i] for i in sorted((i for i in free if i in val), key=lambda i: -val[i])[:LONG_TERM_FA]])
         rank = {espn[n]: r for n, r in ranks.items()}
-        staples = {i for i in owned if dynasty.staple(rank.get(i), known.get(i))}
+        franchise = {i for i in owned if dynasty.franchise(rank.get(i), known.get(i))}
         future = dynasty.future_values(owned, free, L.nba_id, fut, young)
+        per_point = dynasty.rate(total - mp + 1)
         by = {"proj": val, **{k: {espn[n]: v for n, v in value_of(season_lines(pg, season, D, n10), m.PP[season]).items()
                                   if n in espn} for k, n10 in (("last10", 10), ("season", None))}}
         for team in sorted(today.team_id.unique()):
@@ -148,14 +156,14 @@ def run(season):
             o = rr.Outlook(games, val, L.elig, wk)
             opp = [B.actual_totals(L, w.opp_team, w.days[0], w.days[-1] + 1) for w in wk]
             roster = mine[mine.lineup_slot != "IR"].player_id.astype(int).tolist()
-            drops = [i for i in roster if i not in staples]
+            drops = [i for i in roster if i not in franchise]
             fas = [i for i in free if i in val]
             adds = rr.candidates(o, fas)
             base = replay(o, actual, roster, opp)
             row = dict(season=season, week=mp, team=int(team), weeks=len(wk), hold=base, pred_hold=o.score(roster))
             if drops and adds:
                 first = rr.swaps(o, roster, drops, adds, o.days[0])
-                prev, mv = base, rr.plan(o, roster, drops, adds, o.days, min_gain=-9, first=first, future=future)
+                prev, mv = base, rr.plan(o, roster, drops, adds, o.days, min_gain=-9, first=first, future=future, per_point=per_point)
                 for k, (dr, ad, gain, _) in enumerate(mv, 1):
                     got = replay(o, actual, rr.moved(roster, mv[:k]), opp)
                     row.update({f"report{k}_pred": gain, f"report{k}": got - prev, f"report{k}_drop": dr, f"report{k}_add": ad})
@@ -168,9 +176,15 @@ def run(season):
                 if st:
                     row.update(stream_adds=st["adds"], stream_pred=st["gain"],
                                stream=replay(o, actual, rr.streamed(roster, st["drop"], st["picks"]), opp) - base)
-                moves, st = rr.advise(o, roster, drops, fas, o.days, first=first, future=future)
-                after = rr.moved(roster, moves)
-                row.update(moves=len(moves), swaps_pred=o.score(after) - o.score(roster), swaps=replay(o, actual, after, opp) - base,
+                for k, f in (("blind", None), ("", future)):          # the page's own advice last: its moves are used below
+                    moves, st = rr.advise(o, roster, drops, fas, o.days, first=first, future=f, per_point=per_point)
+                    after = rr.moved(roster, moves)
+                    row.update({f"{k}moves": len(moves), f"{k}next_out": sum(later(x[0]) for x in moves), f"{k}next_in": sum(later(x[1]) for x in moves),
+                                f"{k}pieces": sum(future.get(x[0], 0.0) >= dynasty.TRADE_PIECE for x in moves)})
+                    if k:
+                        end = rr.streamed(after, st["drop"], st["picks"]) if st else after
+                        row.update(blind_pred=o.score(end) - o.score(roster), blind=replay(o, actual, end, opp) - base)
+                row.update(swaps_pred=o.score(after) - o.score(roster), swaps=replay(o, actual, after, opp) - base,
                            streams=st is not None, stream_drop=st["drop"] if st else None, page_adds=len(moves) + (st["adds"] if st else 0))
                 if st:
                     after = rr.streamed(after, st["drop"], st["picks"])
@@ -222,10 +236,14 @@ def summary(r, p):
         print(f"  report minus {k:<7}{f(x.report1 - x[f'{k}1'], x.week)}")
     x = r.dropna(subset=["stream"])
     print(f"  stream  {f(x.stream, x.week)}   planned {x.stream_pred.mean():+.3f}\n  stream minus report {f(x.stream - x.report1, x.week)}")
-    for k, lab in (("swaps", "the page's swaps only"), ("page", "the page: swaps, then stream one spot")):
-        print(f"  {lab}: {f(r[k].dropna(), r.week[r[k].notna()])}   planned {r[k + '_pred'].mean():+.3f}, {r.moves.mean():.1f} swaps"
+    for k, lab in (("swaps", "the page's swaps only"), ("page", "the page: swaps, then stream one spot"), ("blind", "the same, blind to later seasons")):
+        print(f"  {lab}: {f(r[k].dropna(), r.week[r[k].notna()])}   planned {r[k + '_pred'].mean():+.3f}, {r['blindmoves' if k == 'blind' else 'moves'].mean():.1f} swaps"
               + (f", streams {100 * r.streams.mean():.0f}% of the time, {r.page_adds.mean():.0f} adds" if k == "page" else ""))
     print(f"  page minus stream alone {f((r.page - r.stream).dropna(), r.week[r.page.notna()])}   (stream alone: {r.stream_adds.mean():.0f} adds)")
+    for k, lab in (("", "the page"), ("blind", "blind")):
+        n = max(r[f"{k}moves"].sum(), 1)
+        print(f"  the season after, value above replacement a swap, {lab}: {r[f'{k}next_out'].sum() / n:.2f} went out, {r[f'{k}next_in'].sum() / n:.2f} came in; "
+              f"{100 * r[f'{k}pieces'].sum() / n:.0f}% of swaps gave up a trade piece")
     mv = pd.concat([r[["week", f"report{k}_pred", f"report{k}"]].set_axis(["week", "pred", "got"], axis=1).assign(move=k)
                     for k in range(1, rr.MAX_MOVES + 1) if f"report{k}" in r]).dropna()
     print("By move:"); [print(f"  move {k}: planned {g.pred.mean():+.3f}, got {f(g.got, g.week)}") for k, g in mv.groupby("move")]

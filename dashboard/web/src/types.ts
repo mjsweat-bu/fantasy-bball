@@ -108,7 +108,8 @@ export interface Pickup {
   add: string;
   add_tag: string;
   add_team: string;
-  drop: string;
+  drop: string | null;                 // null: nobody has to go
+  to_ir: string | null;                // he's out and moves to an open IR slot instead
   drop_games_lost: number;
   future?: number;                     // value after this season gained (+) or given up (-)
   when: string;
@@ -198,7 +199,7 @@ export interface TradePlayer {
   espn_rating: number | null;         // ESPN player rater, season so far
   adp: number | null;                 // ESPN average draft position (undrafted: about 140)
   pct_owned: number | null;           // percent of ESPN leagues that roster him
-  staple?: boolean;                   // never offered as a drop (analysis/dynasty.py)
+  franchise?: boolean;                   // never offered as a drop (analysis/dynasty.py)
   future?: number;                    // value above replacement after this season, prospects' minimum included
   gp: number;                         // games this season
   age: number | null;
@@ -218,6 +219,7 @@ export interface TradeValuesResponse {
   games_through: string | null;
   ages_missing: number;
   roster_limit: number | null;         // roster spots per team (ESPN lineup slots incl. bench and IR)
+  trade_deadline?: string | null;      // ISO time; null = the league has none
   pool: number[][];                    // every player with 5+ games this season: z by category
   players: TradePlayer[];
   similar?: SimilarPayload;            // absent in a trade_values.json from before it existed
@@ -453,8 +455,8 @@ export interface BreakoutPlayer {
   teammates_out: string | null;
 }
 
-/** rank: by 5-year value above replacement among all players (null = none); future: that value without this season. */
-export interface LongTerm { age: number | null; rank: number | null; future: number }
+/** rank: by 5-year value above replacement among all players (null = none). */
+export interface LongTerm { age: number | null; rank: number | null }
 export interface StashPlayer extends LongTerm {
   espn_player_id: number;
   nba_player_id: number | null;
@@ -483,7 +485,7 @@ export interface BreakoutResponse {
     next_grade: string | null;
   } | null;
   /** Dynasty side (analysis/dynasty.py): the listed players' value beyond this season, and the best free agents by it. */
-  long_term?: { players: Record<string, LongTerm>; stash: StashPlayer[]; staple_rank: number } | null;
+  long_term?: { players: Record<string, LongTerm>; stash: StashPlayer[] } | null;
   /** Projected z by category: every projected player (replacement level) and each listed one. */
   fit?: { pool_size: number; pool: number[][]; players: Record<string, number[]> } | null;
   note: string | null;
@@ -509,7 +511,7 @@ export interface RosterPlayer {
   id: number;                          // ESPN player id, key into `people`
   slot: string;
   tag: RosterTag;
-  why: "ir" | "staple" | "slump_staple" | "swap" | "stream" | "dynasty" | "replaceable" | "slump" | "best_option" | "no_matchup";
+  why: "ir" | "ir_over" | "to_ir" | "franchise" | "slump_franchise" | "swap" | "stream" | "dynasty" | "replaceable" | "slump" | "best_option" | "no_matchup";
   windows: Record<"last10" | "season" | "last_season" | "career" | "proj", RosterWindow | null>;
   trend: number | null;                // last 10 minus season (15+ games)
   l10_from: string | null;             // date of the oldest of the last 10
@@ -518,7 +520,8 @@ export interface RosterPlayer {
   long_term_rank: number | null;       // by 5-year value above replacement; null = none
   future: number;                      // value above replacement after this season (a rostered prospect has a minimum)
   owned: number | null;                // % of ESPN leagues that roster him
-  staple: boolean;                     // never suggested as a drop: top by 5-year value, or on a roster nearly everywhere
+  franchise: boolean;                  // never suggested as a drop: top by 5-year value, or on a roster nearly everywhere
+  piece: boolean;                      // not one, but worth keeping: enough value after this season to trade later
   prospect: boolean;                   // 22 or younger, or too few games to judge
   games: number;                       // in these matchups
   starts: number;                      // of them in the best lineup
@@ -545,12 +548,14 @@ export interface RosterResponse {
   model: string | null;
   note: string | null;                 // why there is no report (projections missing or stale)
   as_of: string | null;
-  settings: { swap: number; watch: number; stream: number; slump: number; stream_pick: number; staple_rank: number; staple_owned: number; dynasty_price: number; prospect_age: number };
+  settings: { swap: number; watch: number; stream: number; slump: number; stream_pick: number; franchise_rank: number; franchise_owned: number; trade_piece: number; prospect_age: number };
   tested: { note: string } | null;     // what the replay of past seasons found
   matchups: { period: number; opp_team: number; first_day: string; last_day: string }[];
   odds: { cats: number; cats_after: number; now: Record<Cat, number>; after: Record<Cat, number> } | null;
   players: RosterPlayer[];
-  moves: { drop: number | null; add: number; gain: number; date: string; future: number }[];   // in order, one a day; drop null = an open spot; future: value after this season gained or lost
-  stream: { drop: number | null; gain: number; net: number; future: number; adds: number; picks: { date: string; id: number }[] } | null;
+  moves: { drop: number | null; ir: boolean; add: number; gain: number; date: string; future: number }[];   // in order, one a day; drop null = an open spot; ir: he goes to an open IR slot; future: value after this season gained or lost
+  price?: number;                      // categories a matchup a move must gain per point of future value given up; rises late in the season
+  trade_deadline?: string | null;
+  stream: { drop: number | null; ir: boolean; gain: number; net: number; future: number; adds: number; picks: { date: string; id: number }[] } | null;
   people: Record<string, RosterPerson>;
 }
