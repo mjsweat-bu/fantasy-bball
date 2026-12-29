@@ -83,10 +83,10 @@ export function Roster({ data, names, onTrade }: Props) {
       case "slump": return <>A slump: {trend}. The projections already allow for that, and no free agent clearly improves on him.</>;
       case "dynasty": return (
         <>{name(p.best?.id ?? null)} would add about {signed(p.best?.gain, 2)} categories a matchup right now, but that doesn't make up for the long-term value you'd
-          give up{p.prospect && ": he's a prospect, and his numbers so far don't show what he could become"}. Hold him{canTrade && ", or trade him if you want the spot"}.</>
+          give up{p.prospect && ": he's a prospect, and his numbers so far don't show what he could become"}. Hold him{canTrade ? ", or trade him if you want the spot" : ". If you want the spot, trade him when trades reopen this summer"}.</>
       );
-      case "slump_franchise": return <>A slump: {trend}. He's still a franchise player ({franchiseBecause(p)}), so ride it out{canTrade && ", or trade him for value"}.</>;
-      case "franchise": return <>A franchise player: {franchiseBecause(p)}. Not someone to drop or stream over a slow month.{canTrade && " If you want the spot, trade him."}</>;
+      case "slump_franchise": return <>A slump: {trend}. He's still a franchise player ({franchiseBecause(p)}), so ride it out{canTrade ? ", or trade him for value" : ". Trades reopen this summer"}.</>;
+      case "franchise": return <>A franchise player: {franchiseBecause(p)}. Not someone to drop or stream over a slow month. If you want the spot, trade him{!canTrade && " when trades reopen this summer"}.</>;
       case "ir": return <>On IR, so he doesn't use a roster spot.</>;
       case "ir_over": return <>He's no longer listed as out, so ESPN blocks every add until you move him off IR. That takes a roster spot.</>;
       case "to_ir": return <>He's out and you have an open IR slot. Move him there and you can add someone without dropping anyone. He'll need a roster spot again when he's back.</>;
@@ -114,7 +114,7 @@ export function Roster({ data, names, onTrade }: Props) {
       <div className="ros-cols">
         <div>
           <h4>Best free agents for his spot <span className="muted">(as your roster is now)</span></h4>
-          {protectedFromDrop(p) && p.options.length > 0 && <p className="muted small">For comparison only: he's worth more {canTrade ? "in a trade than as a drop" : "to you than the spot"}.</p>}
+          {protectedFromDrop(p) && p.options.length > 0 && <p className="muted small">For comparison only: he's worth more in a trade than as a drop.</p>}
           {!p.options.length && <p className="muted small">Not checked: he doesn't use a roster spot.</p>}
           {p.options.map((x) => (
             <div key={x.id} className="ros-alt">
@@ -279,7 +279,7 @@ export function Roster({ data, names, onTrade }: Props) {
         </p>
         <p className="muted small">
           <strong>Swap</strong>: part of the moves above. <strong>Stream</strong>: use his spot for a new free agent most days.{" "}
-          <strong>Hold</strong>: a free agent helps now, but he's worth more than that later, so keep him{canTrade && " or trade him"}.{" "}
+          <strong>Hold</strong>: a free agent helps now, but he's worth more than that later, so keep him or trade him{!canTrade && " this summer"}.{" "}
           <strong>Watch</strong>: slumping, or a free agent is slightly better. <strong>Keep</strong>: no better option, or he's a franchise player. Everything is as of the last data refresh{data.as_of ? ` (${monthDay(data.as_of.slice(0, 10))})` : ""}, so check ESPN for late injuries and
           whether a free agent is still there. The league allows one add a day, so moves are dated. Players on waivers aren't suggested.
         </p>

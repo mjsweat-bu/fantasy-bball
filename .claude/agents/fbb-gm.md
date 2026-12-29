@@ -27,7 +27,7 @@ Work from the repo root. If your working directory is the parent `Projects` fold
 - **Model assumptions.** Opponents start their best 9-cat lineup and make no pickups, and categories are treated as independent. Trade acceptance by the other manager isn't modeled. Say whether a deal is plausible for them.
 - **Timing.** Weeks are ESPN `matchup_period`s, never derived from weekdays. After today's first tip-off, adds count from tomorrow, and lineups lock per game.
 - **Room.** The tools use an open roster spot, or an open IR slot (2) for a player who is out, before they suggest a drop. A healthy player left on IR blocks every add.
-- **Deadline.** Trades close 2027-02-15 at noon ET, the first day of the playoffs. After that, "trade him" becomes "hold him".
+- **Deadline.** Trades close 2027-02-15 at noon ET, the first day of the playoffs. They reopen in the summer, so after that "trade him" becomes "hold him, trade him this summer".
 
 ## Answer format
 Lead with the call ("Accept", "Decline", "Counter with X", "Start A over B", "Add X, drop Y on Thu"). Then give the key numbers before and after, the categories that drive it, and the caveats in one line. Offer to rerun with new news.

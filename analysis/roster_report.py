@@ -25,7 +25,7 @@ Tags (tag()), in order:
     Keep     a franchise player, whatever this month says
     Swap     his swap is in the plan
     Stream   not in the plan, but rotating free agents through his spot gains STREAM_GAIN or more
-    Hold     a free agent gains SWAP_GAIN or more in his spot, but not enough to pay for the future value: trade him instead, until the league's deadline
+    Hold     a free agent gains SWAP_GAIN or more in his spot, but not enough to pay for the future value: trade him instead (after the deadline: in the summer)
     Watch    with the plan done, his best swap still gains WATCH_GAIN or more, or his last 10 are SLUMP below his season
     Keep     everyone else
 A franchise player in a slump is Watch, never Swap or Stream.

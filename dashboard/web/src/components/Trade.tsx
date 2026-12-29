@@ -277,7 +277,7 @@ export function Trade({ tv, team, teams, cats, onCats, trade, onTrade, live }: P
         </div>
         {closes && (
           <p className="muted small">
-            {closes.getTime() > Date.now() ? "Trades close" : "Trades are closed for this season. The deadline was"}{" "}
+            {closes.getTime() > Date.now() ? "Trades close" : "Trades are closed until the summer. The deadline was"}{" "}
             {closes.toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZoneName: "short" })}.
           </p>
         )}

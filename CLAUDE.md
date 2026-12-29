@@ -51,15 +51,15 @@ Public repo that doubles as a portfolio: keep secrets, connection strings and pr
 
 ## League rules (2027 season)
 - "BALL DONT LIE HOE": 12 teams, H2H most categories, 17 regular-season weeks, 6-team playoffs,
-  $100 FAAB. The owner's team is `team_id = 4` (the dashboard shows teams by owner).
-- **It's a dynasty league: up to 16 players a team carry over, rookies are drafted in the summer (free agents open up after
-  that) and draft picks are traded often. Weigh value beyond this season in any advice.** Drops and streaming are normal, but
+  traditional waivers (no FAAB budget), one add a day. The owner's team is `team_id = 4` (the dashboard shows teams by owner).
+- **It's a dynasty league: up to 16 players a team carry over, the summer draft is rookies only (anyone not kept is a free
+  agent after it) and draft picks are traded often. Weigh value beyond this season in any advice.** Drops and streaming are normal, but
   never suggest them for a franchise player (a proven one like Jaylen Brown), even in a slump: suggest a trade. Hold players
   with some later value as trade pieces. The rule lives in `analysis/dynasty.py`: anything that suggests drops or pickups reads it.
 - 9 categories: PTS REB AST 3PM STL BLK FG% FT% TO (TO: lower is better).
 - Daily lineup: PG SG SF PF C UT UT; 9 bench (BE), 2 IR. Only a player tagged out can use an IR slot, and one who is
   healthy again blocks every add until he's moved off it. Look for an open spot or IR slot before suggesting a drop.
-- Trades close 2027-02-15 at noon ET, the first day of the playoffs: after that, suggest holding, not trading.
+- Trades close 2027-02-15 at noon ET, the first day of the playoffs, and reopen in the summer: in between, suggest holding.
 - In code: `src/fbb/league.py` holds `TEAM_ID`, `SLOTS`, the display `CATS` and `PLAY_PROB` (chance a
   tagged player plays). Import them from there; don't redefine them in a script.
 - Seasons are named by the year they end: 2026-27 = `2027` (`config.current_season()`).
