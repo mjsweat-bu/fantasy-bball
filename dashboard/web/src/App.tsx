@@ -554,12 +554,12 @@ export default function App() {
           {!healthError && !healthData && (
             <section className="card span-2 loading" aria-live="polite">
               <div className="spinner" aria-hidden />
-              <strong>Scoring the served projections…</strong>
+              <strong>Checking the projections against the real results…</strong>
             </section>
           )}
           {healthData && (
             <>
-              <h2 className="span-2 mh-group">Projections</h2>
+              <h2 className="span-2 mh-group">Player projections</h2>
               <ModelHealth data={healthData} />
               <h2 className="span-2 mh-group">Breakouts and similar players</h2>
             </>

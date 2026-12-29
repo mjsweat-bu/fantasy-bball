@@ -56,7 +56,7 @@ const STEPS: [string, string][] = [
 
 const CHECKS: { name: string; test: string; when: string; flag: string }[] = [
   { name: "Player projections", test: "Is it still closer to the real results than the old formula?", when: "Every fantasy week",
-    flag: "It loses to the old formula two full weeks in a row" },
+    flag: "It loses to the old formula two full weeks in a row, or is clearly behind it overall" },
   { name: "Breakout alerts", test: "Did as many listed players break out as the model expected?", when: "One list a week, four weeks later",
     flag: "Fewer than half the expected breakouts, once 8 lists are graded" },
   { name: "Similar players", test: "Did the lookalikes still resemble the star in their next games?", when: "One check a week, four weeks later",

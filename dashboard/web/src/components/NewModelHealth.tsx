@@ -9,16 +9,16 @@ export function HealthSummary({ health, healthError, breakouts, breakoutError }:
 }) {
   const m = modelStatus(health, healthError, breakouts, breakoutError);
   const rows: [string, string, ModelState][] = [
-    ["Projections", "beats the old formula (v0)", m.projections],
-    ["Breakout alerts", "listed players get a bigger role", m.breakouts],
-    ["Similar players", "lookalikes stay alike", m.similar],
+    ["Player projections", "be closer to the real results than the old formula", m.projections],
+    ["Breakout alerts", "spot free agents about to get a bigger role", m.breakouts],
+    ["Similar players", "find players who keep resembling the star", m.similar],
   ];
   return (
     <section className="card span-2" aria-labelledby="mh-sum-h">
-      <div className="card-head"><h2 id="mh-sum-h">All models</h2></div>
+      <div className="card-head"><h2 id="mh-sum-h">Are the models doing their jobs?</h2></div>
       <div className="table-scroll">
         <table className="table compact">
-          <thead><tr><th scope="col">Model</th><th scope="col">Its job</th><th scope="col">Status</th><th scope="col">Latest</th></tr></thead>
+          <thead><tr><th scope="col">Model</th><th scope="col">Its job</th><th scope="col">Status</th><th scope="col">Latest result</th></tr></thead>
           <tbody>
             {rows.map(([name, job, { status, latest }]) => (
               <tr key={name}>
@@ -46,21 +46,21 @@ export function BreakoutTrack({ data, error }: { data: BreakoutResponse | null; 
       {!data && !error && <p className="muted small">Loading…</p>}
       {data && !t && <p className="muted small">Nothing to grade: {data.track_note ?? data.note}.</p>}
       {t?.flag && (
-        <p role="alert"><span className="pill pill-warning">Check</span> Less than half the breakouts the model expected, over {t.lists.length} lists.</p>
+        <p role="alert"><span className="pill pill-warning">Check</span> Fewer than half the breakouts the model expected, over {t.lists.length} lists.</p>
       )}
       {t && !t.total && <p>No list is old enough yet.{t.next_grade && <> The first is graded on {monthDay(t.next_grade)}.</>}</p>}
       {t?.total && (
         <>
           <p>
             <strong>{t.total.grew} of {t.total.n}</strong> alerts broke out ({pct(t.total.grew / t.total.n)}); the model expected{" "}
-            {t.total.expected.toFixed(1)}. The best last-5 lines: {t.total.last5_grew}. All free agents: {pct(t.total.all_grew / t.total.all_n)}.
+            {t.total.expected.toFixed(1)}. Picking the hottest players instead would have found {t.total.last5_grew}, and picking at random hits {pct(t.total.all_grew / t.total.all_n)} of the time.
           </p>
           <div className="table-scroll">
             <table className="table compact">
               <thead>
                 <tr>
                   <th scope="col">List</th><th scope="col" className="num">Broke out</th><th scope="col" className="num">Expected</th>
-                  <th scope="col" className="num">Useful</th><th scope="col" className="num">Last-5 list</th><th scope="col">Who</th>
+                  <th scope="col" className="num">Useful</th><th scope="col" className="num">Hottest players</th><th scope="col">Who</th>
                 </tr>
               </thead>
               <tbody>
@@ -74,12 +74,12 @@ export function BreakoutTrack({ data, error }: { data: BreakoutResponse | null; 
               </tbody>
             </table>
           </div>
-          <p className="muted small">Useful: worth a roster spot over 8+ games, with or without more minutes. A list has 10 players, so judge the total, not a week.</p>
+          <p className="muted small">Useful: played well enough for a roster spot over 8+ games, even without extra minutes. Hottest players: how many you'd have found by picking the best last five games. A list has only 10 players, so judge the total, not one week.</p>
         </>
       )}
       {t?.open && t.open.length > 0 && (
         <p className="small">
-          Still running (early read, small samples):{" "}
+          Still running (too early to judge):{" "}
           {t.open.map((o, i) => (
             <span key={o.date}>{i > 0 && "; "}{monthDay(o.date)}: {o.played ? `${o.on_pace} of ${o.n} on pace` : "no games yet"}</span>
           ))}.
@@ -87,8 +87,8 @@ export function BreakoutTrack({ data, error }: { data: BreakoutResponse | null; 
       )}
       {data && (
         <p className="muted small">
-          Past seasons: {pct(data.tested.grew)} of alerts broke out, {pct(data.tested.last5)} of the best last-5 lines. On pace = the minutes and
-          value bars are met so far. The flag needs {t?.flag_lists ?? 8} graded lists.
+          In past seasons {pct(data.tested.grew)} of alerts broke out, against {pct(data.tested.last5)} when picking the hottest players. On pace: playing enough,
+          and well enough, so far. The warning light needs {t?.flag_lists ?? 8} graded lists.
         </p>
       )}
     </section>
@@ -106,7 +106,7 @@ export function SimilarTrack({ data }: { data: SimilarHealth | undefined }) {
       {!data && <p className="muted small">Not in this update.</p>}
       {data?.note && <p className="muted small">Nothing to show: {data.note}.</p>}
       {data?.flag && (
-        <p role="alert"><span className="pill pill-warning">Check</span> Lookalikes matched under {data.flag_below}, or no better than players at the same position, in each of the last two checks.</p>
+        <p role="alert"><span className="pill pill-warning">Check</span> In each of the last two checks, lookalikes scored under {data.flag_below} or no better than other players at the position.</p>
       )}
       {data && !data.note && !data.windows.length && <p>No check is finished yet.</p>}
       {data && data.windows.length > 0 && (
@@ -114,7 +114,7 @@ export function SimilarTrack({ data }: { data: SimilarHealth | undefined }) {
           <table className="table compact">
             <thead>
               <tr>
-                <th scope="col">Picked on</th><th scope="col" className="num">Lookalikes</th><th scope="col" className="num">Same position</th>
+                <th scope="col">Picked on</th><th scope="col" className="num">Lookalikes</th><th scope="col" className="num">Others at the position</th>
                 <th scope="col" className="num">Stars checked</th><th scope="col">Picked from</th>
               </tr>
             </thead>
@@ -132,10 +132,10 @@ export function SimilarTrack({ data }: { data: SimilarHealth | undefined }) {
       )}
       {data && !data.note && (
         <p className="muted small">
-          How closely the real category shape of each top-50 star's cheaper lookalikes matched his (1 = identical), against cheaper players at
-          his position. Past seasons averaged {data.tested.alike.toFixed(2)} and {data.tested.position.toFixed(2)}; the lowest week was {data.tested.low.toFixed(2)}.
-          Two weeks running under {data.flag_below}, or no better than position, raise the flag.{data.next && <> Next check: {monthDay(data.next)}.</>} Lookalikes are picked
-          from box scores until the week before has 5+ days of served projections, then from those.
+          For each top-50 star, we check whether his cheaper lookalikes had the same strengths and weaknesses in the games that followed. A score of 1 is a perfect
+          match, 0 is no resemblance. Past seasons averaged {data.tested.alike.toFixed(2)} for lookalikes and {data.tested.position.toFixed(2)} for other players at the position; the lowest
+          week for lookalikes was {data.tested.low.toFixed(2)}. The warning light comes on after two checks in a row under {data.flag_below}, or no better than the position.
+          {data.next && <> Next check: {monthDay(data.next)}.</>}
         </p>
       )}
     </section>
