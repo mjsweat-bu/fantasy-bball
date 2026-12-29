@@ -220,3 +220,16 @@ def test_refresh_never_fails_on_breakouts(monkeypatch, capsys):
     monkeypatch.setattr(bo, "score", lambda: 1 / 0)
     refresh.serve_breakouts()
     assert "breakout alerts not scored: ZeroDivisionError" in capsys.readouterr().out
+
+
+def test_lasting_counts_each_listed_player_once_by_age():
+    X = dict(l5_z=0.0, td_z=0.0, l5_minutes=20.0, td_minutes=20.0, n_td=10)
+    t = pd.DataFrame([dict(nba_player_id=p, season=2022, D=d, **X) for p in (1, 2, 3) for d in ("a", "b")])
+    ages = {1: 22, 2: 24, 3: 33}
+    vary = lambda k: {c: v * (1 + (k * (n + 2) % 7) / 50) for n, (c, v) in enumerate({bo.LINE[x]: LINE[x] for x in LINE}.items())}   # noqa: E731
+    # two years on, 1 and 3 still play; 200 others are better than 3
+    seasons = pd.DataFrame([dict(PLAYER_ID=p, season=2022, AGE=a, GP=50, **vary(p)) for p, a in ages.items()]
+                           + [dict(PLAYER_ID=p, season=2024, AGE=30, GP=50, **{c: v * times for c, v in vary(p).items()})
+                              for p, times in [(1, 3.0), (3, 0.1)] + [(100 + k, 1.0) for k in range(200)]])
+    out = bo.lasting(t, seasons)
+    assert out.loc["25 or younger"].tolist() == [2, 0.5] and out.loc["29 or older"].tolist() == [1, 0.0]

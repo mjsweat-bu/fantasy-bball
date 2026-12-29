@@ -26,7 +26,7 @@ interface Props {
 }
 
 /** Players the page says not to drop for a free agent: his replacements are shown for comparison, not as advice. */
-const protectedFromDrop = (p: RosterPlayer) => p.why === "long_term" || p.why === "slump_long_term" || p.why === "dynasty";
+const protectedFromDrop = (p: RosterPlayer) => p.staple || p.why === "dynasty";
 
 /** The four categories a move changes most, as changes in the chance to win them. */
 function Effects({ cats }: { cats: Record<Cat, number> }) {
@@ -70,6 +70,8 @@ export function Roster({ data, names, onTrade }: Props) {
   };
 
   const move = data.moves.find.bind(data.moves);
+  const stapleBecause = (p: RosterPlayer) => (p.long_term_rank != null && p.long_term_rank <= S.staple_rank
+    ? `#${p.long_term_rank} in value over five seasons` : `on a roster in ${Math.round(p.owned ?? 0)}% of ESPN leagues`);
   const reason = (p: RosterPlayer) => {
     const m = move((x) => x.drop === p.id);
     const trend = p.trend == null ? "" : `his last 10 are ${Math.abs(p.trend).toFixed(1)} ${p.trend < 0 ? "below" : "above"} his season`;
@@ -79,11 +81,11 @@ export function Roster({ data, names, onTrade }: Props) {
       case "replaceable": return <>Even after the moves above, a free agent would do a little better in his spot. Not enough to act on yet.</>;
       case "slump": return <>A slump: {trend}. The projections already allow for that, and no free agent clearly improves on him.</>;
       case "dynasty": return (
-        <>{name(p.best?.id ?? null)} would add about {signed(p.best?.gain, 2)} categories a matchup right now, but that doesn't pay for the future value you'd
+        <>{name(p.best?.id ?? null)} would add about {signed(p.best?.gain, 2)} categories a matchup right now, but that doesn't make up for the long-term value you'd
           give up{p.prospect && ": he's a prospect, and his numbers so far don't show what he could become"}. Hold him, or trade him if you want the spot.</>
       );
-      case "slump_long_term": return <>A slump: {trend}. He's a dynasty asset (#{p.long_term_rank} over five seasons), so hold, or trade him for value. Don't drop him.</>;
-      case "long_term": return <>A dynasty asset: #{p.long_term_rank} in value over five seasons. Never a drop, whatever this month looks like. If you want the spot, trade him.</>;
+      case "slump_staple": return <>A slump: {trend}. He's still a staple ({stapleBecause(p)}), so ride it out, or trade him for value.</>;
+      case "staple": return <>A staple: {stapleBecause(p)}. Not someone to drop or stream over a slow month. If you want the spot, trade him.</>;
       case "ir": return <>On IR, so he doesn't use a roster spot.</>;
       case "no_matchup": return <>No matchup to compare him on right now.</>;
       default: return <>With the moves above made, no free agent clearly improves on him.</>;
@@ -109,7 +111,7 @@ export function Roster({ data, names, onTrade }: Props) {
       <div className="ros-cols">
         <div>
           <h4>Best free agents for his spot <span className="muted">(as your roster is now)</span></h4>
-          {protectedFromDrop(p) && p.options.length > 0 && <p className="muted small">For comparison only: he's worth more than a drop.</p>}
+          {protectedFromDrop(p) && p.options.length > 0 && <p className="muted small">For comparison only: he's worth more in a trade than as a drop.</p>}
           {!p.options.length && <p className="muted small">Not checked: he doesn't use a roster spot.</p>}
           {p.options.map((x) => (
             <div key={x.id} className="ros-alt">
@@ -156,8 +158,9 @@ export function Roster({ data, names, onTrade }: Props) {
           {last && <span className="muted">judged on your next {data.matchups.length === 1 ? "matchup" : `${data.matchups.length} matchups`}, through {dayLabel(last.last_day)}</span>}
         </div>
         <p className="ros-dynasty">
-          <strong>This is a dynasty league: a drop is for good.</strong> The top {S.long_term_rank} players by five-year value are never drops here, and
-          for anyone else a pickup has to be worth the future value you give up. Trade good players, don't cut them.
+          <strong>Judged for a dynasty league.</strong> Staples are never suggested as drops or streaming spots: the top {S.staple_rank} by five-year
+          value, and anyone at least {S.staple_owned}% of ESPN leagues roster. Everyone else can go, but the more a player should be worth after this
+          season, the more a pickup has to win you now.
         </p>
         {!data.matchups.length && <p>No matchup to plan for right now (a bye, or the season is over for this team).</p>}
         {data.matchups.length > 0 && !data.moves.length && !data.stream && <p>None. No free agent improves your roster enough to be worth what you'd give up.</p>}
@@ -214,7 +217,7 @@ export function Roster({ data, names, onTrade }: Props) {
             <thead>
               <tr>
                 <th scope="col">Player</th><th scope="col">Tag</th>
-                <th scope="col" className="num" title={`Rank by value over five seasons, this one included, among rostered players and the best free agents. The top ${S.long_term_rank} are never drops`}>Dynasty</th>
+                <th scope="col" className="num" title={`Rank by value over five seasons, this one included, among all rostered players and free agents who have played. The top ${S.staple_rank} are staples`}>Dynasty</th>
                 {WINDOWS.map(([k, label, t]) => <th key={k} scope="col" className="num" title={t}>{label}</th>)}
                 <th scope="col" className="num" title="Days he'd be in your best lineup, of his games in these matchups">Starts</th>
                 <th scope="col" title="His replacement in the moves above, or the best free agent left once they are made">Best replacement</th>
@@ -238,8 +241,8 @@ export function Roster({ data, names, onTrade }: Props) {
                       </th>
                       <td><span className={`pill ${TAG_PILL[p.tag]}`}>{p.tag}</span></td>
                       <td className="num nowrap" title={`Future value ${p.future.toFixed(1)}: value above a free agent over the four seasons after this one${p.prospect ? ", with a minimum for prospects" : ""}`}>
-                        {p.long_term_rank == null ? <span className="muted">–</span> : p.long_term_rank <= S.long_term_rank ? <strong>#{p.long_term_rank}</strong> : `#${p.long_term_rank}`}
-                        {p.prospect && <span className="muted small ros-sub">prospect</span>}
+                        {p.long_term_rank == null ? <span className="muted">–</span> : p.long_term_rank <= S.staple_rank ? <strong>#{p.long_term_rank}</strong> : `#${p.long_term_rank}`}
+                        {(p.staple || p.prospect) && <span className="muted small ros-sub">{p.staple ? "staple" : "prospect"}</span>}
                       </td>
                       {WINDOWS.map(([k]) => cell(p, k))}
                       <td className="num nowrap">{p.tag === "Injured" ? "–" : `${p.starts} of ${p.games}`}</td>
@@ -259,14 +262,14 @@ export function Roster({ data, names, onTrade }: Props) {
         </p>
         <p className="muted small">
           <strong>Dynasty</strong>: rank by value above a free agent over five seasons, aged forward. A move must gain {S.swap.toFixed(2)} categories a matchup, plus{" "}
-          {S.dynasty_price.toFixed(2)} for each point of value after this season it gives up. The average aging curve misses upside, so players{" "}
+          {S.dynasty_price.toFixed(2)} for each point of value after this season it gives up. That allows for the chance that nobody claims him and you can
+          pick him up again: in this league, about 4 in 10 dropped players aren't claimed by another team within four weeks. The average aging curve misses upside, so players{" "}
           {S.prospect_age} or younger, or with too few games to judge, count as prospects with a minimum value.
         </p>
         <p className="muted small">
           <strong>Swap</strong>: part of the moves above. <strong>Stream</strong>: use his spot for a new free agent most days.{" "}
-          <strong>Hold</strong>: a free agent helps now, but he's worth more than that later, so trade him rather than drop him.{" "}
-          <strong>Watch</strong>: slumping, or a free agent is slightly better. <strong>Keep</strong>: no better option, or he's a top {S.long_term_rank}{" "}
-          dynasty asset. Everything is as of the last data refresh{data.as_of ? ` (${monthDay(data.as_of.slice(0, 10))})` : ""}, so check ESPN for late injuries and
+          <strong>Hold</strong>: a free agent helps now, but he's worth more than that later, so keep him or trade him.{" "}
+          <strong>Watch</strong>: slumping, or a free agent is slightly better. <strong>Keep</strong>: no better option, or he's a staple. Everything is as of the last data refresh{data.as_of ? ` (${monthDay(data.as_of.slice(0, 10))})` : ""}, so check ESPN for late injuries and
           whether a free agent is still there. The league allows one add a day, so moves are dated. Players on waivers aren't suggested.
         </p>
       </section>

@@ -240,6 +240,29 @@ def test_add_day_is_today_when_the_free_agent_plays_now():
     assert all(x.drop.name != "Weak" for x in kept)
 
 
+def test_staples_and_future_value_are_not_dropped_for_one_week():
+    week, mine, fas, opp_lineups, base, scale = timing_case(fa_days=[1, 2, 3])
+    moves = lambda **k: dl.waiver_moves(week, mine, fas, opp_lineups, base, scale, keep={"Star"}, **k)[1]   # noqa: E731
+    weak, fa = mine[1], fas[0]
+    pick = next(x for x in moves() if x.drop is weak)
+    assert pick.future == 0
+    # a staple by long-term value, or on a roster in nearly every ESPN league (live, so it works without the database)
+    assert all(x.drop is not weak for x in moves(dynasty=dl.Values(rank={weak.id: 1})))
+    weak.owned = 99.0
+    assert all(x.drop is not weak for x in moves())
+    weak.owned = 5.0
+    # anyone else can go if the week is worth the later value given up
+    small = 0.5 * pick.d_cats / dl.price({weak.id: 1.0}, weak.id)
+    kept = next(x for x in moves(dynasty=dl.Values(future={weak.id: small})) if x.drop is weak)
+    assert kept.future == pytest.approx(-small) and kept.d_cats == pytest.approx(pick.d_cats)
+    assert all(x.drop is not weak for x in moves(dynasty=dl.Values(future={weak.id: 4 * small})))
+    assert any(x.drop is weak for x in moves(dynasty=dl.Values(future={weak.id: 4 * small, fa.id: 4 * small})))
+    # of two drops that help about as much this week, the one worth nothing later goes
+    twin = dl.Player(**{**vars(weak), "id": 77, "name": "Twin", "season_value": weak.season_value + 0.1})
+    mine.append(twin)
+    assert moves()[0].drop is weak and moves(dynasty=dl.Values(future={weak.id: 0.05}))[0].drop is twin
+
+
 def test_week_flag_plans_even_without_games_today():
     md, reason = dl.build(FakeLive(games_today=False), team_id=4, week_no=2)
     assert md is not None, reason

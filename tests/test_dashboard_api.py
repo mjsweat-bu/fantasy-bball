@@ -139,14 +139,34 @@ def test_trade_values_carry_similar_players_or_the_reason(monkeypatch):
     import similar_players
     import trade_values
     monkeypatch.setattr(app, "check_team", lambda team, teams=None: team)
+    monkeypatch.setattr(app, "dynasty_values", lambda: "V")
     monkeypatch.setattr(app, "trade_model", lambda: None)
-    monkeypatch.setattr(trade_values, "build", lambda season, m: {"players": []})
+    monkeypatch.setattr(trade_values, "build", lambda season, m, dyn: {"players": []})
     monkeypatch.setattr(similar_players, "build", lambda proj, note=None: {"proj": proj, "note": note})
     for proj, fallback in (("P", None), (None, "stale")):
         monkeypatch.setattr(app, "projections", lambda kind: (proj, {"fallback": fallback}))
         app._cache.clear()
         assert app.get_trade_values(team=4) == {"players": [], "similar": {"proj": proj, "note": fallback}}
     app._cache.clear()
+
+
+def test_pages_that_suggest_drops_fail_without_long_term_values_and_the_others_go_on(monkeypatch):
+    import dynasty
+    import roster_report
+    monkeypatch.setattr(app, "check_team", lambda team, teams=None: team)
+    monkeypatch.setattr(app, "projections", lambda kind: ("P", {"version": "3", "fallback": None}))
+    monkeypatch.setattr(roster_report, "load", lambda *a: pytest.fail("no advice without knowing the staples"))
+    broken = lambda *a: (_ for _ in ()).throw(ConnectionError("database asleep"))   # noqa: E731
+    for model, load in ((broken, None), (lambda: "M", broken)):                     # either step can fail
+        monkeypatch.setattr(app, "trade_model", model)
+        monkeypatch.setattr(dynasty, "load", load)
+        app._cache.clear(); app._memo.clear()
+        for page in (app.get_roster, app.get_trade_values):
+            with pytest.raises(ConnectionError):
+                page(team=4)
+        values, why = app.try_dynasty_values()
+        assert values.rank == {} and "ConnectionError" in why
+    app._cache.clear(); app._memo.clear()
 
 
 def test_trade_names_and_sim_request_validation():
@@ -365,8 +385,10 @@ def test_lineup_and_waivers_pass_projections_and_report_source(monkeypatch):
         return {"date": date, "blend_players": []}
     monkeypatch.setattr(app.lineup, "analyze", fake_analyze)
 
-    def fake_build(live, team, week_no, avail, keep, proj, proj_note, names):
-        seen["waivers"] = (proj, proj_note)
+    monkeypatch.setattr(app, "try_dynasty_values", lambda: ("V", "why"))
+
+    def fake_build(live, team, week_no, avail, keep, proj, proj_note, names, dynasty, dynasty_note):
+        seen["waivers"], seen["dynasty"] = (proj, proj_note), (dynasty, dynasty_note)
         seen["names"] = names                                           # owner labels, not ESPN team names
         return "md", {"win": 0.5, "pickups": []}
     monkeypatch.setattr(daily_lineup, "build", fake_build)
@@ -378,7 +400,7 @@ def test_lineup_and_waivers_pass_projections_and_report_source(monkeypatch):
     assert seen["lineup"] == (None, src["note"])
     w = app.get_waivers(week=None, avail=None, keep=None, team=4)
     assert w["proj_source"]["used"] == "blend" and seen["waivers"] == (None, src["note"])
-    assert seen["names"] == {4: "Ann L.", 7: "Bo K."}
+    assert seen["names"] == {4: "Ann L.", 7: "Bo K."} and seen["dynasty"] == ("V", "why")
     assert app.get_lineup(date="2026-12-18", sims=500, avail=None, team=4, proj="blend")["proj_source"]["requested"] == "blend"
     with pytest.raises(app.HTTPException):
         app.get_lineup(date="2026-12-18", sims=500, avail=None, team=4, proj="espn")
@@ -402,20 +424,24 @@ def test_model_health_endpoint_checks_team_and_caches(monkeypatch):
     app._cache.clear()
 
 
-def test_breakouts_endpoint_adds_the_fit_of_the_listed_players(monkeypatch):
+def test_breakouts_endpoint_adds_fit_and_long_term_value(monkeypatch):
+    import dynasty
     import similar_players
     from fbb.ml import breakout
     monkeypatch.setattr(app, "league_teams", lambda: [{"team_id": 4}])
     monkeypatch.setattr(app, "projections", lambda kind: ("P", {}))
     monkeypatch.setattr(similar_players, "fit_vectors", lambda proj, ids: {"proj": proj, "ids": ids})
+    monkeypatch.setattr(app, "try_dynasty_values", lambda: ("V", None))
+    monkeypatch.setattr(dynasty, "outlook", lambda v, ids: [v, ids])
     for players, fit in (([{"espn_player_id": 7}], {"proj": "P", "ids": [7]}), ([], None)):
         monkeypatch.setattr(breakout, "payload", lambda season: {"players": players})
         app._cache.clear()
-        assert app.get_breakouts(team=4) == {"players": players, "fit": fit}
+        assert app.get_breakouts(team=4) == {"players": players, "fit": fit, "long_term": ["V", [p["espn_player_id"] for p in players]]}
     monkeypatch.setattr(breakout, "payload", lambda season: {"players": [{"espn_player_id": 7}]})
     monkeypatch.setattr(similar_players, "fit_vectors", lambda proj, ids: 1 / 0)          # the list still shows
+    monkeypatch.setattr(app, "try_dynasty_values", lambda: (dynasty.Values(), "unavailable"))
     app._cache.clear()
-    assert app.get_breakouts(team=4) == {"players": [{"espn_player_id": 7}], "fit": None}
+    assert app.get_breakouts(team=4) == {"players": [{"espn_player_id": 7}], "fit": None, "long_term": None}
     app._cache.clear()
 
 
@@ -423,15 +449,16 @@ def test_roster_endpoint_shares_the_league_part_and_says_why_there_is_no_report(
     import roster_report
     monkeypatch.setattr(app, "league_teams", lambda: [{"team_id": 4}, {"team_id": 7}])
     monkeypatch.setattr(app, "trade_model", lambda: "M")
+    monkeypatch.setattr(app, "dynasty_values", lambda: "V")
     monkeypatch.setattr(app, "projections", lambda kind: ("P", {"version": "3", "fallback": None}))
     loads = []
-    monkeypatch.setattr(roster_report, "load", lambda season, today, proj, m: loads.append((proj, m)) or ("S", "W", 18, date(2026, 12, 23)))
+    monkeypatch.setattr(roster_report, "load", lambda season, today, proj, m, dyn: loads.append((proj, m, dyn)) or ("S", "W", 18, date(2026, 12, 23)))
     monkeypatch.setattr(roster_report, "report", lambda S, m, weeks, team, spots, now: {"team": team, "players": [S, weeks, spots]})
     app._cache.clear(); app._memo.clear()
     for t in (4, 7, 4):
         out = app.get_roster(team=t)
         assert out["team"] == t and out["players"] == ["S", "W", 18] and out["model"] == "3" and out["as_of"] == "2026-12-23"
-    assert loads == [("P", "M")]
+    assert loads == [("P", "M", "V")]
     monkeypatch.setattr(app, "projections", lambda kind: (None, {"version": None, "fallback": "table is stale"}))
     out = app.get_roster(team=4)
     assert out["note"] == "table is stale" and out["players"] == [] and out["moves"] == []

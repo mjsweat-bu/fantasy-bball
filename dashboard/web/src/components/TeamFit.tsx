@@ -16,7 +16,7 @@ type Verdict = { key: "fits" | "watch" | "drop" | "hurt" | "few"; icon: string; 
 function verdict(recent: number | null, trend: number | null, repl: number, games: number, status: string | null): Verdict {
   if (isHurt(status)) return { key: "hurt", icon: "✚", text: "Injured", why: "Fit is from games before the injury; IR him if a slot is free." };
   if (recent == null || games < 3) return { key: "few", icon: "·", text: "Too few games", why: "Fewer than 3 games this season." };
-  if (recent < repl) return { key: "drop", icon: "▼", text: "Below replacement", why: "Recent fit is below the players ranked 157-180: a free agent likely fits better." };
+  if (recent < repl) return { key: "drop", icon: "▼", text: "Below replacement", why: "Recent fit is below the players ranked 157-180: a free agent may fit better right now. Fit ignores long-term value." };
   if (recent < repl + WATCH_MARGIN) return { key: "watch", icon: "◆", text: "Watch", why: `Within ${WATCH_MARGIN} of replacement level.` };
   if (trend != null && trend <= FALLING) return { key: "watch", icon: "◆", text: "Watch", why: `Recent fit is ${Math.abs(trend).toFixed(1)} below his season fit.` };
   return { key: "fits", icon: "▲", text: "Fits", why: "Comfortably above replacement level." };
@@ -107,7 +107,7 @@ export function TeamFit({ rows, z, cats, onCats, repl, isMyTeam, onFocus }: Prop
         ranked 157-180, roughly the best free agents).{" "}
         {drops.length > 0 ? (
           <>Over the last {n} games, <strong className="warn-text">{drops.map((p) => p.name).join(", ")}</strong> {drops.length === 1 ? "has" : "have"} fit
-            below that: drop candidates.</>
+            below that. Fit looks only at these games, so see Roster before you drop anyone: a staple in a slump is still a staple.</>
         ) : (
           <>Nobody healthy is below it over the last {n} games.</>
         )}

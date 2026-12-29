@@ -192,10 +192,25 @@ games-played rate (for example, for an injury). `--alt` adds another scenario, w
 `"A, B > C / D"`: give A and B, get C, drop D (the drop is optional). Roster spots are counted on
 the real rosters, so a player the simulation can't use still fills one. A side pushed over the
 18-player limit drops players: you drop your `--drop` players first, then whichever drop keeps the
-most simulated category wins; the partner drops its lowest-value players. A side left with fewer
+most simulated category wins; the partner drops its lowest-value players. Neither side drops a
+staple, and value in later seasons counts (see *Who can be dropped*). A side left with fewer
 players than before picks up the best free agents. The dashboard's Trade page counts spots the same
 way but drops your lowest-value player instead of searching.
 Run `--help` for the rest.
+
+**Who can be dropped** (`analysis/dynasty.py`, shared by the Roster tab, the waiver search and
+trades). Rosters carry over from season to season, so a small gain now shouldn't cost a player who
+matters for years:
+
+- **Staples** are never suggested as drops or streaming spots: the top 120 by 5-year value above
+  replacement, and anyone rostered in at least 70% of ESPN leagues. The second rule is for proven
+  players in a slump, whom somebody would trade for.
+- **Everyone else** can go, but a pickup has to win 0.15 more categories a matchup for each point of
+  value after this season it gives up. That allows for drops not being final: 58% of 3,812 drops in
+  this league since 2019-20 were claimed by another team within four weeks
+  (`sql/analysis/dropped_players.sql`).
+- **Prospects** (22 or younger, or too few games to judge) have a minimum value while rostered,
+  because an average aging curve misses their upside.
 
 How it values players:
 
@@ -246,8 +261,9 @@ python analysis/daily_lineup.py --team 4 --avail "Darius Garland=0.5" --keep "Ty
    lineup maximizes the projected lines weighted by how much each category moves P(win week), so it
    can sit a high-turnover or low-FG% player when those categories are close.
 4. **Waiver wire:** the most promising free agents are swapped in for each of your weakest
-   droppable players (by season-long value, so injured stars are never suggested as drops), every
-   remaining day is re-planned, and swaps are ranked by the change in P(win week).
+   droppable players, every remaining day is re-planned, and swaps are ranked by the change in
+   P(win week). It's a dynasty league, so staples are never offered as drops, and dropping anyone
+   with value in later seasons has to win enough this week (see *Who can be dropped* above).
 5. **When to add:** each swap is tried on every day it could happen. Before it the dropped player
    still plays, after it the free agent does. The report gives the best day and the latest day
    that's just as good. Once today's first game has tipped, adds count from tomorrow.
@@ -476,9 +492,14 @@ Over every free agent in those three seasons, not only the top 10 (log loss and 
 The model's lead over last-5 value is 2.7 points (95% interval 0.6 to 5.2) but not in every season, and 30% of its picks were worth a roster
 spot with or without more minutes. The ranking was picked from about seven, so the dashboard grades the live lists too
 (Model health). `fbb.refresh` scores the day's list into `ml.breakout_alerts` (a failure only warns); `--dry-run` prints
-it (nothing is scored in the season's first 21 or last 28 days), `--grade` prints the track record, `--fit` refits and logs the metrics,
+it (nothing is scored in the season's first 21 or last 28 days), `--lasting` checks who still mattered later, `--grade` prints the track record, `--fit` refits and logs the metrics,
 model, training rows and test predictions to MLflow (`fbb-breakout`). Display only: no lineup or
 waiver tool reads it.
+
+Age isn't an input, because young players on past lists didn't break out more often. They did matter for longer: two
+seasons later, 29% of the listed players aged 25 or younger were among the 156 best, against 17% at 26 to 28 and 6% at 29
+or older (2021-22 to 2023-24; 119, 58 and 69 players). So the Breakouts tab shows each player's 5-year value rank next to
+his chance, and lists the free agents with the most long-term value separately.
 
 #### Serving the champion: `python -m fbb.ml.score`
 

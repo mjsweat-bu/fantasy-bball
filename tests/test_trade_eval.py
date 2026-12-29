@@ -142,6 +142,20 @@ def test_best_drop_tries_my_five_lowest_and_keeps_the_most_category_wins():
     assert pick(mine, part, {"M00"}) == "M01"            # M01-M05 tie: the lowest value goes
 
 
+def test_a_trades_drop_counts_later_value_and_spares_staples():
+    later = {"M00": float("inf"), "M01": 50.0, "T00": float("inf")}
+    _, _, dropped, _ = trade(["M05"], ["T10", "T11", "T12"], later=later)
+    assert dropped[4] == ["M02", "M03"]                                         # was M00, M01
+    _, _, dropped, _ = trade(["M03", "M04"], ["T05"], later=later)
+    assert dropped[7] == ["T01"]                                                # the partner's staples too
+    L = RosterLeague()
+    L.sim_team = lambda team, players, n: (np.array([frozenset(players)] * n, dtype=object), {})
+    L.season_results, tried = (lambda T, n: T), []
+    L.my_summary = lambda res: tried.append(res[4][0]) or {"exp_cats_won": 0.0}
+    T0 = {t: np.array([frozenset()] * 10, dtype=object) for t in (4, 7)}
+    assert te.best_drop(L, T0, 7, 3, later)(L.base()[4], {}, set()) == "M02" and all("M00" in x for x in tried)
+
+
 def test_parse_alt_reads_several_drops():
     assert te.parse_alt("Jaylen Brown > Trae Young, James Harden / Klay Thompson, Al Horford") == (
         ["Jaylen Brown"], ["Trae Young", "James Harden"], ["Klay Thompson", "Al Horford"])

@@ -110,6 +110,7 @@ export interface Pickup {
   add_team: string;
   drop: string;
   drop_games_lost: number;
+  future?: number;                     // value after this season gained (+) or given up (-)
   when: string;
   by: string | null;
   win: number;
@@ -197,6 +198,8 @@ export interface TradePlayer {
   espn_rating: number | null;         // ESPN player rater, season so far
   adp: number | null;                 // ESPN average draft position (undrafted: about 140)
   pct_owned: number | null;           // percent of ESPN leagues that roster him
+  staple?: boolean;                   // never offered as a drop (analysis/dynasty.py)
+  future?: number;                    // value above replacement after this season, prospects' minimum included
   gp: number;                         // games this season
   age: number | null;
   games_share: number | null;         // Model.durability: expected share of games
@@ -450,6 +453,17 @@ export interface BreakoutPlayer {
   teammates_out: string | null;
 }
 
+/** rank: by 5-year value above replacement among all players (null = none); future: that value without this season. */
+export interface LongTerm { age: number | null; rank: number | null; future: number }
+export interface StashPlayer extends LongTerm {
+  espn_player_id: number;
+  nba_player_id: number | null;
+  player_name: string;
+  nba_team: string | null;
+  positions: string | null;
+  injury_status: string | null;
+}
+
 /** One finished list a week: how many of its top players broke out. */
 export interface BreakoutList { date: string; n: number; grew: number; useful: number; expected: number; last5_grew: number; all_n: number; all_grew: number; names: string[] }
 
@@ -457,7 +471,7 @@ export interface BreakoutResponse {
   as_of: string | null;
   horizon: number;
   top: number;
-  tested: { grew: number; useful: number; last5: number; random: number };
+  tested: { grew: number; useful: number; last5: number; random: number; lasting?: { ages: string; share: number }[] };   // lasting: still useful two seasons later
   players: BreakoutPlayer[];
   track_note: string | null;           // why the past lists couldn't be graded
   track: {
@@ -468,6 +482,8 @@ export interface BreakoutResponse {
     flag_lists?: number;
     next_grade: string | null;
   } | null;
+  /** Dynasty side (analysis/dynasty.py): the listed players' value beyond this season, and the best free agents by it. */
+  long_term?: { players: Record<string, LongTerm>; stash: StashPlayer[]; staple_rank: number } | null;
   /** Projected z by category: every projected player (replacement level) and each listed one. */
   fit?: { pool_size: number; pool: number[][]; players: Record<string, number[]> } | null;
   note: string | null;
@@ -493,7 +509,7 @@ export interface RosterPlayer {
   id: number;                          // ESPN player id, key into `people`
   slot: string;
   tag: RosterTag;
-  why: "ir" | "long_term" | "slump_long_term" | "swap" | "stream" | "dynasty" | "replaceable" | "slump" | "best_option" | "no_matchup";
+  why: "ir" | "staple" | "slump_staple" | "swap" | "stream" | "dynasty" | "replaceable" | "slump" | "best_option" | "no_matchup";
   windows: Record<"last10" | "season" | "last_season" | "career" | "proj", RosterWindow | null>;
   trend: number | null;                // last 10 minus season (15+ games)
   l10_from: string | null;             // date of the oldest of the last 10
@@ -501,6 +517,8 @@ export interface RosterPlayer {
   l10_minutes: number | null;
   long_term_rank: number | null;       // by 5-year value above replacement; null = none
   future: number;                      // value above replacement after this season (a rostered prospect has a minimum)
+  owned: number | null;                // % of ESPN leagues that roster him
+  staple: boolean;                     // never suggested as a drop: top by 5-year value, or on a roster nearly everywhere
   prospect: boolean;                   // 22 or younger, or too few games to judge
   games: number;                       // in these matchups
   starts: number;                      // of them in the best lineup
@@ -527,7 +545,7 @@ export interface RosterResponse {
   model: string | null;
   note: string | null;                 // why there is no report (projections missing or stale)
   as_of: string | null;
-  settings: { swap: number; watch: number; stream: number; slump: number; stream_pick: number; long_term_rank: number; dynasty_price: number; prospect_age: number };
+  settings: { swap: number; watch: number; stream: number; slump: number; stream_pick: number; staple_rank: number; staple_owned: number; dynasty_price: number; prospect_age: number };
   tested: { note: string } | null;     // what the replay of past seasons found
   matchups: { period: number; opp_team: number; first_day: string; last_day: string }[];
   odds: { cats: number; cats_after: number; now: Record<Cat, number>; after: Record<Cat, number> } | null;

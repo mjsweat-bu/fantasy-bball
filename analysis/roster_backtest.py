@@ -8,10 +8,10 @@ frozen for those 3 weeks apart from the moves, which are all decided on day one 
 
 Known on the day: rosters and IR slots that day, box scores before it, the published schedule, and fbb-projection v3's
 projections rebuilt from them (fbb.ml.backtest.asof_build). v3 was fit on 2022-2024, so 2025 and 2026 are out of its
-sample. Free agents: on no roster that day and played in the last 7 days (there are no old injury tags). Long-term
-players are never dropped and other drops pay for the future value they give up (roster_report.long_term and price, from
-season lines up to that day), as on the page. That costs category wins this season, which this replay counts, and saves
-later ones, which it doesn't.
+sample. Free agents: on no roster that day and played in the last 7 days (there are no old injury tags). Staples
+are never dropped and other drops pay for the future value they give up (dynasty.py, from season lines up to that day), as
+on the page. That costs category wins this season, which this replay counts, and saves later ones, which it doesn't. One
+difference: the page reads who is widely rostered today, the replay the season before's final percentages.
 
 Scored on what happened: each day the best legal lineup among the players who really played, the same rule with and
 without the move, against the opponent's real starters' totals. gain = category wins per week with the move minus
@@ -35,8 +35,10 @@ import time
 import numpy as np
 import pandas as pd
 
+import dynasty
 import roster_report as rr
 import trade_eval as te
+from fbb.db import read_sql
 from fbb.ml import backtest as B
 from fbb.ml import features as F
 from lineup import best_starters
@@ -46,6 +48,7 @@ AHEAD = 3                # matchups a decision looks ahead
 FIRST_WEEK = 3           # no useful last-10 before that
 RECENT = 7               # a free agent must have played in the last week
 FLOOR = 10               # minutes per game before a last-10 / season average counts
+LONG_TERM_FA = 60        # free agents ranked with the rostered players (for speed: the rest are never near the top 120)
 RULES = ("report", "proj", "last10", "season")
 SEED = 20261223
 
@@ -99,6 +102,9 @@ def run(season):
     cur = cur.assign(espn=cur.nba_player_id.map(espn)).dropna(subset=["espn"])
     actual = {(int(i), int(d)): x for i, d, x in zip(cur.espn, L.sp(cur.game_date),
                                                      cur[[B.COLS[c] for c in te.LINE]].to_numpy(float))}
+    # today's ownership isn't stored for past seasons, so the season before's final numbers mark the staples: known on the day
+    known = {int(i): float(x) for i, x in read_sql("SELECT player_id, pct_owned FROM core.player_seasons "
+             f"WHERE season = {int(season) - 1} AND pct_owned IS NOT NULL").itertuples(index=False)}
     ms = B.finished(L, L.matchups)
     per = L.days.groupby("matchup_period").scoring_period.agg(["min", "max"])
     done = sorted(set(ms.matchup_period))
@@ -123,10 +129,11 @@ def run(season):
         A = te.merge_current_season(ages[ages.season <= season], season_lines(pg, season, D), season)
         m = te.Model(A, season, te.CATS)
         m.line = fast(m)
-        ranks, fut, young = rr.long_term(m, [L.nba_id[i] for i in owned if i in L.nba_id] + [
-            L.nba_id[i] for i in sorted((i for i in free if i in val), key=lambda i: -val[i])[:rr.LONG_TERM_FA]])
-        long_term = {espn[n] for n, r in ranks.items() if r <= rr.LONG_TERM_RANK}
-        future = rr.future_values(owned, free, L.nba_id, fut, young)
+        ranks, fut, young, _ = dynasty.long_term(m, [L.nba_id[i] for i in owned if i in L.nba_id] + [
+            L.nba_id[i] for i in sorted((i for i in free if i in val), key=lambda i: -val[i])[:LONG_TERM_FA]])
+        rank = {espn[n]: r for n, r in ranks.items()}
+        staples = {i for i in owned if dynasty.staple(rank.get(i), known.get(i))}
+        future = dynasty.future_values(owned, free, L.nba_id, fut, young)
         by = {"proj": val, **{k: {espn[n]: v for n, v in value_of(season_lines(pg, season, D, n10), m.PP[season]).items()
                                   if n in espn} for k, n10 in (("last10", 10), ("season", None))}}
         for team in sorted(today.team_id.unique()):
@@ -141,7 +148,7 @@ def run(season):
             o = rr.Outlook(games, val, L.elig, wk)
             opp = [B.actual_totals(L, w.opp_team, w.days[0], w.days[-1] + 1) for w in wk]
             roster = mine[mine.lineup_slot != "IR"].player_id.astype(int).tolist()
-            drops = [i for i in roster if i not in long_term]
+            drops = [i for i in roster if i not in staples]
             fas = [i for i in free if i in val]
             adds = rr.candidates(o, fas)
             base = replay(o, actual, roster, opp)

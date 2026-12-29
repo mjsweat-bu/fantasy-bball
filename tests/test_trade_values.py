@@ -8,6 +8,7 @@ import pandas as pd
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "analysis"))
+import dynasty  # noqa: E402
 import trade_eval as te  # noqa: E402
 import trade_values as tv  # noqa: E402
 
@@ -77,6 +78,10 @@ def test_payload_shape():
     assert b["now"] is None and b["gp"] == 0 and b["gp_rate_3y"] is None and b["talent"] is not None   # hasn't played
     assert c["nba_player_id"] is None and c["talent"] is None and c["dynasty"] is None and c["fantasy_team_id"] is None
     assert c["positions"] == []
+    assert "staple" not in a                                                    # without long-term values
+    dyn = dynasty.Values(rank={20: 5}, future={20: 7.123, 10: 1.0}, owned={10: 10.0})
+    a, b, c = tv.payload(StubModel(), players, 2027, dyn=dyn)["players"]
+    assert (a["staple"], a["future"], b["staple"], b["future"], c["staple"], c["future"]) == (False, 1.0, True, 7.12, False, 0.0)
 
 
 def test_fast_lines_matches_model_line():

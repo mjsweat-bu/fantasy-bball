@@ -34,7 +34,7 @@ On Windows: `.venv\Scripts\python analysis\daily_lineup.py ...`. The league id c
 | `--keep "A" "B"` | Never suggest dropping these players. |
 | `--out file.md` | Also write the report to a file. |
 
-- It takes about 10 seconds, mostly ESPN requests.
+- It takes about 30 seconds: ESPN requests, then long-term values from the database.
 - If an ESPN request fails, retry once. A cloud environment must allow
   `lm-api-reads.fantasy.espn.com`.
 - `NO_GAMES: ...` means there are no NBA games today, or no matchup. To plan the rest of the
@@ -42,10 +42,11 @@ On Windows: `.venv\Scripts\python analysis\daily_lineup.py ...`. The league id c
 
 ## 3. Sanity-check before answering
 
-- **Drops in a keeper league.** The drop pool is the weakest players by season-long value (injury
-  ignored). A young or long-term player can still land there. Before you recommend a drop, ask
-  yourself whether it gives up future value. If it might, name the player and ask the user, or
-  rerun with `--keep`. Never drop a player only to stream unless the user is fine with it.
+- **Drops in a dynasty league.** The script never offers a staple (a top player by 5-year value, or
+  one on a roster in most ESPN leagues), and dropping anyone with value in later seasons has to win
+  enough this week (`analysis/dynasty.py`). Replaceable players are fine to drop or stream. Still
+  check the name: if you wouldn't expect a manager to cut him, say so or rerun with `--keep`. If the
+  report says long-term values are unavailable, check every drop yourself.
 - **IR.** Two IR slots. If a bench player is OUT and an IR slot is free, moving him there opens a
   roster spot without a drop. "Healthy on IR" in the report means a player should be activated.
 - **Timing.** "When" is the best day to make the move; "(or by ...)" is the latest day that's just

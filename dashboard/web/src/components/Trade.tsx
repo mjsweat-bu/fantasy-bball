@@ -9,7 +9,7 @@ import { ApiError, postJSON, type TradeState } from "../api";
 import { pct } from "../format";
 import { toggleCat } from "../zfit";
 import {
-  acceptance, bestFreeAgents, byLineupValue, fitVec, lineupValue, replacementFor, rosterMoves, sumRating, sumVec, varByYear, varTotal,
+  acceptance, bestFreeAgents, byDropCost, fitVec, lineupValue, replacementFor, rosterMoves, sumRating, sumVec, varByYear, varTotal,
 } from "../trade";
 import { Headshot } from "./Headshot";
 import { SimilarPlayers } from "./SimilarPlayers";
@@ -179,7 +179,7 @@ export function Trade({ tv, team, teams, cats, onCats, trade, onTrade, live }: P
   const openSpots = rosterMoves(mine.length, give.length + Math.min(drop.length, needDrops), get.length, limit).pickups;
   const afterSize = mine.length - give.length + get.length;
   const remaining = mine.filter((p) => !give.includes(p));
-  const suggestions = byLineupValue(remaining.filter((p) => !drop.includes(p)), cats);
+  const suggestions = byDropCost(remaining.filter((p) => !drop.includes(p)), cats);
   const fas = useMemo(() => bestFreeAgents(tv), [tv]);
   const pickups = fas.slice(0, openSpots);
   const ready = give.length > 0 && get.length > 0;
@@ -333,9 +333,9 @@ export function Trade({ tv, team, teams, cats, onCats, trade, onTrade, live }: P
               ))}
               {drop.length < needDrops && (
                 <>
-                  {suggestions[0] && (
+                  {suggestions[0] && !suggestions[0].staple && (
                     <button type="button" className="btn small-btn primary" onClick={() => toggle("drop", suggestions[0].espn_player_id)}>
-                      Drop {suggestions[0].player_name} (lowest lineup value, {signed(lineupValue(suggestions[0], cats), 1)})
+                      Drop {suggestions[0].player_name} (least value now and later, lineup value {signed(lineupValue(suggestions[0], cats), 1)})
                     </button>
                   )}
                   <select className="map-team" value="" aria-label="Pick a player to drop"
@@ -343,7 +343,7 @@ export function Trade({ tv, team, teams, cats, onCats, trade, onTrade, live }: P
                     <option value="">or pick…</option>
                     {suggestions.map((p) => (
                       <option key={p.espn_player_id} value={p.espn_player_id}>
-                        {p.player_name} ({p.talent ? signed(lineupValue(p, cats), 1) : "no projection"})
+                        {p.player_name} ({p.talent ? signed(lineupValue(p, cats), 1) : "no projection"}{p.staple ? ", staple: trade, don't drop" : ""})
                       </option>
                     ))}
                   </select>
@@ -359,7 +359,7 @@ export function Trade({ tv, team, teams, cats, onCats, trade, onTrade, live }: P
           </div>
         )}
         {ready && partnerOver > 0 && (
-          <p className="muted small">{partnerName} would be over {limit} roster spots, so they'd have to drop {partnerOver > 1 ? `${partnerOver} players` : "someone"} (the simulation drops their lowest lineup value).</p>
+          <p className="muted small">{partnerName} would be over {limit} roster spots, so they'd have to drop {partnerOver > 1 ? `${partnerOver} players` : "someone"} (the simulation drops whoever is worth least now and later, never a staple).</p>
         )}
       </section>
 

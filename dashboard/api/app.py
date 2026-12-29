@@ -339,9 +339,10 @@ def get_waivers(week: int | None = None, avail: Annotated[list[str] | None, Quer
 
     def run():
         model, src = projections(proj)
+        dyn, dyn_note = try_dynasty_values()
         md, summary = daily_lineup.build(LiveLeague(season=SEASON), team, week_no=week,
                                          avail=overrides, keep=keep or [], proj=model, proj_note=src["note"],
-                                         names=team_labels())
+                                         names=team_labels(), dynasty=dyn, dynasty_note=dyn_note)
         if md is None:
             return {"reason": summary, "pickups": [], "proj_source": src}
         return clean({**summary, "markdown": md, "proj_source": src})
@@ -454,6 +455,21 @@ def trade_model():
     return memo(("trade-model",), lambda: trade_values.build_model(SEASON))
 
 
+def dynasty_values():
+    """dynasty.Values: who is a staple and what a drop costs later (analysis/dynasty.py). Raises if they can't be had, for
+    the pages that must not suggest a drop without them (Roster, Trade)."""
+    import dynasty
+    m = trade_model()                                    # outside memo(), which isn't re-entrant
+    return memo(("dynasty",), lambda: dynasty.load(SEASON, m))
+
+
+def try_dynasty_values():
+    """(Values, None), or (empty Values, why), for pages that work without them: Start/sit's pickups still know the widely
+    rostered players from ESPN's live numbers, and Breakouts only leaves its long-term columns out."""
+    import dynasty
+    return dynasty.try_load(SEASON, load=lambda season, m: dynasty_values())
+
+
 @app.get("/api/trade-values")
 def get_trade_values(team: int = TEAM_ID):
     """analysis/trade_values.py: for every rostered player and every free agent who has played this season,
@@ -468,7 +484,7 @@ def get_trade_values(team: int = TEAM_ID):
 
     def run():
         proj, src = projections("model")
-        return clean({**trade_values.build(SEASON, trade_model()),
+        return clean({**trade_values.build(SEASON, trade_model(), dynasty_values()),
                       "similar": similar_players.build(proj, src["fallback"])})
     try:
         return cached(("trade-values",), run)
@@ -548,7 +564,8 @@ def post_trade_sim(req: TradeSim):
         get = trade_names(L.rosters, req.get, req.partner, "get")
         drop = trade_names(L.rosters, req.drop, req.team, "drop")
         t0 = time.time()
-        out = trade_values.simulate_trade(L, give, get, req.partner, drop, req.sims, modes, st["bases"], limit)
+        out = trade_values.simulate_trade(L, give, get, req.partner, drop, req.sims, modes, st["bases"], limit,
+                                          later=dynasty_values().by_name(zip(L.rosters.player_id, L.rosters.player_name)))
         return clean({"team": req.team, "partner": req.partner, "sims": req.sims, "targets": req.cats,
                       "seconds": time.time() - t0, "weeks": [L.week_ids[0], L.n_reg], "note": L.note,
                       "give": give, "get": get, "drop": drop, "modes": out})
@@ -588,7 +605,8 @@ def get_roster(team: int = TEAM_ID):
         now = datetime.now(ZoneInfo("America/New_York"))
         today = now.date()
         m = trade_model()                               # the league-wide part is shared by the 12 teams
-        S, weeks, spots, as_of = memo(("roster-shared", today), lambda: roster_report.load(SEASON, today, proj, m))
+        dyn = dynasty_values()
+        S, weeks, spots, as_of = memo(("roster-shared", today), lambda: roster_report.load(SEASON, today, proj, m, dyn))
         return clean({**head, "as_of": as_of, **roster_report.report(S, m, weeks, team, spots, now)})
     try:
         return cached(("roster", team), run)
@@ -614,7 +632,9 @@ def get_model_health(team: int = TEAM_ID):
 def get_breakouts(team: int = TEAM_ID):
     """The Breakouts tab and its track record (Model health): fbb.ml.breakout on ml.breakout_alerts, plus `fit`, each
     listed player's projected z by category (analysis/similar_players.py), so the page can value him for any build
-    (null without projections). League-wide: ?team= is only checked, so the static site needs one file."""
+    (null without projections), and `long_term`: the listed players' long-term value and the best free agents by it
+    (analysis/dynasty.py; null without values). League-wide: ?team= is only checked, so the static site needs one file."""
+    import dynasty
     import similar_players
     from fbb.ml import breakout
     check_team(team)
@@ -627,7 +647,8 @@ def get_breakouts(team: int = TEAM_ID):
         except Exception as e:                    # noqa: BLE001
             print(f"breakouts: no fit ({type(e).__name__})")          # not the message: the site build's log is public
             fit = None
-        return clean({**out, "fit": fit})
+        values, why = try_dynasty_values()
+        return clean({**out, "fit": fit, "long_term": None if why else dynasty.outlook(values, ids)})
     return cached(("breakouts",), run)
 
 

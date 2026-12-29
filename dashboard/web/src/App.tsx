@@ -394,7 +394,7 @@ export default function App() {
             ) : view === "league" ? (
               "State of the league: this week's matchups, standings and luck, all-time records, head-to-head"
             ) : view === "breakouts" ? (
-              "Free agents whose role may grow over the next 4 weeks, and how they'd fit your build"
+              "Free agents whose role may grow over the next 4 weeks, and who is worth holding for longer"
             ) : view === "model" ? (
               "Is each model still doing its job? Checked against finished games"
             ) : m ? (
