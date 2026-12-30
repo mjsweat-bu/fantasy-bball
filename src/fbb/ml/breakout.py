@@ -3,6 +3,7 @@
     python -m fbb.ml.breakout                 # score today's free agents and write the table (fbb.refresh runs this)
     python -m fbb.ml.breakout --dry-run       # print the list, write nothing
     python -m fbb.ml.breakout --grade         # how past lists did, once their 28 days are over
+    python -m fbb.ml.breakout --lasting       # how many past listed players still mattered two seasons later, by age
     python -m fbb.ml.breakout --fit           # refit and re-test on past seasons, log to MLflow (fbb-breakout)
 
 A breakout = over the next HORIZON (28) days he plays 8+ games, his minutes are up 4+ on his season average, and his
@@ -16,6 +17,9 @@ Players ESPN has OUT (or on injured reserve, or suspended) are stored without a 
 Model: a logistic regression on five inputs (INPUTS): value and minutes over his last five games and over the season,
 and games played. COEF holds the fitted numbers, so scoring needs no model file. Training and scoring build the inputs
 with the same function (inputs()) from box scores dated before the as-of day.
+
+Age isn't an input: younger players on past lists didn't break out more often. They did matter for longer (LASTING, from
+lasting()), and this is a dynasty league, so the page shows each player's age and long-term value next to the chance.
 
 Teammates who are out are shown for context only: adding them to the model didn't improve it.
 """
@@ -55,6 +59,8 @@ MODEL_VERSION = "1"
 # 3.7% at random; 30% were useful.
 COEF = {"const": -2.4432, "l5_z": 0.062712, "td_z": 0.21539, "l5_minutes": 0.13331, "td_minutes": -0.11677,
         "n_td": 0.014978}
+# --lasting on 2022-2024: share of listed players among the 156 best two seasons later (119, 58 and 69 players)
+LASTING = [{"ages": "25 or younger", "share": 0.29}, {"ages": "26 to 28", "share": 0.17}, {"ages": "29 or older", "share": 0.06}]
 TESTED = {"grew": 0.156, "useful": 0.30, "last5": 0.129, "random": 0.037}      # those shares, for the dashboard
 COLUMNS = ["asof_date", "nba_player_id", "espn_player_id", "player_name", "team", "season", "rank", "chance", *INPUTS,
            "injury_status", "teammates_out", "model_version", "scored_at"]
@@ -264,7 +270,7 @@ def payload(season: int, today=None, read=None, read_file=None, scale=None) -> d
     An empty list and the reason in `note` when the table can't be read or has no rows. Never writes."""
     if read_file is None:
         from fbb.db import read_query as read_file
-    out = {"as_of": None, "horizon": HORIZON, "top": TOP, "tested": TESTED, "players": [], "track": None,
+    out = {"as_of": None, "horizon": HORIZON, "top": TOP, "tested": TESTED | {"lasting": LASTING}, "players": [], "track": None,
            "track_note": None, "note": None}
     try:
         now = read_file("dashboard_breakouts.sql", season=season)
@@ -385,6 +391,22 @@ def evaluate(t: pd.DataFrame, test_seasons=TEST_SEASONS, boots: int = 4000, bloc
             "calibration": p.groupby(bins, observed=True).agg(n=("grew", "size"), said=("p", "mean"), was=("grew", "mean"))}
 
 
+def lasting(t: pd.DataFrame, seasons: pd.DataFrame, later: int = 2) -> pd.DataFrame:
+    """Did the listed players still matter `later` seasons on? One row per age group: n players (each once a season, if he
+    made a Monday's TOP) and the share among the trade_eval.POOL best by 9-category value (20+ games) that season.
+    t: load_snapshots(); seasons: data/nba_player_seasons.csv."""
+    te = trade_eval()
+    x = t.assign(chance=chance(t))
+    x = x[x.groupby(["season", "D"])["chance"].rank(ascending=False, method="first") <= TOP]
+    x = x.drop_duplicates(["season", "nba_player_id"]).merge(
+        seasons[["PLAYER_ID", "season", "AGE"]], left_on=["nba_player_id", "season"], right_on=["PLAYER_ID", "season"])
+    good = {(int(p), s - later) for s in {s + later for s in x["season"]}
+            for p in te.zscore_season(seasons[seasons.season == s], 20, te.CATS)[0].nlargest(te.POOL, "z9").PLAYER_ID}
+    x["still"] = [(int(p), s) in good for p, s in zip(x["PLAYER_ID"], x["season"])]
+    ages = pd.cut(x["AGE"], [0, 25, 28, 99], labels=[g["ages"] for g in LASTING])
+    return x.groupby(ages, observed=True)["still"].agg(["size", "mean"])
+
+
 def run_fit(log: bool = True) -> dict:
     seasons = range(FIRST_SEASON, config.current_season())
     t = load_snapshots(seasons)
@@ -430,8 +452,13 @@ def main(argv=None) -> int:
     ap.add_argument("--fit", action="store_true", help="refit on past seasons and print COEF (MLflow: fbb-breakout)")
     ap.add_argument("--no-log", action="store_true", help="--fit: no MLflow run")
     ap.add_argument("--grade", action="store_true", help="how the finished lists did")
+    ap.add_argument("--lasting", action="store_true", help="past listed players still useful two seasons later, by age")
     a = ap.parse_args(argv)
-    if a.fit:
+    if a.lasting:
+        seasons = pd.read_csv(trade_eval().AGES_CSV)
+        done = [s for s in range(FIRST_SEASON, config.current_season() - 2)]        # two finished seasons after each
+        print(lasting(load_snapshots(done), seasons).round(2).to_string())
+    elif a.fit:
         run_fit(log=not a.no_log)
     elif a.grade:
         s = config.current_season()

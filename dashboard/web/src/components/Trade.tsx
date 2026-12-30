@@ -9,7 +9,7 @@ import { ApiError, postJSON, type TradeState } from "../api";
 import { pct } from "../format";
 import { toggleCat } from "../zfit";
 import {
-  acceptance, bestFreeAgents, byLineupValue, fitVec, lineupValue, replacementFor, rosterMoves, sumRating, sumVec, varByYear, varTotal,
+  acceptance, bestFreeAgents, byDropCost, fitVec, lineupValue, replacementFor, rosterMoves, sumRating, sumVec, varByYear, varTotal,
 } from "../trade";
 import { Headshot } from "./Headshot";
 import { SimilarPlayers } from "./SimilarPlayers";
@@ -179,11 +179,12 @@ export function Trade({ tv, team, teams, cats, onCats, trade, onTrade, live }: P
   const openSpots = rosterMoves(mine.length, give.length + Math.min(drop.length, needDrops), get.length, limit).pickups;
   const afterSize = mine.length - give.length + get.length;
   const remaining = mine.filter((p) => !give.includes(p));
-  const suggestions = byLineupValue(remaining.filter((p) => !drop.includes(p)), cats);
+  const suggestions = byDropCost(remaining.filter((p) => !drop.includes(p)), cats);
   const fas = useMemo(() => bestFreeAgents(tv), [tv]);
   const pickups = fas.slice(0, openSpots);
   const ready = give.length > 0 && get.length > 0;
   const complete = ready && drop.length === needDrops;
+  const closes = tv.trade_deadline ? new Date(tv.trade_deadline) : null;
 
   const set = (patch: Partial<TradeState>) => onTrade({ ...trade, ...patch });
   const toggle = (key: "give" | "get" | "drop", id: number) =>
@@ -274,6 +275,12 @@ export function Trade({ tv, team, teams, cats, onCats, trade, onTrade, live }: P
             {tv.roster_as_of && <> · rosters as of {new Date(tv.roster_as_of).toLocaleString(undefined, { month: "numeric", day: "numeric", hour: "numeric", minute: "2-digit" })}</>}
           </span>
         </div>
+        {closes && (
+          <p className="muted small">
+            {closes.getTime() > Date.now() ? "Trades close" : "Trades are closed until the summer. The deadline was"}{" "}
+            {closes.toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZoneName: "short" })}.
+          </p>
+        )}
         <div className="map-controls">
           <label className="team-pick trade-partner">
             <span className="muted small">Trade with</span>
@@ -333,9 +340,9 @@ export function Trade({ tv, team, teams, cats, onCats, trade, onTrade, live }: P
               ))}
               {drop.length < needDrops && (
                 <>
-                  {suggestions[0] && (
+                  {suggestions[0] && !suggestions[0].franchise && (
                     <button type="button" className="btn small-btn primary" onClick={() => toggle("drop", suggestions[0].espn_player_id)}>
-                      Drop {suggestions[0].player_name} (lowest lineup value, {signed(lineupValue(suggestions[0], cats), 1)})
+                      Drop {suggestions[0].player_name} (least value now and later, lineup value {signed(lineupValue(suggestions[0], cats), 1)})
                     </button>
                   )}
                   <select className="map-team" value="" aria-label="Pick a player to drop"
@@ -343,7 +350,7 @@ export function Trade({ tv, team, teams, cats, onCats, trade, onTrade, live }: P
                     <option value="">or pick…</option>
                     {suggestions.map((p) => (
                       <option key={p.espn_player_id} value={p.espn_player_id}>
-                        {p.player_name} ({p.talent ? signed(lineupValue(p, cats), 1) : "no projection"})
+                        {p.player_name} ({p.talent ? signed(lineupValue(p, cats), 1) : "no projection"}{p.franchise ? ", franchise: trade, don't drop" : ""})
                       </option>
                     ))}
                   </select>
@@ -359,7 +366,7 @@ export function Trade({ tv, team, teams, cats, onCats, trade, onTrade, live }: P
           </div>
         )}
         {ready && partnerOver > 0 && (
-          <p className="muted small">{partnerName} would be over {limit} roster spots, so they'd have to drop {partnerOver > 1 ? `${partnerOver} players` : "someone"} (the simulation drops their lowest lineup value).</p>
+          <p className="muted small">{partnerName} would be over {limit} roster spots, so they'd have to drop {partnerOver > 1 ? `${partnerOver} players` : "someone"} (the simulation drops whoever is worth least now and later, never a franchise player).</p>
         )}
       </section>
 
@@ -461,6 +468,7 @@ export function Trade({ tv, team, teams, cats, onCats, trade, onTrade, live }: P
               <h2 id="trade-dyn-h">Dynasty: value above replacement</h2>
               <span className="muted">talent aged {tv.years[0]}-{tv.years[tv.years.length - 1]} × expected share of games</span>
             </div>
+            <p className="muted small">Draft picks aren't counted: if the deal includes any, weigh them on top of these numbers.</p>
             <div className="map-controls">
               <div className="seg small-seg" role="group" aria-label="Discount">
                 {([1, 0.85] as const).map((d) => (

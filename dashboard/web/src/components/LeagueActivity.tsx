@@ -54,7 +54,6 @@ export function LeagueActivity({ data, mgrs, me }: { data: LeagueResponse; mgrs:
       <p className="muted small">
         Moves are players added (free agents and waivers); trades count each team in a deal, so {tradesTotal} here is
         about {Math.round(tradesTotal / 2)} deals.
-        {!faab && " Nobody has spent any FAAB in any season, so it isn't shown."}
       </p>
     </section>
   );

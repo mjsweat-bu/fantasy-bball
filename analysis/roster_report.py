@@ -13,25 +13,39 @@ the roster and the opponents, not on a player ranking.
 Moves are picked one after another (plan()): the best swap first, then the best one given the first, so one free agent
 is never the answer for five players. The league allows one add a day, so they fall on consecutive days, and streaming
 starts on the day after them. Only free agents are suggested: a player on waivers can't play until his claim clears.
+
+This is a dynasty league, so a move is judged on more than the next three weeks (dynasty.py has the rule and its numbers):
+franchise players are never suggested as a drop or a spot to stream, and dropping anyone else has to pay for the future value
+given up (price()), net of what the free agent is worth later. Streaming keeps nobody, so there it's all of the player's, and
+trade pieces are never streamed. Nobody is dropped while there is room: an open roster spot is filled first, and with an open IR
+slot a player who is out goes there.
+
 Tags (tag()), in order:
-    Injured  on an IR slot: he doesn't use a roster spot
-    Keep     long-term value (LONG_TERM_RANK by 5-year value above replacement, trade_eval), whatever this month says
+    Injured  on an IR slot, where he doesn't use a roster spot, or out with an IR slot open for him
+    Keep     a franchise player, whatever this month says
     Swap     his swap is in the plan
     Stream   not in the plan, but rotating free agents through his spot gains STREAM_GAIN or more
+    Hold     a free agent gains SWAP_GAIN or more in his spot, but not enough to pay for the future value: trade him instead (after the deadline: in the summer)
     Watch    with the plan done, his best swap still gains WATCH_GAIN or more, or his last 10 are SLUMP below his season
     Keep     everyone else
-A long-term player in a slump is Watch, never Swap or Stream.
+A franchise player in a slump is Watch, never Swap or Stream.
 
 How far to trust it (analysis/roster_backtest.py, 192 team-weeks a season, the same advise()). Category wins per week
-gained over holding, 95% interval; the thresholds were chosen on 2024-25:
+gained over holding, 95% interval; the gain thresholds were chosen on 2024-25:
                                         2024-25                  2025-26
-    the swaps alone                     +0.21 [+0.14, +0.28]     +0.23 [+0.17, +0.30]
-    swaps, then one streamed spot       +0.41 [+0.32, +0.49]     +0.43 [+0.35, +0.52]
-2025-26 was read twice: the first replay let several adds fall on one day, and was rerun with one a day; no threshold
-changed. Expect less than the page plans: the swaps delivered 60% and 47% of their planned gain, swaps and streaming
-77% and 63%. For a single swap, dropping the lowest projection for the highest was clearly worse in 2024-25 (by 0.09)
-but not in 2025-26 (0.01, interval spans 0). Swapping by last-10 averages gained nothing clear in either season, and
-slumping players did not go on to play below their projection, so a slump only ever makes a player Watch.
+    the swaps alone                     +0.17 [+0.09, +0.24]     +0.14 [+0.10, +0.18]
+    swaps, then one streamed spot       +0.32 [+0.23, +0.41]     +0.29 [+0.22, +0.38]
+    the same, blind to later seasons    +0.42 [+0.32, +0.51]     +0.46 [+0.37, +0.55]
+"Blind" still keeps every franchise player but charges nothing for later value. So that price costs 0.10 and 0.17 categories a
+week now. What it buys: 9% and 4% of the swaps give up a trade piece, instead of 46%. And the season after, the players added
+gave 0.17 and 0.04 more value above replacement a swap than the ones dropped, where the blind swaps lost 0.07 and 0.29 (for
+2025-26 the season after is 2026-27 so far).
+Two other rules were tried on the same weeks (2026-12-29). Counting a free agent's future value in full won the same but gave up
+trade pieces in 20% and 14% of swaps. Also rewarding a swap for future value gained, to suggest players to stash, won only +0.12
+and +0.16, and the players it added were worth no more the season after, so the page doesn't suggest a pickup for later value alone.
+Expect less than the page plans: the swaps delivered 69% and 40% of their planned gain, swaps and streaming 82% and 59%.
+Swapping by last-10 averages gained nothing clear in either season, and slumping players did not go on to play below their
+projection, so a slump only ever makes a player Watch.
 
 The engine (Outlook, category_odds, plan, advise) reads nothing itself, so the backtest and the tests use the
 code the page uses. load() reads the database (read-only) and never ESPN.
@@ -44,7 +58,8 @@ from scipy.optimize import linear_sum_assignment
 from scipy.special import ndtr
 
 import trade_eval as te
-from fbb.league import SLOTS
+from dynasty import FRANCHISE_OWNED, FRANCHISE_RANK, PROSPECT_AGE, TRADE_PIECE, price, rate
+from fbb.league import IR_TAGS, SLOTS, roster_room
 from lineup import I, SHAPE
 from trade_values import zvec
 
@@ -64,17 +79,15 @@ WATCH_GAIN = 0.05
 STREAM_GAIN = 0.10
 STREAM_PICK = 3                         # streaming gets the 3rd best free agent of the day, not the best: others want him too
 SLUMP = 1.5                             # last 10 games this far (9-cat z) under his season = trending down
-LONG_TERM_RANK = 120                    # by 5-year value above replacement
-LONG_TERM_FA = 60                       # free agents ranked with the rostered players (the rest have no long-term value)
 CANDIDATES = 25                         # free agents tried in every spot
 FA_MIN_P = 0.5                          # a free agent must be likelier than not to play
 
 
 # what roster_backtest.py found, printed on the page
-TESTED = {"note": "Replayed on the last two seasons: following this page's swaps and streaming won about 0.4 more categories "
-                  "a week than standing pat (0.41 in 2024-25, 0.43 in 2025-26). Swaps alone won about 0.2. The gains shown "
-                  "here ran high: expect about half to three quarters of them. The replay assumes nobody else takes the "
-                  "free agent first."}
+TESTED = {"note": "Replayed on the last two seasons: following this page's swaps and streaming won about 0.3 more categories "
+                  "a week than standing pat (0.32 in 2024-25, 0.29 in 2025-26). Ignoring long-term value would have won 0.42 and 0.46, "
+                  "but nearly half of its swaps gave up a trade piece, against fewer than 1 in 10 here. The gains shown here ran high: "
+                  "expect about half of what a swap promises. The replay assumes nobody else takes the free agent first."}
 
 
 # ---------------------------------------------------------------- the engine
@@ -242,15 +255,25 @@ def moved(ids, moves):
     return on
 
 
-def plan(o, ids, drops, adds, days, min_gain=SWAP_GAIN, max_moves=MAX_MOVES, first=None):
+def makes_room(drops, to_ir=()):
+    """Whose spot the next add may take: an open one (an id below 0) if there is one, else that of a player who can go to IR
+    (to_ir), and only without either somebody who is dropped. The lineups start everybody who plays, so dropping a weak player can
+    look better than filling an open spot, although he could just be benched."""
+    return [d for d in drops if d < 0] or [d for d in drops if d in to_ir] or list(drops)
+
+
+def plan(o, ids, drops, adds, days, min_gain=SWAP_GAIN, max_moves=MAX_MOVES, first=None, future=None, per_point=rate(), to_ir=()):
     """[(drop, add, gain, day)]: the best swap on days[0], then the best given that one on days[1] (the league allows one
-    add a day), while a move gains min_gain or more. first: swaps() for the first move, when the caller has it."""
+    add a day), while a move gains min_gain or more after its dynasty price (dynasty.price: future, per_point). first: swaps()
+    for the first move, when the caller has it. to_ir: makes_room()."""
     drops, adds, moves = list(drops), list(adds), []
     while len(moves) < min(max_moves, len(days)) and drops and adds:
         day = days[len(moves)]
-        table = first if first is not None and not moves else swaps(o, moved(ids, moves), drops, adds, day)
-        gain, add, drop = max(((t[0][0], t[0][1], d) for d, t in table.items() if t), key=lambda x: (x[0], -x[2]))
-        if gain < min_gain:
+        who = makes_room(drops, to_ir)
+        table = first if first is not None and not moves else swaps(o, moved(ids, moves), who, adds, day)
+        net, gain, add, drop = max(((g - price(future, d, a, per_point), g, a, d) for d in who for g, a in table[d]),
+                                   key=lambda x: (x[0], x[1], -x[3], -x[2]))
+        if net < min_gain:
             break
         moves.append((drop, add, gain, day))
         drops.remove(drop); adds.remove(add)
@@ -282,57 +305,55 @@ def streamed(ids, drop, picks):
     return lambda d: [i for i in at(ids, d) if i != drop] + [picks[d]] if d in picks else at(ids, d)
 
 
-def best_stream(o, ids, drops, free_agents, days, pick=STREAM_PICK):
-    """{"drop", "gain" (per matchup), "adds", "picks"} for the spot that gains most from rotating free agents, or None."""
+def best_stream(o, ids, drops, free_agents, days, pick=STREAM_PICK, future=None, per_point=rate(), to_ir=()):
+    """{"drop", "gain" (per matchup), "net" (after its dynasty price), "adds", "picks"} for the spot that gains most, net,
+    from rotating free agents, or None. to_ir: makes_room()."""
     base, best = o.score(ids), None
-    for drop in drops if days else []:
+    for drop in makes_room(drops, to_ir) if days else []:
+        if (future or {}).get(drop, 0.0) >= TRADE_PIECE:
+            continue
         picks = stream_picks(o, ids, drop, free_agents, days, pick)
         gain = o.score(streamed(ids, drop, picks)) - base
-        if picks and (best is None or (gain, -drop) > (best["gain"], -best["drop"])):
+        net = gain - price(future, drop, per_point=per_point)
+        if picks and (best is None or (net, -drop) > (best["net"], -best["drop"])):
             who = list(picks.values())
-            best = {"drop": drop, "gain": gain, "adds": sum(a != b for a, b in zip([None] + who, who)), "picks": picks}
+            best = {"drop": drop, "gain": gain, "net": net, "adds": sum(a != b for a, b in zip([None] + who, who)), "picks": picks}
     return best
 
 
-def advise(o, ids, drops, free_agents, days, first=None):
+def advise(o, ids, drops, free_agents, days, first=None, future=None, per_point=rate(), to_ir=()):
     """The page's whole advice, which is also what the backtest replays: (moves, stream or None). Swaps first, one a
-    day from days[0]; then, on the days after them, one spot to stream if that gains STREAM_GAIN or more."""
-    moves = plan(o, ids, drops, candidates(o, free_agents), days, first=first)
+    day from days[0]; then, on the days after them, one spot to stream if that gains STREAM_GAIN or more. Both after the
+    dynasty price (future, per_point), and both use free room first (to_ir: makes_room())."""
+    moves = plan(o, ids, drops, candidates(o, free_agents), days, first=first, future=future, per_point=per_point, to_ir=to_ir)
     gone, taken = {m[0] for m in moves}, {m[1] for m in moves}
     s = best_stream(o, moved(ids, moves), [d for d in drops if d not in gone], [i for i in free_agents if i not in taken],
-                    days[len(moves):])
-    return moves, s if s and s["gain"] >= STREAM_GAIN else None
+                    days[len(moves):], future=future, per_point=per_point, to_ir=to_ir)
+    return moves, s if s and s["net"] >= STREAM_GAIN else None
 
 
-def tag(slot, long_term, in_plan, stream, best_gain, trend):
-    """(tag, reason key). trend: last 10 minus season, 9-cat z (None when he hasn't played enough)."""
+def tag(slot, franchise, in_plan, stream, best_gain, trend, held=False, status="OUT", to_ir=False):
+    """(tag, reason key). stream: is his spot the one to stream; trend: last 10 minus season, 9-cat z (None when he hasn't
+    played enough); held: only his future value stands between him and a swap; status: his injury tag; to_ir: he's out, and
+    an IR slot is open for him."""
     slump = trend is not None and trend <= -SLUMP
     if slot == "IR":
-        return "Injured", "ir"
-    if long_term:
-        return ("Watch", "slump_long_term") if slump else ("Keep", "long_term")
+        return "Injured", "ir" if status in IR_TAGS else "ir_over"
+    if to_ir:
+        return "Injured", "to_ir"
+    if franchise:
+        return ("Watch", "slump_franchise") if slump else ("Keep", "franchise")
     if in_plan:
         return "Swap", "swap"
-    if stream is not None and stream >= STREAM_GAIN:
+    if stream:
         return "Stream", "stream"
+    if held:
+        return "Hold", "dynasty"
     if best_gain is not None and best_gain >= WATCH_GAIN:
         return "Watch", "replaceable"
     if slump:
         return "Watch", "slump"
     return "Keep", "best_option"
-
-
-# ---------------------------------------------------------------- long-term value
-def long_term_ranks(m, nba_ids, years=5):
-    """{nba id: rank by 5-year value above replacement} (trade_eval's dynasty value; players with none are left out)."""
-    v = {}
-    for pid in nba_ids:
-        if m.talent(pid)[0] is None:
-            continue
-        x = sum(r["VAR9"] for r in m.dynasty(pid, "", "", years))
-        if x > 0:
-            v[int(pid)] = x
-    return {p: k + 1 for k, p in enumerate(sorted(v, key=lambda p: (-v[p], p)))}
 
 
 # ---------------------------------------------------------------- the page
@@ -408,8 +429,8 @@ def matchups(weeks, team, last_projected, opp_players, today):
     return out
 
 
-def shared(m, players, rows, today, done=()):
-    """What every team's report reads, computed once: projected games, values, long-term ranks, lookalikes."""
+def shared(m, players, rows, today, dyn, done=()):
+    """What every team's report reads, computed once: projected games, values, lookalikes. dyn: dynasty.Values."""
     import similar_players
     recs = {int(r["espn_player_id"]): r for r in players.astype(object).where(players.notna(), None).to_dict("records")}
     ir = {i for i, r in recs.items() if r["lineup_slot"] == "IR"}
@@ -420,18 +441,17 @@ def shared(m, players, rows, today, done=()):
                   and r["injury_status"] not in UNAVAILABLE and r["roster_status"] in ("FREEAGENT", "WAIVERS")
                   and r["last_game"] and (newest - r["last_game"]).days <= RECENT)
     nba = {i: int(r["nba_player_id"]) for i, r in recs.items() if r["nba_player_id"] is not None}
-    ranked = [i for i, r in recs.items() if r["fantasy_team_id"] is not None] + sorted(free, key=lambda i: -val[i])[:LONG_TERM_FA]
-    ranks = long_term_ranks(m, [nba[i] for i in ranked if i in nba])
     return {"recs": recs, "games": games, "lines": lines, "val": val, "free": free, "last": max((d for _, d in games), default=today),
             "elig": {i: set((r["positions"] or "").split(",")) - {""} for i, r in recs.items()},
-            "today": today, "ranks": {i: ranks[n] for i, n in nba.items() if n in ranks},
+            "today": today, "dynasty": dyn,
             "similar": similar_players.payload(rows)["players"]}
 
 
 def report(S, m, weeks, team, spots=16, now=None):
     """One team's page: {matchups, odds, players, moves, stream, people}. spots: roster spots without the IR ones; now:
-    once today's first game has tipped (S["first_tip"]), adds count from tomorrow, as in daily_lineup."""
-    recs, val, free = S["recs"], S["val"], S["free"]
+    once today's first game has tipped (S["first_tip"]), adds count from tomorrow, as in daily_lineup. With an open IR slot
+    (S["ir_slots"]), a player who is out goes there instead of being dropped, so whatever takes his spot costs nothing later."""
+    recs, val, free, dyn = S["recs"], S["val"], S["free"], S["dynasty"]
     rostered = {}
     for i, r in recs.items():
         if r["fantasy_team_id"] is not None and r["lineup_slot"] != "IR":
@@ -439,16 +459,23 @@ def report(S, m, weeks, team, spots=16, now=None):
     everyone = [i for i, r in recs.items() if r["fantasy_team_id"] is not None and int(r["fantasy_team_id"]) == team]
     mine = rostered.get(team, [])
     o = Outlook(S["games"], val, S["elig"], matchups(weeks, team, S["last"], rostered, S["today"]))
-    long_term = {i for i in everyone if S["ranks"].get(i, 10 ** 6) <= LONG_TERM_RANK}
-    open_spots = [-k for k in range(1, max(spots - len(mine), 0) + 1)]                  # a "player" with no games
-    ids, drops = mine + open_spots, [i for i in mine if i not in long_term] + open_spots
+    franchise = {i for i in everyone if dyn.franchise(i)}
+    on_ir = [i for i in everyone if recs[i]["lineup_slot"] == "IR"]
+    n_open, n_ir = roster_room(spots, len(mine), S.get("ir_slots", 0), len(on_ir), sum(recs[i]["injury_status"] not in IR_TAGS for i in on_ir))
+    open_spots = [-k for k in range(1, n_open + 1)]                                     # a "player" with no games
+    ids = mine + open_spots
 
     tipped = now is not None and S.get("first_tip") is not None and now >= S["first_tip"]
     days = [d for d in o.days if d > S["today"] or not tipped]                          # one add on each of these
     ready = [i for i in free if recs[i]["roster_status"] == "FREEAGENT"]                # a waiver claim takes days
     adds = candidates(o, ready) if days else []
     table = swaps(o, ids, ids, adds, days[0]) if adds else {}
-    moves, stream = advise(o, ids, drops, ready, days, first={d: table[d] for d in drops}) if adds else ([], None)
+    out = [i for i in mine if recs[i]["injury_status"] in IR_TAGS]
+    to_ir = set(sorted(out, key=lambda i: (-table[i][0][0] if i in table else 0.0, i))[:n_ir])         # whose spot helps most
+    drops = [i for i in mine if i not in franchise or i in to_ir] + open_spots
+    future = {**dyn.future, **dict.fromkeys(to_ir, 0.0)}
+    moves, stream = (advise(o, ids, drops, ready, days, first={d: table[d] for d in drops}, future=future, per_point=dyn.rate, to_ir=to_ir)
+                     if adds else ([], None))
     after, left = moved(ids, moves), days[len(moves):]
     gone, taken = {m_[0] for m_ in moves}, {m_[1] for m_ in moves}
     # what is still on offer once the plan is done: one good free agent must not put the whole roster on watch
@@ -466,8 +493,10 @@ def report(S, m, weeks, team, spots=16, now=None):
         for gain, a in table.get(i, [])[:3]:
             d = o.average(o.category_odds(moved(ids, [(i, a, gain, days[0])]))) - base
             opts.append({"id": a, "gain": gain, "cats": {UI[c]: x for c, x in zip(CATS, d)}})
-        t, why = tag(r["lineup_slot"], i in long_term, i in gone,
-                     stream["gain"] if stream and stream["drop"] == i else None, later[i][0][0] if later.get(i) else None, trend)
+        alts = later.get(i) or []
+        held = any(g >= SWAP_GAIN for g, _ in alts) and not any(g - price(future, i, a, dyn.rate) >= SWAP_GAIN for g, a in alts)
+        t, why = tag(r["lineup_slot"], i in franchise, i in gone, bool(stream) and stream["drop"] == i,
+                     alts[0][0] if alts else None, trend, held, r["injury_status"], i in to_ir)
         if not o.weeks and why == "best_option":
             why = "no_matchup"                          # nothing was compared, so don't say he won a comparison
         like = [(j, x) for j, x in S["similar"].get(str(i), {}).get("like", []) if j in recs]
@@ -477,7 +506,8 @@ def report(S, m, weeks, team, spots=16, now=None):
         on = [d for d in o.days if (i, d) in S["games"]]
         players.append({
             "id": i, "slot": r["lineup_slot"], "tag": t, "why": why, "windows": w, "trend": trend, "l10_from": r["l10_from"],
-            "minutes": r["minutes"], "l10_minutes": r["l10_minutes"], "long_term_rank": S["ranks"].get(i),
+            "minutes": r["minutes"], "l10_minutes": r["l10_minutes"], "long_term_rank": dyn.rank.get(i),
+            "future": dyn.future.get(i, 0.0), "prospect": i in dyn.young, "owned": dyn.owned.get(i), "franchise": i in franchise, "piece": dyn.piece(i),
             "games": len(on), "starts": sum(i in o.starters(ids, d) for d in on),
             "options": opts,
             "best": next(({"id": a, "gain": g} for d, a, g, _ in moves if d == i),
@@ -491,8 +521,9 @@ def report(S, m, weeks, team, spots=16, now=None):
     if stream:
         picks = list(stream["picks"].items())[:7]
         people |= {i for _, i in picks} | {stream["drop"]} - set(open_spots)
-        stream = {**stream, "drop": stream["drop"] if stream["drop"] > 0 else None, "picks": [{"date": d, "id": i} for d, i in picks]}
-    order = {"Swap": 0, "Stream": 1, "Watch": 2, "Keep": 3, "Injured": 4}
+        stream = {**stream, "future": -future.get(stream["drop"], 0.0), "drop": stream["drop"] if stream["drop"] > 0 else None,
+                  "ir": stream["drop"] in to_ir, "picks": [{"date": d, "id": i} for d, i in picks]}
+    order = {"Swap": 0, "Stream": 1, "Hold": 2, "Watch": 3, "Keep": 4, "Injured": 5}
     players.sort(key=lambda p: (order[p["tag"]], (p["windows"]["proj"] or {"z9": -99})["z9"]))
     keep = ("nba_player_id", "player_name", "nba_team", "positions", "fantasy_team_id", "injury_status", "roster_status")
     return {
@@ -503,33 +534,35 @@ def report(S, m, weeks, team, spots=16, now=None):
             "now": {UI[c]: x for c, x in zip(CATS, base)},
             "after": {UI[c]: x for c, x in zip(CATS, o.average(o.category_odds(after)))}},
         "players": players,
-        "moves": [{"drop": d if d > 0 else None, "add": a, "gain": g, "date": day} for d, a, g, day in moves],
-        "stream": stream,
+        "moves": [{"drop": d if d > 0 else None, "ir": d in to_ir, "add": a, "gain": g, "date": day,
+                   "future": future.get(a, 0.0) - future.get(d, 0.0)} for d, a, g, day in moves],
+        "stream": stream, "price": dyn.rate, "trade_deadline": S.get("trade_deadline"),
         "people": {str(i): {k: recs[i][k] for k in keep} | {"value": val.get(i)} for i in sorted(people)},
     }
 
 
-def load(season, today, proj, m):
+def load(season, today, proj, m, dyn):
     """(shared inputs, weeks frame, roster spots without IR, roster_as_of) from the database, for report()."""
     from fbb.db import read_query, read_sql
     players = read_query("roster_report_players.sql", season=season)
     weeks = read_query("roster_report_weeks.sql", season=season, today=today.isoformat())
     done = read_sql(f"SELECT DISTINCT game_date, team FROM core.player_games WHERE season = {int(season)} "
                     f"AND game_date >= '{today.isoformat()}'")
-    league = read_sql(f"SELECT payload FROM raw.espn_league WHERE season = {int(season)} AND kind = 'league'").payload[0]
+    league = te.league_settings(season)
     tips = read_query("roster_report_tips.sql", season=season, today=today.isoformat())
     as_of = players.roster_as_of.dropna().max()
     # under way at the refresh: part of its stats may be in the matchup totals already, so its projection isn't added
     live = {(today, r.team) for r in tips.itertuples() if r.tip <= as_of}
     rows = pd.DataFrame(proj.rows)
     rows = rows[rows.game_date >= today]
-    S = shared(m, players, rows, today, set(zip(done.game_date, done.team)) | live)
+    S = shared(m, players, rows, today, dyn, set(zip(done.game_date, done.team)) | live)
     S["first_tip"] = tips.tip.min() if len(tips) else None
-    ir = int(league["settings"]["rosterSettings"]["lineupSlotCounts"].get("13", 0))      # 13 = ESPN's IR slot
-    return S, weeks, te.roster_limit(league) - ir, as_of
+    S["ir_slots"] = int(league["settings"]["rosterSettings"]["lineupSlotCounts"].get("13", 0))      # 13 = ESPN's IR slot
+    S["trade_deadline"] = te.trade_deadline(league)
+    return S, weeks, te.roster_limit(league) - S["ir_slots"], as_of
 
 
 def settings():
     """The thresholds behind the tags, for the page's notes."""
     return {"swap": SWAP_GAIN, "watch": WATCH_GAIN, "stream": STREAM_GAIN, "slump": SLUMP, "stream_pick": STREAM_PICK,
-            "long_term_rank": LONG_TERM_RANK}
+            "franchise_rank": FRANCHISE_RANK, "franchise_owned": FRANCHISE_OWNED, "trade_piece": TRADE_PIECE, "prospect_age": PROSPECT_AGE}

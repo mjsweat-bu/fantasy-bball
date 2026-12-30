@@ -39,3 +39,12 @@ def test_daily_lineup_player_uses_shared_play_prob():
 def test_cats_match_the_front_end():
     ts = (ROOT / "dashboard" / "web" / "src" / "types.ts").read_text(encoding="utf-8")
     assert 'export const CATS: Cat[] = ["' + '", "'.join(league.CATS) + '"];' in ts
+
+
+def test_roster_room():
+    room = lambda active, on_ir, healthy=0: league.roster_room(16, active, 2, on_ir, healthy)   # noqa: E731
+    assert room(16, 2) == (0, 0) and room(15, 1) == (1, 1) and room(16, 0) == (0, 2)
+    # a player on IR who is healthy again takes a roster spot first, and leaves his IR slot to somebody who is out
+    assert room(15, 2, 1) == (0, 1) and room(14, 1, 1) == (1, 2)
+    # without a spot for him, somebody who is out has to use that IR slot to make way: no room for an add
+    assert room(16, 2, 1) == (0, 0) and room(16, 1, 1) == (0, 1) and room(18, 0) == (0, 0)

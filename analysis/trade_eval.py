@@ -32,7 +32,8 @@ Method (see docs/trade_2026-11-16_boozer_brown.md for a worked example):
      Trade page and notebooks/trade_market.ipynb): a side left with fewer players than before adds
      the best free agents, a side over the limit drops players: the partner its lowest value; mine
      --drop first, then (here) the drop that keeps the most simulated category wins, where the page
-     and the notebook drop my lowest-value player.
+     and the notebook drop my lowest-value player. Here and on the page nobody drops a franchise player, and value
+     in later seasons counts (dynasty.py).
 """
 import argparse, math, sys, time
 
@@ -303,7 +304,7 @@ class League:
         sched = read_sql(f"SELECT payload FROM raw.espn_pro_schedule WHERE season={season}").payload[0]
         self.games = {t['abbrev']: {int(sp) for sp in t.get('proGamesByScoringPeriod', {})}
                       for t in sched['settings']['proTeams']}
-        lg = read_sql(f"SELECT payload FROM raw.espn_league WHERE season={season} AND kind='league'").payload[0]
+        lg = league_settings(season)
         self.limit = roster_limit(lg)
         ss = lg['settings']['scheduleSettings']
         self.cur_mp, self.n_reg = lg['status']['currentMatchupPeriod'], ss['matchupPeriodCount']
@@ -494,9 +495,22 @@ class League:
 
 
 # ---------------------------------------------------------------- roster spots after a trade (CLI, Trade page, notebook)
+def league_settings(season):
+    """ESPN's league payload with its `settings` and `status` only: the rest, every roster and matchup, is 3 MB a read, and
+    the hosted database's monthly transfer is limited."""
+    return read_sql("SELECT jsonb_build_object('settings', payload -> 'settings', 'status', payload -> 'status') AS payload "
+                    f"FROM raw.espn_league WHERE season = {int(season)} AND kind = 'league'").payload[0]
+
+
 def roster_limit(league):
     """Roster spots per team: every lineup slot in ESPN's settings (starters, bench, IR); 18 in this league."""
     return int(sum(league['settings']['rosterSettings']['lineupSlotCounts'].values()))
+
+
+def trade_deadline(league):
+    """When the league's trades close, as an ISO time in UTC (None if there's no deadline)."""
+    ms = (league['settings'].get('tradeSettings') or {}).get('deadlineDate')
+    return pd.Timestamp(ms, unit='ms', tz='UTC').isoformat() if ms else None
 
 
 def roster_moves(n_before, n_out, n_in, limit):
@@ -523,20 +537,27 @@ def roster_after(L, base, team, out_names, in_names, mode):
     return ros
 
 
-def lowest_value(ros, keep):
-    """The player to drop by default: the lowest lineup value among those not in keep (None if nobody)."""
-    cands = [p for p in ros.values() if p['name'] not in keep]
-    return min(cands, key=lambda p: p['val'])['name'] if cands else None
+def by_drop_cost(ros, keep, later=None):
+    """The players not in keep, cheapest to drop first: lineup value, plus later[name] if given (value after this
+    season, inf for a franchise player: dynasty.Values.by_name)."""
+    return sorted((p for p in ros.values() if p['name'] not in keep), key=lambda p: p['val'] + (later or {}).get(p['name'], 0.0))
 
 
-def trade_rosters(L, base, partner, give, get, drops, mode, limit, fa_pool, pick_drop=None):
+def lowest_value(ros, keep, later=None):
+    """The player to drop by default: the cheapest among those not in keep (None if nobody)."""
+    cands = by_drop_cost(ros, keep, later)
+    return cands[0]['name'] if cands else None
+
+
+def trade_rosters(L, base, partner, give, get, drops, mode, limit, fa_pool, pick_drop=None, later=None):
     """My team's and the partner's simulation inputs after a trade: (mine, part, dropped, added), the last two
     {team_id: [names]}. Spots are counted on the real rosters (roster_moves on L.rosters, `limit` a team), so a
     player the simulation can't use still fills one. Each side loses what it sends and gains what it receives,
     and I also drop `drops`. A side left with fewer players than before adds the best free agents of fa_pool
     (mine first); a side pushed over the limit drops players it didn't just receive, the lowest lineup value
-    first. pick_drop(mine, part, keep) -> name chooses my extra drops instead; the partner's roster is final by
-    then."""
+    first (plus later[name], see by_drop_cost). pick_drop(mine, part, keep) -> name chooses my extra drops instead;
+    the partner's roster is final by then."""
+    cheapest = lambda ros, keep: lowest_value(ros, keep, later)   # noqa: E731
     me = L.my_team
     size = L.rosters.groupby('team_id').size()
     extra_me, fill_me = roster_moves(int(size.get(me, 0)), len(give) + len(drops), len(get), limit)
@@ -552,8 +573,8 @@ def trade_rosters(L, base, partner, give, get, drops, mode, limit, fa_pool, pick
                 break
             ros[p['name']] = p if t != me else {**p, 'val': p['val_targets']}
             added[t].append(p['name'])
-    mine_pick = (lambda ros, keep: pick_drop(ros, part, keep)) if pick_drop else lowest_value
-    for t, ros, keep, n, pick in ((partner, part, set(give), extra_p, lowest_value),
+    mine_pick = (lambda ros, keep: pick_drop(ros, part, keep)) if pick_drop else cheapest
+    for t, ros, keep, n, pick in ((partner, part, set(give), extra_p, cheapest),
                                   (me, mine, set(get), extra_me, mine_pick)):
         for _ in range(n):
             d = pick(ros, keep)
@@ -564,8 +585,8 @@ def trade_rosters(L, base, partner, give, get, drops, mode, limit, fa_pool, pick
     return mine, part, dropped, added
 
 
-def best_drop(L, T0, partner, n_q):
-    """A pick_drop for trade_rosters: of my 5 lowest-value players not just received, the one whose drop keeps the
+def best_drop(L, T0, partner, n_q, later=None):
+    """A pick_drop for trade_rosters: of my 5 cheapest players not just received (by_drop_cost), the one whose drop keeps the
     most expected category wins over the league's simulated weeks T0 (quick n_q-sim runs)."""
     partner_sims = {}
 
@@ -576,7 +597,9 @@ def best_drop(L, T0, partner, n_q):
             partner_sims[k] = L.sim_team(partner, part, n_q)[0]
         Tq[partner] = partner_sims[k]
         best = None
-        for c in sorted((p for p in mine.values() if p['name'] not in keep), key=lambda p: p['val'])[:5]:
+        cands = by_drop_cost(mine, keep, later)
+        cands = [p for p in cands if (later or {}).get(p['name']) != float('inf')] or cands      # franchise players only if there's nobody else
+        for c in cands[:5]:
             Tq[L.my_team] = L.sim_team(L.my_team, {k: v for k, v in mine.items() if k != c['name']}, n_q)[0]
             score = L.my_summary(L.season_results(Tq, n_q))['exp_cats_won']
             if best is None or score > best[1]:
@@ -687,6 +710,10 @@ def main(argv=None):
     # 4. rest of season: whole-league simulation
     overrides = {k.strip(): float(v) for k, v in (s.rsplit('=', 1) for s in a.avail)}
     L = League(m, season, a.team, overrides)
+    import dynasty
+    dyn, note = dynasty.try_load(season, m)
+    if note: print('    drops:', note)
+    later = dyn.by_name(zip(L.rosters.player_id, L.rosters.player_name))
     owner = dict(zip(L.rosters.player_name, L.rosters.team_id))
 
     def scenario(give, get, drops=()):
@@ -753,7 +780,7 @@ def main(argv=None):
                 # by quick simulation, the partner its lowest-value ones; a side left short adds free agents
                 partner = scenario(give, get, drops)
                 mine, part, dropped, added = trade_rosters(L, base, partner, give, get, drops, mode, L.limit, fa_pool,
-                                                           pick_drop=best_drop(L, T0, partner, min(80, a.sims)))
+                                                           pick_drop=best_drop(L, T0, partner, min(80, a.sims), later), later=later)
                 T = dict(T0)
                 T[a.team], st = L.sim_team(a.team, mine, a.sims)
                 T[partner], _ = L.sim_team(partner, part, a.sims)

@@ -8,6 +8,7 @@ import pandas as pd
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "analysis"))
+import dynasty  # noqa: E402
 import trade_eval as te  # noqa: E402
 import trade_values as tv  # noqa: E402
 
@@ -77,6 +78,10 @@ def test_payload_shape():
     assert b["now"] is None and b["gp"] == 0 and b["gp_rate_3y"] is None and b["talent"] is not None   # hasn't played
     assert c["nba_player_id"] is None and c["talent"] is None and c["dynasty"] is None and c["fantasy_team_id"] is None
     assert c["positions"] == []
+    assert "franchise" not in a                                                    # without long-term values
+    dyn = dynasty.Values(rank={20: 5}, future={20: 7.123, 10: 1.0}, owned={10: 10.0})
+    a, b, c = tv.payload(StubModel(), players, 2027, dyn=dyn)["players"]
+    assert (a["franchise"], a["future"], b["franchise"], b["future"], c["franchise"], c["future"]) == (False, 1.0, True, 7.12, False, 0.0)
 
 
 def test_fast_lines_matches_model_line():
@@ -118,6 +123,12 @@ def test_roster_limit_sums_every_lineup_slot():
     league = {"settings": {"rosterSettings": {"lineupSlotCounts": {"0": 1, "1": 1, "2": 1, "3": 1, "4": 1, "5": 0,
                                                                    "11": 2, "12": 9, "13": 2}}}}
     assert tv.roster_limit(league) == 18
+
+
+def test_trade_deadline_is_an_iso_time_or_none():
+    league = {"settings": {"tradeSettings": {"deadlineDate": 1802710800000}}}
+    assert te.trade_deadline(league) == "2027-02-15T17:00:00+00:00"
+    assert te.trade_deadline({"settings": {}}) is None and te.trade_deadline({"settings": {"tradeSettings": {"deadlineDate": 0}}}) is None
 
 
 def test_roster_moves_counts_real_spots():

@@ -42,9 +42,13 @@ How it decides:
    counting stats worth ~0, so the next plan benches people and loses the lead),
    so every plan tried is scored and the one with the best P(win week) is kept.
 5. Waiver wire: for the most promising free agents, swap them for each of your
-   weakest droppable players (by season-long value, so injured stars are never
-   suggested as drops, and never anyone in --keep) on each day the add could
-   happen, re-plan every remaining day, and rank by the change in P(win week).
+   weakest droppable players on each day the add could happen, re-plan every
+   remaining day, and rank by the change in P(win week). It's a dynasty league
+   (dynasty.py): franchise players and anyone in --keep are never offered as drops, the
+   weakest are found by season-long value (injuries ignored) plus value in later
+   seasons, and a swap that gives up later value has to win enough this week.
+   Nobody is dropped while there is an open roster spot, or an open IR slot for a
+   player who is out.
    Before the swap the dropped player still plays, after it the free agent does,
    so the best add day is reported, with the latest day that's just as good.
    Once today's first game has tipped, adds count from tomorrow. Games under way count through
@@ -67,8 +71,9 @@ from scipy.stats import norm
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))   # run without pip install -e
 
+from dynasty import Values, price, try_load  # noqa: E402
 from fbb import config  # noqa: E402
-from fbb.league import PLAY_PROB, TEAM_ID, play_prob  # noqa: E402
+from fbb.league import IR_TAGS, PLAY_PROB, TEAM_ID, play_prob, roster_room  # noqa: E402
 
 ET = ZoneInfo("America/New_York")
 
@@ -96,7 +101,7 @@ SLOT_NAMES = {0: "PG", 1: "SG", 2: "SF", 3: "PF", 4: "C", 5: "G", 6: "F", 7: "SG
               9: "PF/C", 10: "F/C", 11: "UT", 12: "BE", 13: "IR"}
 BENCH, IR = 12, 13
 
-DROP_POOL = 4         # weakest droppable players (season-long value) considered as drops
+DROP_POOL = 4         # weakest droppable players (value this season and later) considered as drops
 FA_POOL = 60          # free agents evaluated in full
 
 
@@ -536,6 +541,7 @@ def solve(week, mine, opp_lineups, scale, iterations=3):
 
 @dataclass
 class Pickup:
+    """One add. drop: who leaves for him; None if the roster has an open spot. to_ir: he moves to an open IR slot instead."""
     add: Player
     drop: Player
     win: float
@@ -548,15 +554,38 @@ class Pickup:
     add_day: int = 0          # scoring period to make the move
     add_by: int = 0           # latest scoring period that's as good
     drop_games_lost: int = 0  # games the dropped player has from add_day on
+    future: float = 0.0       # value after this season gained (+) or given up (-), dynasty.py
+    to_ir: bool = False
+
+    @property
+    def instead_of(self):
+        """Who makes room, in words."""
+        return "nobody (open spot)" if self.drop is None else f"nobody ({self.drop.name} to IR)" if self.to_ir else self.drop.name
 
 
-def waiver_moves(week, mine, free_agents, opp_lineups, base, scale, keep=(), top=5):
+def team_room(entries, settings):
+    """roster_room() of a team, from its raw ESPN roster entries: a player make_player() leaves out still fills a spot."""
+    counts = {int(s): int(n) for s, n in settings["rosterSettings"]["lineupSlotCounts"].items()}
+    on_ir = [e for e in entries if e.get("lineupSlotId", BENCH) == IR]
+    healthy = sum((e["playerPoolEntry"]["player"].get("injuryStatus") or "ACTIVE") not in IR_TAGS for e in on_ir)
+    return roster_room(sum(n for s, n in counts.items() if s != IR), len(entries) - len(on_ir), counts.get(IR, 0), len(on_ir), healthy)
+
+
+def waiver_moves(week, mine, free_agents, opp_lineups, base, scale, keep=(), top=5, dynasty=None, room=(0, 0)):
     """Best add/drop swaps by change in P(win week), each on its best day. Returns
     (P(win week) as the roster stands, i.e. base.win, [Pickup]). Each swapped roster is
-    planned with solve(), like the baseline."""
+    planned with solve(), like the baseline. dynasty: long-term Values; a swap that gives up future value has to win
+    price() more categories this week, and franchise players and trade pieces aren't offered (without Values, only the widely
+    rostered are known). room: team_room(); an add that fits without a drop never costs one."""
+    dyn = dynasty or Values()
+    later = lambda p: dyn.future.get(p.id, 0.0)   # noqa: E731
     healthy = [p for p in mine if p.slot != IR]
-    drops = sorted([p for p in healthy if p.droppable and p.name not in keep],
-                   key=lambda p: p.season_value)[:DROP_POOL]
+    drops = sorted([p for p in healthy if p.droppable and p.name not in keep and not dyn.franchise(p.id, p.owned)
+                    and not dyn.piece(p.id, p.owned)], key=lambda p: p.season_value + later(p))[:DROP_POOL]
+    # who makes room: nobody if a spot is open, else a player who is out if an IR slot is, and a drop only without either
+    to_ir = [p for p in healthy if p.status in IR_TAGS] if room[1] > 0 else []
+    makes_room = [None] if room[0] > 0 else to_ir or drops
+    stays = room[0] > 0 or bool(to_ir)            # nobody leaves the team
     val = lambda p: leverage_value(p, week, base.odds, base.lev)   # noqa: E731
     days = week.days
     add_days = range(week.first_add, len(days))
@@ -578,22 +607,27 @@ def waiver_moves(week, mine, free_agents, opp_lineups, base, scale, keep=(), top
         return base_win, out
     for fa in fas[:FA_POOL]:
         best = None
-        for d in drops:
-            roster = [p for p in mine if p.id != d.id] + [fa]
+        for d in makes_room:
+            roster = [p for p in mine if d is None or p.id != d.id] + [fa]
             swapped_plan = solve(week, roster, opp_lineups, scale)   # same planner as the baseline
             swapped, swapped_assign = swapped_plan.lineups, swapped_plan.assignments
             tries = []
             for a in add_days:   # before day a the old roster plays, from day a the new one
                 win, cats, odds = odds_of(base_lineups[:a] + swapped[a:])
                 tries.append((win, cats, a, odds))
+            cost = 0.0 if stays else price(dyn.future, d.id, fa.id, dyn.rate)
+            tries = [t for t in tries if not cost or t[1] - base_cats >= cost]
+            if not tries:
+                continue
             win, cats, a, odds = max(tries, key=lambda t: (t[0] + 0.01 * t[1], -t[2]))
-            if best is None or win + 0.01 * cats > best[0] + 0.01 * best[1]:
+            net = win + 0.01 * (cats - cost)          # between two drops, the later value given up counts too
+            if best is None or net > best[-1]:
                 # latest day that's as good: waiting keeps options open (injury news)
                 by = max(t[2] for t in tries if t[0] >= win - 0.002 and t[1] >= cats - 0.02)
-                best = (win, cats, d, a, by, odds, swapped_assign)
+                best = (win, cats, d, a, by, odds, swapped_assign, net)
         if best is None:
             continue
-        win, cats, d, a, by, odds, assign = best
+        win, cats, d, a, by, odds, assign, _ = best
         helps = [STAT_NAMES[c] for c in week.cats
                  if (odds[c]["p"] - base.odds[c]["p"]) > 0.02]
         out.append(Pickup(fa, d, win, win - base_win, cats - base_cats,
@@ -601,7 +635,8 @@ def waiver_moves(week, mine, free_agents, opp_lineups, base, scale, keep=(), top
                           plays_today=week.today in fa.games,
                           starts_today=a == 0 and fa.id in assign[0], helps=helps,
                           add_day=days[a], add_by=days[by],
-                          drop_games_lost=sum(1 for sp in days[a:] if sp in d.games)))
+                          drop_games_lost=0 if stays else sum(1 for sp in days[a:] if sp in d.games),
+                          future=later(fa) - (0.0 if stays else later(d)), to_ir=stays and d is not None))
     # same score as each player's best swap: near 0% or 100%, P(win) barely moves, so categories decide
     out.sort(key=lambda x: -(x.d_win + 0.01 * x.d_cats))
     return base_win, [x for x in out if x.d_win > 0.001 or x.d_cats > 0.02][:top]
@@ -767,7 +802,9 @@ def render(week, mine, opp_lineups, base, pickups, abbrevs, today_date, acq_note
                 when += f" (or by {week.label(x.add_by)})"
             tag = f" ({x.add.tag})" if x.add.tag else ""
             lost = f" (loses {x.drop_games_lost} game{'s' * (x.drop_games_lost != 1)})" if x.drop_games_lost else ""
-            lines.append(f"| {x.add.name}{tag} | {x.drop.name}{lost} | {when} | {pct(x.win)} "
+            if x.future <= -0.05:
+                lost += f" (gives up {-x.future:.1f} of future value)"
+            lines.append(f"| {x.add.name}{tag} | {x.instead_of}{lost} | {when} | {pct(x.win)} "
                          f"({x.d_cats:+.2f} cats) | {x.games_left} | {', '.join(x.helps) or '—'} |")
         lines.append("")
         lines.append(acq_note)
@@ -776,10 +813,10 @@ def render(week, mine, opp_lineups, base, pickups, abbrevs, today_date, acq_note
     lines.append("")
 
     # --- footnotes
-    healthy_ir = [p for p in mine if p.slot == IR and play_prob(p.status) > 0]
+    healthy_ir = [p for p in mine if p.slot == IR and p.status not in IR_TAGS]
     if healthy_ir:
         lines.append("**Healthy on IR:** " + ", ".join(p.name for p in healthy_ir)
-                     + " (not counted; activate them if you have room)")
+                     + " (not counted; ESPN blocks every add until they're moved off IR)")
         lines.append("")
     if week.preview:
         lines.append("_Preview from today's rosters and injury tags; both teams start at zero. "
@@ -818,10 +855,11 @@ def preview_days(live, today, target, final_period, max_ahead=35):
 
 
 def build(live, team_id, today_date=None, week_no=None, avail=None, keep=(), now=None, proj=None,
-          proj_note="blend", names=None):
+          proj_note="blend", names=None, dynasty=None, dynasty_note=None):
     """Everything the report needs. Returns (markdown, summary dict), or (None, reason).
     week_no: a later matchup period to preview. avail: {name: chance he plays a game}.
-    keep: names never offered as drops. proj: served model projections (fbb.ml.projections.load()), None = blend.
+    keep: names never offered as drops. dynasty: long-term Values (dynasty.try_load), with dynasty_note saying why there
+    are none. proj: served model projections (fbb.ml.projections.load()), None = blend.
     names: {team_id: label} shown for the teams instead of their ESPN names (the dashboard: owner labels)."""
     league = live.league()
     season = live.season
@@ -928,7 +966,8 @@ def build(live, team_id, today_date=None, week_no=None, avail=None, keep=(), now
     opp_lineups, _ = plan(opp, days, week.slots, gen, allow_empty=False, held_today=week.held_opp,
                           today=week.same_day)
     base = solve(week, mine, opp_lineups, scale)
-    roster_win, pickups = waiver_moves(week, mine, free_agents, opp_lineups, base, scale, keep=set(keep))
+    roster_win, pickups = waiver_moves(week, mine, free_agents, opp_lineups, base, scale, keep=set(keep), dynasty=dynasty,
+                                       room=team_room(teams[team_id]["roster"]["entries"], settings))
 
     acq = settings.get("acquisitionSettings", {})
     limit = acq.get("matchupAcquisitionLimit", -1)
@@ -942,13 +981,19 @@ def build(live, team_id, today_date=None, week_no=None, avail=None, keep=(), now
     acq_note += " Free agents only: players on waivers can't play until their claim clears."
     if first_add:
         acq_note += " Today's first game has tipped, so adds count from tomorrow."
+    healthy_ir = [p.name for p in mine if p.slot == IR and p.status not in IR_TAGS]
+    if healthy_ir:
+        acq_note += f" ESPN blocks every add until you move {' and '.join(healthy_ir)} (no longer out) off IR."
+
+    if dynasty_note:
+        acq_note += f" {dynasty_note[0].upper()}{dynasty_note[1:]}."
 
     abbrevs = {t["id"]: t["abbrev"] for t in pro_teams}
     md = render(week, mine, opp_lineups, base, pickups, abbrevs, today_date, acq_note, roster_win, names)
     md += f"\n\n_Projections: {proj_note}" + (f"; blend for {', '.join(blend_only)}" if blend_only else "") + "._"
     summary = dict(win=base.win, cats=base.exp_cats, opponent=team_name(week.opp_team, names),
                    moves=[f"start {p.name}" for p in mine if p.id in base.assignments[0] and p.slot == BENCH],
-                   pickup=(f"add {pickups[0].add.name} / drop {pickups[0].drop.name}"
+                   pickup=(f"add {pickups[0].add.name} / drop {pickups[0].instead_of}"
                            + ("" if pickups[0].add_day == days[0] and not preview
                               else f" on {week.label(pickups[0].add_day)}") if pickups else None))
     # the same waiver table as structured data (dashboard/api)
@@ -957,7 +1002,8 @@ def build(live, team_id, today_date=None, week_no=None, avail=None, keep=(), now
         matchup_period=mp, preview=preview, acq_note=acq_note.strip(),
         roster_win=base.win if roster_win is None else roster_win,
         pickups=[dict(add=x.add.name, add_tag=x.add.tag, add_team=abbrevs.get(x.add.pro_team, ""),
-                      drop=x.drop.name, drop_games_lost=x.drop_games_lost,
+                      drop=None if x.drop is None or x.to_ir else x.drop.name, to_ir=x.drop.name if x.to_ir else None,
+                      drop_games_lost=x.drop_games_lost, future=x.future,
                       when="today" if x.add_day == days[0] and not preview else week.label(x.add_day),
                       by=None if x.add_by == x.add_day else week.label(x.add_by),
                       win=x.win, d_win=x.d_win, d_cats=x.d_cats, games_left=x.games_left,
@@ -984,7 +1030,9 @@ def main(argv=None):
     from fbb.espn_live import LiveLeague
     live = LiveLeague(league_id=a.league, season=a.season)
     proj, note = load_projections(a.proj)
-    md, summary = build(live, a.team, week_no=a.week, avail=avail, keep=a.keep, proj=proj, proj_note=note)
+    dyn, dyn_note = try_load(a.season)
+    md, summary = build(live, a.team, week_no=a.week, avail=avail, keep=a.keep, proj=proj, proj_note=note,
+                        dynasty=dyn, dynasty_note=dyn_note)
     if md is None:
         print(f"NO_GAMES: {summary}")
         return 0

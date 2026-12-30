@@ -37,15 +37,18 @@ export function sumVec(ps: TradePlayer[], key: "now" | "talent"): number[] {
 export const sumRating = (ps: TradePlayer[]) => ps.reduce((t, p) => t + (p.espn_rating ?? 0), 0);
 
 /** How trade_eval's lineups value a player for a team building `cats`: build value + 0.3 × the other
- *  categories, on talent (League.player's val_targets). The simulation drops by this too. */
+ *  categories, on talent (League.player's val_targets). */
 export const lineupValue = (p: TradePlayer, cats: Cat[]) => {
   const t = fitVec(p.talent, cats);
   return t + 0.3 * (fitVec(p.talent, CATS) - t);
 };
 
-/** Lowest lineup value first (players with no projection last): drop suggestions. */
-export const byLineupValue = (ps: TradePlayer[], cats: Cat[]) =>
-  [...ps].sort((a, b) => (a.talent ? lineupValue(a, cats) : Infinity) - (b.talent ? lineupValue(b, cats) : Infinity));
+/** Cheapest to drop first: lineup value plus value after this season; players with no projection next, franchise players last
+ *  (analysis/dynasty.py; the same order as trade_eval.by_drop_cost). */
+export const byDropCost = (ps: TradePlayer[], cats: Cat[]) => {
+  const cost = (p: TradePlayer) => (p.franchise ? 2e9 : p.talent ? lineupValue(p, cats) + (p.future ?? 0) : 1e9);
+  return [...ps].sort((a, b) => cost(a) - cost(b));
+};
 
 /** Free agents who have played this season and are signed to an NBA team, best 9-cat talent first
  *  (trade_eval fills open spots this way). */

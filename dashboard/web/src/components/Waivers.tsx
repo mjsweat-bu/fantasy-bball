@@ -23,7 +23,7 @@ export function Waivers({ week, data, loading, error, onLoad, precomputed = fals
       </div>
       {!data && !loading && !error && (
         <p className="muted small">
-          Tries the most promising free agents in place of your weakest players on every day an add could happen,
+          Tries the most promising free agents in place of your most replaceable players (never a franchise player or trade piece) on every day an add could happen,
           and ranks the swaps by how much they raise P(win week).{" "}
           {precomputed ? "Searched at the last update; free agents may have been claimed since." : "Takes about 20 seconds."}
         </p>
@@ -31,7 +31,7 @@ export function Waivers({ week, data, loading, error, onLoad, precomputed = fals
       {error && <p className="error">{error}</p>}
       {data?.reason && <p className="muted">{data.reason}</p>}
       {data && !data.reason && data.pickups.length === 0 && (
-        <p className="muted">No free agent raises your chances this week by more than a rounding error.</p>
+        <p className="muted">No pickup helps enough this week to be worth the player you'd drop.</p>
       )}
       {data && data.pickups.length > 0 && (
         <>
@@ -49,14 +49,18 @@ export function Waivers({ week, data, loading, error, onLoad, precomputed = fals
               </thead>
               <tbody>
                 {data.pickups.map((x) => (
-                  <tr key={`${x.add}|${x.drop}`}>
+                  <tr key={x.add}>
                     <th scope="row">
                       {x.add} <span className="muted small">{x.add_team}{x.add_tag ? ` · ${x.add_tag}` : ""}</span>
                     </th>
                     <td>
-                      {x.drop}
+                      {x.drop ?? "Nobody"}
+                      {x.drop == null && <div className="muted small">{x.to_ir ? `${x.to_ir} is out: move him to your open IR slot` : "you have an open spot"}</div>}
                       {x.drop_games_lost > 0 && (
                         <div className="muted small">loses {x.drop_games_lost} game{x.drop_games_lost === 1 ? "" : "s"}</div>
+                      )}
+                      {x.future != null && Math.abs(x.future) >= 0.05 && (
+                        <div className="muted small">{x.future < 0 ? `gives up ${Math.abs(x.future).toFixed(1)} of future value` : `+${x.future.toFixed(1)} future value`}</div>
                       )}
                     </td>
                     <td className="nowrap">
@@ -74,8 +78,8 @@ export function Waivers({ week, data, loading, error, onLoad, precomputed = fals
             </table>
           </div>
           <p className="muted small">
-            As the roster stands: {pct(data.roster_win)}. {data.acq_note} Keeper league: think twice before dropping a
-            young player for a one-week stream.
+            As the roster stands: {pct(data.roster_win)}. {data.acq_note} Franchise players and trade pieces are never offered as
+            drops for a one-week pickup. Roster shows who is which.
           </p>
         </>
       )}

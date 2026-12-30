@@ -108,8 +108,10 @@ export interface Pickup {
   add: string;
   add_tag: string;
   add_team: string;
-  drop: string;
+  drop: string | null;                 // null: nobody has to go
+  to_ir: string | null;                // he's out and moves to an open IR slot instead
   drop_games_lost: number;
+  future?: number;                     // value after this season gained (+) or given up (-)
   when: string;
   by: string | null;
   win: number;
@@ -197,6 +199,8 @@ export interface TradePlayer {
   espn_rating: number | null;         // ESPN player rater, season so far
   adp: number | null;                 // ESPN average draft position (undrafted: about 140)
   pct_owned: number | null;           // percent of ESPN leagues that roster him
+  franchise?: boolean;                   // never offered as a drop (analysis/dynasty.py)
+  future?: number;                    // value above replacement after this season, prospects' minimum included
   gp: number;                         // games this season
   age: number | null;
   games_share: number | null;         // Model.durability: expected share of games
@@ -215,6 +219,7 @@ export interface TradeValuesResponse {
   games_through: string | null;
   ages_missing: number;
   roster_limit: number | null;         // roster spots per team (ESPN lineup slots incl. bench and IR)
+  trade_deadline?: string | null;      // ISO time; null = the league has none
   pool: number[][];                    // every player with 5+ games this season: z by category
   players: TradePlayer[];
   similar?: SimilarPayload;            // absent in a trade_values.json from before it existed
@@ -450,6 +455,17 @@ export interface BreakoutPlayer {
   teammates_out: string | null;
 }
 
+/** rank: by 5-year value above replacement among all players (null = none). */
+export interface LongTerm { age: number | null; rank: number | null }
+export interface StashPlayer extends LongTerm {
+  espn_player_id: number;
+  nba_player_id: number | null;
+  player_name: string;
+  nba_team: string | null;
+  positions: string | null;
+  injury_status: string | null;
+}
+
 /** One finished list a week: how many of its top players broke out. */
 export interface BreakoutList { date: string; n: number; grew: number; useful: number; expected: number; last5_grew: number; all_n: number; all_grew: number; names: string[] }
 
@@ -457,7 +473,7 @@ export interface BreakoutResponse {
   as_of: string | null;
   horizon: number;
   top: number;
-  tested: { grew: number; useful: number; last5: number; random: number };
+  tested: { grew: number; useful: number; last5: number; random: number; lasting?: { ages: string; share: number }[] };   // lasting: still useful two seasons later
   players: BreakoutPlayer[];
   track_note: string | null;           // why the past lists couldn't be graded
   track: {
@@ -468,6 +484,8 @@ export interface BreakoutResponse {
     flag_lists?: number;
     next_grade: string | null;
   } | null;
+  /** Dynasty side (analysis/dynasty.py): the listed players' value beyond this season, and the best free agents by it. */
+  long_term?: { players: Record<string, LongTerm>; stash: StashPlayer[] } | null;
   /** Projected z by category: every projected player (replacement level) and each listed one. */
   fit?: { pool_size: number; pool: number[][]; players: Record<string, number[]> } | null;
   note: string | null;
@@ -485,7 +503,7 @@ export interface SimilarHealth {
 }
 
 /** /api/roster: is each player worth his spot, and who would be better in it (analysis/roster_report.py). Per team. */
-export type RosterTag = "Swap" | "Stream" | "Watch" | "Keep" | "Injured";
+export type RosterTag = "Swap" | "Stream" | "Hold" | "Watch" | "Keep" | "Injured";
 /** z9: sum of the nine per-game z-scores on this season's scale; z: by category, CATS order. */
 export interface RosterWindow { z9: number; z: number[]; gp: number | null; since?: number }
 
@@ -493,13 +511,18 @@ export interface RosterPlayer {
   id: number;                          // ESPN player id, key into `people`
   slot: string;
   tag: RosterTag;
-  why: "ir" | "long_term" | "slump_long_term" | "swap" | "stream" | "replaceable" | "slump" | "best_option" | "no_matchup";
+  why: "ir" | "ir_over" | "to_ir" | "franchise" | "slump_franchise" | "swap" | "stream" | "dynasty" | "replaceable" | "slump" | "best_option" | "no_matchup";
   windows: Record<"last10" | "season" | "last_season" | "career" | "proj", RosterWindow | null>;
   trend: number | null;                // last 10 minus season (15+ games)
   l10_from: string | null;             // date of the oldest of the last 10
   minutes: number | null;
   l10_minutes: number | null;
-  long_term_rank: number | null;       // 5-year value above replacement
+  long_term_rank: number | null;       // by 5-year value above replacement; null = none
+  future: number;                      // value above replacement after this season (a rostered prospect has a minimum)
+  owned: number | null;                // % of ESPN leagues that roster him
+  franchise: boolean;                  // never suggested as a drop: top by 5-year value, or on a roster nearly everywhere
+  piece: boolean;                      // not one, but worth keeping: enough value after this season to trade later
+  prospect: boolean;                   // 22 or younger, or too few games to judge
   games: number;                       // in these matchups
   starts: number;                      // of them in the best lineup
   options: { id: number; gain: number; cats: Record<Cat, number> }[];   // gain: expected category wins per matchup
@@ -525,12 +548,14 @@ export interface RosterResponse {
   model: string | null;
   note: string | null;                 // why there is no report (projections missing or stale)
   as_of: string | null;
-  settings: { swap: number; watch: number; stream: number; slump: number; stream_pick: number; long_term_rank: number };
+  settings: { swap: number; watch: number; stream: number; slump: number; stream_pick: number; franchise_rank: number; franchise_owned: number; trade_piece: number; prospect_age: number };
   tested: { note: string } | null;     // what the replay of past seasons found
   matchups: { period: number; opp_team: number; first_day: string; last_day: string }[];
   odds: { cats: number; cats_after: number; now: Record<Cat, number>; after: Record<Cat, number> } | null;
   players: RosterPlayer[];
-  moves: { drop: number | null; add: number; gain: number; date: string }[];   // in order, one a day; drop null = an open spot
-  stream: { drop: number | null; gain: number; adds: number; picks: { date: string; id: number }[] } | null;
+  moves: { drop: number | null; ir: boolean; add: number; gain: number; date: string; future: number }[];   // in order, one a day; drop null = an open spot; ir: he goes to an open IR slot; future: value after this season gained or lost
+  price?: number;                      // categories a matchup a move must gain per point of future value given up; rises late in the season
+  trade_deadline?: string | null;
+  stream: { drop: number | null; ir: boolean; gain: number; net: number; future: number; adds: number; picks: { date: string; id: number }[] } | null;
   people: Record<string, RosterPerson>;
 }
