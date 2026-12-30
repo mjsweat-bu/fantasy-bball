@@ -79,7 +79,7 @@ def test_build_only_scores_finished_days_with_box_scores():
 def test_empty_state():
     p = mh.build(pd.DataFrame(), pd.DataFrame(), WEEKS, "2026-12-19", source="ml.player_projections is empty")
     assert p["windows"] == [] and p["note"] == mh.EMPTY_NOTE and p["version"] is None
-    assert p["retrain"]["flag"] is False and p["reference"] is None
+    assert p["retrain"]["flag"] is False and p["scorecard"] is None
     proj, _ = frames(["2026-12-19"])
     p = mh.build(proj, pd.DataFrame(columns=["nba_player_id", "team", "game_date", "minutes", *STATS]), WEEKS,
                  "2026-12-20")
@@ -151,3 +151,135 @@ def test_payload_is_caught_by_the_site_leak_check(tmp_path):
     code, out = site_leak.run(tmp_path)
     assert code == 1 and "model_health.json" in out and "model_health_empty.json" in out
     assert np.isfinite(full["windows"][0]["metrics"]["diff"]["pplay_brier"])
+
+
+# ---- the scorecard: percent less error than v0, on regulars
+
+def pairs(n_days=6, players=8, seed=0, **pred):
+    """paired()-shaped rows: Poisson box scores around 10 a stat and 30 minutes, everyone plays. pred: column -> value
+    for all rows (both sides are right on average unless told otherwise)."""
+    rng = np.random.default_rng(seed)
+    n = n_days * players
+    df = pd.DataFrame({"nba_player_id": np.tile(np.arange(players), n_days),
+                       "game_date": np.repeat(pd.date_range("2026-12-21", periods=n_days), players), "played": 1.0,
+                       "minutes": 30.0 + rng.integers(-5, 6, n), **{s: rng.poisson(10, n).astype(float) for s in STATS}})
+    base = {"p_play": 0.9, "minutes": 30.0} | {s: 11.0 for s in STATS}
+    for tag in ("model", "v0"):
+        for c, v in base.items():
+            df[f"{tag}_{c}"] = pred.get(f"{tag}_{c}", v)
+    return df
+
+
+def test_scorecard_gain_is_percent_less_error_than_v0():
+    from fbb.ml.evaluate import CATEGORIES, poisson_deviance
+    df = pairs(v0_pts=16.0, v0_minutes=36.0, v0_fga=16.0, v0_p_play=0.6)
+    c = mh.scorecard(df, boot=100)
+
+    def dev(tag, s):
+        return poisson_deviance(df[s], df[f"{tag}_p_play"] * df[f"{tag}_{s}"]).mean()
+    want = {s: 100 * (1 - dev("model", s) / dev("v0", s)) for s in STATS}
+    assert c["items"]["pts"]["gain"] == pytest.approx(want["pts"])
+    assert c["items"]["fg_pct"]["gain"] == pytest.approx((want["fgm"] + want["fga"]) / 2)     # makes and attempts
+    assert c["overall"]["gain"] == pytest.approx(np.mean([np.mean([want[s] for s in ss]) for ss in CATEGORIES.values()]))
+    assert c["items"]["play"]["gain"] == pytest.approx(100 * (1 - 0.1 ** 2 / 0.4 ** 2))
+    m = c["items"]["minutes"]
+    assert m["v0"] == pytest.approx((df["minutes"] - 36).abs().mean())
+    assert m["gain"] == pytest.approx(100 * (1 - m["model"] / m["v0"]))
+    assert list(c["items"]) == mh.ITEMS and (c["player_games"], c["days"]) == (48, 6)
+
+
+def test_scorecard_flips_sign_when_v0_wins_and_calls_a_tie_close():
+    good, bad = mh.scorecard(pairs(v0_pts=18.0), boot=100), mh.scorecard(pairs(model_pts=18.0), boot=100)
+    assert good["items"]["pts"]["verdict"] == "better" and good["items"]["pts"]["gain"] > 0
+    assert bad["items"]["pts"]["verdict"] == "worse" and bad["items"]["pts"]["gain"] < 0
+    tie = good["items"]["reb"]
+    assert (tie["gain"], tie["lo"], tie["hi"], tie["verdict"]) == (0, 0, 0, "close")
+    for x in (good["overall"], *good["items"].values()):
+        assert x["lo"] <= x["gain"] <= x["hi"]
+
+
+def test_scorecard_same_seed_same_range_and_nobody_played_is_none():
+    df = pairs(v0_pts=14.0)
+    assert mh.scorecard(df, boot=50) == mh.scorecard(df, boot=50)
+    assert mh.scorecard(df.assign(played=0.0, minutes=0.0), boot=50) is None
+
+
+def test_verdict_needs_the_whole_range_on_one_side():
+    assert [mh.verdict(*r) for r in ((0.1, 5), (-5, -0.1), (-1, 5), (0, 5), (np.nan, np.nan))] == [
+        "better", "worse", "close", "close", "close"]
+    assert mh.verdict(None, None) == "close"
+
+
+def test_scorecard_gives_no_range_or_verdict_on_one_or_two_days():
+    """Resampling one date can't show the luck of the day, so a day where v0 was far off isn't called better."""
+    c = mh.scorecard(pairs(n_days=mh.MIN_DAYS - 1, players=40, v0_pts=30.0), boot=50)
+    assert c["items"]["pts"]["gain"] > 0
+    assert (c["items"]["pts"]["lo"], c["items"]["pts"]["hi"], c["items"]["pts"]["verdict"]) == (None, None, "close")
+    assert mh.scorecard(pairs(n_days=mh.MIN_DAYS, players=40, v0_pts=30.0), boot=50)["items"]["pts"]["verdict"] == "better"
+
+
+def test_regulars_average_both_projections():
+    df = pairs(n_days=1, players=4)
+    df["model_minutes"], df["v0_minutes"] = [14.0, 20.0, 15.0, 5.0], [16.0, 9.0, 15.0, 30.0]
+    assert mh.regulars(df)["nba_player_id"].tolist() == [0, 2, 3]            # means 15, 14.5, 15, 17.5
+
+
+def test_a_near_zero_projection_for_a_bench_player_cannot_decide_the_scorecard():
+    """2026-12-21: v0 gave a bench player 0 rebounds and he got 9. All players: a huge v0 error. The scorecard: no change."""
+    proj, act = frames(days("2026-12-21", "2026-12-27"))
+    calm = mh.build(proj, act, WEEKS, "2026-12-28")
+    team = {"team": "AAA", "game_date": "2026-12-21", "nba_player_id": 99}
+    line = {s: 1.0 for s in STATS} | {"p_play": 0.1, "minutes": 6.0}
+    proj = pd.concat([proj, pd.DataFrame([team | line | {"model_version": "3"},
+                                          team | line | {"model_version": "v0", "reb": 0.0}])], ignore_index=True)
+    act = pd.concat([act, pd.DataFrame([team | {"minutes": "26"} | {s: 9.0 for s in STATS}])], ignore_index=True)
+    odd = mh.build(proj, act, WEEKS, "2026-12-28")
+    assert odd["windows"][0]["metrics"]["v0"]["dev_reb"] > calm["windows"][0]["metrics"]["v0"]["dev_reb"] + 5
+    assert odd["scorecard"] == calm["scorecard"]
+
+
+def test_paired_counts_a_missed_game_as_zero_and_skips_days_without_box_scores():
+    proj, act = frames(["2026-12-21", "2026-12-22"])
+    act = act[~((act["nba_player_id"] == 1) & (act["game_date"] == "2026-12-21"))]          # sat; his team played
+    act = act[act["game_date"] != "2026-12-22"]
+    df = mh.paired(proj, act, "3")
+    assert len(df) == 4
+    sat = df[df["nba_player_id"] == 1].iloc[0]
+    assert (sat["played"], sat["minutes"], sat["pts"], sat["model_pts"]) == (0, 0, 0, 10)
+
+
+def test_season_scorecard_weeks_and_tested_reference():
+    proj, act = frames(days("2026-12-19", "2026-12-23"))
+    c = mh.build(proj, act, WEEKS, "2026-12-24")["scorecard"]
+    assert [(w["week"], w["complete"], w["player_games"]) for w in c["weeks"]] == [(9, False, 8), (10, False, 12)]
+    assert (c["player_games"], c["days"], str(c["start"]), str(c["end"])) == (20, 5, "2026-12-19", "2026-12-23")
+    assert c["tested"] == mh.TESTED["3"] and set(c["tested"]["items"]) == set(mh.ITEMS)
+    t = c["tested"]
+    assert t["overall"]["lo"] < t["overall"]["gain"] < t["overall"]["hi"]
+    cats = [t["items"][k] for k in mh.E.CATEGORIES]
+    assert np.mean(cats) == pytest.approx(t["overall"]["gain"], abs=0.06)                    # rounded to 0.1 each
+
+
+def test_season_scorecard_keeps_the_live_version_only():
+    proj, act = frames(days("2026-12-19", "2026-12-23"))
+    new = (proj["game_date"] >= "2026-12-21") & (proj["model_version"] == "3")
+    c = mh.build(proj.assign(model_version=proj["model_version"].mask(new, "4")), act, WEEKS, "2026-12-24")["scorecard"]
+    assert c["version"] == "4" and [w["week"] for w in c["weeks"]] == [10] and c["days"] == 3
+    assert c["tested"] is None                                       # no test numbers for v4: never show v3's as its own
+
+
+def test_a_version_that_went_live_mid_week_has_no_full_week_yet():
+    d = days("2026-12-14", "2026-12-27")
+    proj, act = frames(d)
+    new = (proj["game_date"] >= "2026-12-26") & (proj["model_version"] == "3")
+    p = mh.build(proj.assign(model_version=proj["model_version"].mask(new, "4")), act, WEEKS, "2026-12-28")
+    assert [w["complete"] for w in p["windows"]] == [True, True]                             # the raw metrics' weeks
+    assert [(w["week"], str(w["start"]), w["complete"]) for w in p["scorecard"]["weeks"]] == [(10, "2026-12-26", False)]
+    same = mh.build(proj, act, WEEKS, "2026-12-28")["scorecard"]["weeks"]
+    assert [(w["week"], w["complete"]) for w in same] == [(9, True), (10, True)]
+
+
+def test_no_scorecard_without_v0():
+    proj, act = frames(["2026-12-21"])
+    p = mh.build(proj[proj["model_version"] != "v0"], act, WEEKS, "2026-12-22")
+    assert p["windows"] and p["scorecard"] is None

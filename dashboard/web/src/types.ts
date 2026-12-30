@@ -423,6 +423,27 @@ export interface HealthWindow {
   played: number;
   metrics: { model: HealthMetrics; v0: HealthMetrics | null; diff: HealthMetrics | null };
 }
+/** better / worse: the whole likely range is on one side of zero. */
+export type Verdict = "better" | "close" | "worse";
+/** Percent less error than the old formula (v0): positive = the projections are better. lo / hi: the likely (95%) range,
+ *  null while there are too few days for one. */
+export interface Gain { gain: number; lo: number | null; hi: number | null; verdict: Verdict }
+/** The live projections against v0 on players projected for min_minutes+ (analysis/model_health.py season_scorecard). */
+export interface Scorecard {
+  overall: Gain;                       // the nine categories' average
+  items: Record<string, Gain & { model?: number; v0?: number }>;   // play, minutes (with the average misses), pts ... tov
+  player_games: number;
+  days: number;
+  version: string;
+  min_minutes: number;
+  start: string;
+  end: string;
+  weeks: (Gain & { week: number | null; start: string; end: string; complete: boolean; player_games: number })[];
+  tested: {                            // the same on the season the version was tested on (null: not measured)
+    season: number; since: string; player_games: number; final_test: number;
+    overall: { gain: number; lo: number; hi: number }; items: Record<string, number>;
+  } | null;
+}
 export interface ModelHealthResponse {
   similar?: SimilarHealth;             // absent in a model_health.json from before it existed
   as_of: string;
@@ -432,8 +453,7 @@ export interface ModelHealthResponse {
   metrics: string[];
   windows: HealthWindow[];
   retrain: { flag: boolean; metrics: string[]; weeks: (number | null)[]; rule: string };
-  reference: Record<string, number> | null;
-  reference_note: string;
+  scorecard?: Scorecard | null;        // null: v0 wasn't served
   source: string | null;
   note: string | null;
 }

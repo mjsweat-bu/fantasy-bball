@@ -525,7 +525,7 @@ through the pyfunc guard, and writes the v0 bar's projections for the same rows 
 live comparison is a query. `--compare` scores both against `core.player_games` (P(plays) log loss / Brier,
 minutes MAE, Poisson deviance per stat) and logs a run in `backtests` (tag `kind=live`).
 `fbb.refresh` also runs `--weekly`: one `kind=live` run per finished fantasy week (tag `window=week N`), the same windows
-and numbers as the dashboard's Model health tab (`analysis/model_health.py`), logged once a box score dated after the
+and numbers as the technical details on the dashboard's Model health tab (`analysis/model_health.py`), logged once a box score dated after the
 week's last game day exists; logged weeks are skipped and missed ones catch up. When the champion changed in a range,
 only the newest champion's days are compared.
 A write as of a day before today (ET) or before the table's newest `asof_date` is refused (served history stays as served); if the v0 bar can't be built (no local feature table), only the champion's rows are written.
